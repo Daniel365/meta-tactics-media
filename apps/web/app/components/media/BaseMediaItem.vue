@@ -52,19 +52,26 @@
         referrerpolicy="no-referrer"
         @error="onCoverError"
       />
-      <div v-else class="absolute inset-0 grid place-items-center" :style="{ background: placeholderBg }" aria-hidden="true">
-        <span class="select-none font-serif text-[32px] font-bold leading-none text-white/85 drop-shadow-sm">{{ initial }}</span>
-        <!--
-          封面彻底失败（代理与直链都没出图）时说明原因。
-          最常见的不是我们的问题，而是原作被设为「仅自己可见」或已删除——
-          抖音连封面都停止下发（gateway 回 status_self_see）。没有这句提示，
-          用户看到的就是一个没字的灰块，会以为系统坏了。
-        -->
+      <!--
+        无封面占位。两层状态，视觉上要能一眼分开：
+          · 还在加载 / 从没有过封面 —— 平台色底 + 标题首字，当作一个「牌子」；
+          · 代理与直链都失败    —— 原作没了（常见于被设为仅自己可见或已删除，
+            抖音连封面都停止下发，gateway 回 status_self_see）。这时不再是牌子，
+            而是一个状态：压暗底色 + 图标 + 一句原因，说明「不是系统坏了」。
+        上一版把「原作已失效」做成贴着底边的小字条，夹在首字和时长之间，
+        看起来像一句说明文案；居中成一个状态块之后，扫一眼就知道这条废了。
+      -->
+      <div v-else class="absolute inset-0" :style="{ background: placeholderBg }" aria-hidden="true">
+        <span class="absolute inset-0 bg-[radial-gradient(120%_75%_at_50%_0%,rgba(255,255,255,0.16),transparent_65%)]" />
         <span
-          v-if="imageFailed"
-          class="absolute inset-x-2 bottom-2 rounded bg-black/45 px-1.5 py-0.5 text-center text-[10px] leading-tight text-white/85 backdrop-blur-sm"
-          data-cover-unavailable
-        >原作已失效</span>
+          v-if="!imageFailed"
+          class="absolute inset-0 grid place-items-center select-none font-serif text-[44px] font-bold leading-none text-white/90 drop-shadow-sm"
+        >{{ initial }}</span>
+        <span v-else class="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-2 text-center" data-cover-unavailable>
+          <ImageOff class="h-4 w-4 text-white/75" stroke-width="1.75" />
+          <span class="text-[10.5px] font-medium leading-tight text-white/90">原作已失效</span>
+          <span class="text-[9.5px] leading-tight text-white/55">平台已停止下发</span>
+        </span>
       </div>
 
       <!-- 左上：平台等角标 -->
@@ -142,16 +149,27 @@
       @keydown.enter.prevent="onBodyClick"
       @keydown.space.prevent="onBodyClick"
     >
-      <h3 class="line-clamp-2 min-h-[2.45em] text-[13.5px] font-semibold leading-[1.3]" :title="item.title">{{ item.title }}</h3>
+      <h3 class="line-clamp-2 min-h-[2.5em] text-[13.5px] font-semibold leading-[1.28] tracking-[-0.005em]" :title="item.title">{{ item.title }}</h3>
 
+      <!--
+        元信息一行：作者 · 时间 · 类型。
+        以前时间和类型都挤在这行右侧、作者占满剩余宽度，卡一窄（桌面 6 列约 147px）
+        作者被截成两三个字，时间却完整保留——重要的信息被次要的挤掉了。
+        现在作者可截断、时间与类型定宽不缩，类型不再单独吃一个底色块。
+      -->
       <p class="flex min-w-0 items-center gap-1 text-[11px] leading-none text-muted-foreground">
-        <span class="truncate text-foreground/75">{{ item.author || '未知作者' }}</span>
-        <span aria-hidden="true" class="text-muted-foreground/40">·</span>
-        <span class="shrink-0 font-mono">{{ timeLabel }}</span>
-        <span v-if="kindLabel" class="ml-auto shrink-0 rounded bg-secondary px-1.5 py-0.5 font-sans text-[10px] leading-none text-secondary-foreground">{{ kindLabel }}</span>
+        <span class="truncate text-foreground/70">{{ item.author || '未知作者' }}</span>
+        <span aria-hidden="true" class="shrink-0 text-muted-foreground/35">·</span>
+        <span class="shrink-0 font-mono text-[10.5px] tabular-nums">{{ timeLabel }}</span>
+        <span v-if="kindLabel" class="ml-auto shrink-0 text-[10.5px] text-muted-foreground/75">{{ kindLabel }}</span>
       </p>
 
-      <div class="mt-auto flex flex-wrap items-center gap-1 pt-0.5" @click.stop>
+      <!--
+        动作行。卡片本体统一占一行（min-h 预留高度），让同一行的卡高度一致：
+        没有动作的卡（视频情报 / 原片下载）不会再比有动作的卡矮一截，
+        网格行高由最高的那张决定，矮卡会留下空洞。
+      -->
+      <div class="mt-auto flex min-h-[22px] flex-wrap items-center gap-1" @click.stop>
         <slot name="actions" />
       </div>
       <!-- footer 常承载浮层菜单，点它不应冒泡成「打开详情」 -->
@@ -163,7 +181,7 @@
 </template>
 
 <script setup lang="ts">
-import { Check, Play, Star } from 'lucide-vue-next';
+import { Check, ImageOff, Play, Star } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { formatTime, type MediaItem } from './shared';
 
