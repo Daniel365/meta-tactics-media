@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
@@ -27,6 +28,7 @@ function canonicalFormat(format?: string): PlatformKey {
 export class RepurposeService {
   constructor(
     private readonly db: StorageService,
+    private readonly content: ContentRepository,
     private readonly ai: AiService,
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
@@ -42,7 +44,7 @@ export class RepurposeService {
   list(workspaceId: string, format?: string) {
     // 没传 format 时不筛选（normalizePlatform('') 会回落 'other'，会把全部产物滤空）
     const canonical = String(format ?? '').trim() ? canonicalFormat(format) : '';
-    const all = this.db.all('SELECT * FROM repurpose_outputs WHERE workspace_id=? ORDER BY created_at DESC LIMIT 200', workspaceId) as any[];
+    const all = this.content.listRepurpose(workspaceId, 200);
     const rows = canonical ? all.filter((r) => canonicalFormat(r.format) === canonical).slice(0, 50) : all.slice(0, 50);
     return rows.map((r) => ({
       id: r.id,
@@ -59,9 +61,7 @@ export class RepurposeService {
   }
 
   detail(id: string, workspaceId?: string) {
-    const r = workspaceId
-      ? this.db.get('SELECT * FROM repurpose_outputs WHERE id = ? AND workspace_id = ?', id, workspaceId)
-      : this.db.get('SELECT * FROM repurpose_outputs WHERE id = ?', id);
+    const r = this.content.findRepurpose(id, workspaceId);
     if (!r) throw new NotFoundException('产物不存在');
     return {
       id: r.id,
@@ -170,7 +170,7 @@ export class RepurposeService {
   }
 
   async start(workspaceId: string, body: any) {
-    const content = this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', body.content_id, workspaceId);
+    const content = this.content.getContent(workspaceId, body.content_id);
     if (!content) throw new NotFoundException('母稿不存在');
     const format = canonicalFormat(body.format);
     this.assertFormatAllowed(workspaceId, format);
@@ -203,20 +203,14 @@ export class RepurposeService {
             resolution: imageOptions.resolution,
             model: imageOptions.model,
           }));
-          this.db.run(
-            'INSERT INTO repurpose_outputs (id,workspace_id,content_id,revision_id,format,title,body,images,theme,article_type,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-            outId,
-            workspaceId,
-            body.content_id,
-            body.revision_id ?? content.revision ?? '1',
-            'xiaohongshu',
-            content.title,
-            cards.map((c) => `${c.heading}\n${c.text}`).join('\n\n'),
-            JSON.stringify(stamped),
-            body.theme ?? THEMES[1],
-            'cards',
-            now(),
-          );
+          this.content.insertRepurpose({
+            id: outId, workspace_id: workspaceId, content_id: body.content_id,
+            revision_id: body.revision_id ?? content.revision ?? '1',
+            format: 'xiaohongshu', title: content.title,
+            body: cards.map((c) => `${c.heading}\n${c.text}`).join('\n\n'),
+            images: JSON.stringify(stamped),
+            theme: body.theme ?? THEMES[1], article_type: 'cards', created_at: now(),
+          });
         } else {
           const md = format === 'wechat'
             ? await this.ai.longArticle(content.title, content.body, articleType, body.requirements ?? '', workspaceId)
@@ -226,20 +220,12 @@ export class RepurposeService {
             caption: ['开篇示意图', '流程三步图', '对比表', '案例截图', '清单卡', '结尾金句'][i] ?? `配图 ${i + 1}`,
             local: i === 0,
           }));
-          this.db.run(
-            'INSERT INTO repurpose_outputs (id,workspace_id,content_id,revision_id,format,title,body,images,theme,article_type,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-            outId,
-            workspaceId,
-            body.content_id,
-            body.revision_id ?? content.revision ?? '1',
-            format,
-            content.title,
-            md,
-            JSON.stringify(images),
-            body.theme ?? 'classic_blue',
-            articleType,
-            now(),
-          );
+          this.content.insertRepurpose({
+            id: outId, workspace_id: workspaceId, content_id: body.content_id,
+            revision_id: body.revision_id ?? content.revision ?? '1',
+            format, title: content.title, body: md, images: JSON.stringify(images),
+            theme: body.theme ?? 'classic_blue', article_type: articleType, created_at: now(),
+          });
         }
         return { output_id: outId };
       },
@@ -257,7 +243,7 @@ export class RepurposeService {
 
   saveTheme(id: string, theme: string, workspaceId?: string) {
     this.detail(id, workspaceId);
-    this.db.run('UPDATE repurpose_outputs SET theme=? WHERE id=? AND workspace_id=?', theme, id, workspaceId);
+    this.content.updateRepurposeTheme(id, workspaceId, theme);
     return this.detail(id, workspaceId);
   }
 

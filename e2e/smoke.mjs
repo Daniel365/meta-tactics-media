@@ -1,5 +1,5 @@
 /** 底座自检（ego lite）：登录 → 进工作台 → 检查副驾 Dock 存在 → 截图 */
-import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
 const { run, done, shot } = makeRunner('smoke');
 const { browser, page } = await launch('smoke');
 try {

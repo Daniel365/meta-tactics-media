@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import { randomUUID } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
@@ -16,7 +17,10 @@ function normalize(values: number[]) {
 
 @Injectable()
 export class ReviewService {
-  constructor(private readonly db: StorageService) {}
+  constructor(
+    private readonly db: StorageService,
+    private readonly content: ContentRepository,
+  ) {}
 
   accounts(workspaceId: string) {
     const accounts = this.db.all('SELECT * FROM review_accounts WHERE workspace_id=? ORDER BY created_at', workspaceId);
@@ -27,7 +31,7 @@ export class ReviewService {
         handle: a.handle,
         followers: a.followers,
         created_at: a.created_at,
-        post_count: this.db.get('SELECT COUNT(*) n FROM review_posts WHERE account_id=?', a.id)?.n ?? 0,
+        post_count: this.content.countReviews(a.id),
       })),
       observations: [],
     };
@@ -52,7 +56,7 @@ export class ReviewService {
       const acc = this.db.get('SELECT * FROM review_accounts WHERE id=? AND workspace_id=?', id, workspaceId);
       if (!acc) throw new NotFoundException('账号不存在');
     }
-    this.db.run('DELETE FROM review_posts WHERE account_id=?', id);
+    this.content.removeReviewsByAccount(id);
     this.db.run('DELETE FROM review_accounts WHERE id=?', id);
     return { ok: true };
   }
@@ -62,23 +66,31 @@ export class ReviewService {
       ? this.db.get('SELECT * FROM review_accounts WHERE id=? AND workspace_id=?', accountId, workspaceId)
       : this.db.get('SELECT * FROM review_accounts WHERE id=?', accountId);
     if (!acc) throw new NotFoundException('账号不存在');
+    let linked = 0;
+    let unlinked = 0;
     for (const r of rows) {
-      this.db.run(
-        'INSERT INTO review_posts (id,account_id,workspace_id,title,plays,likes,saves,comments,fans_delta,dm,published_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-        uid(),
-        accountId,
-        acc.workspace_id,
-        r.title ?? '未命名作品',
-        Number(r.plays ?? 0),
-        Number(r.likes ?? 0),
-        Number(r.saves ?? 0),
-        Number(r.comments ?? 0),
-        Number(r.fans_delta ?? 0),
-        Number(r.dm ?? 0),
-        r.published_at ?? now(),
-      );
+      const id = uid();
+      this.content.insertReview({
+        id, account_id: accountId, workspace_id: acc.workspace_id,
+        title: r.title ?? '未命名作品',
+        plays: Number(r.plays ?? 0), likes: Number(r.likes ?? 0), saves: Number(r.saves ?? 0),
+        comments: Number(r.comments ?? 0), fans_delta: Number(r.fans_delta ?? 0), dm: Number(r.dm ?? 0),
+        published_at: r.published_at ?? now(),
+      });
+      // insertReview 已按标题挂线；这里回读判断关联结果供 UI 提示
+      const stored = this.content.listReviews([accountId]).find((x: any) => x.id === id);
+      if (stored?.linked) linked += 1; else unlinked += 1;
     }
-    return this.posts(accountId);
+    return { posts: this.posts(accountId, workspaceId), imported: rows.length, linked, unlinked };
+  }
+
+  /** 手动绑定复盘到内容线（P2-①） */
+  linkReview(accountId: string, reviewId: string, threadId: string, workspaceId: string) {
+    const acc = this.db.get('SELECT * FROM review_accounts WHERE id=? AND workspace_id=?', accountId, workspaceId);
+    if (!acc) throw new NotFoundException('账号不存在');
+    const ok = this.content.moveReview(reviewId, threadId, workspaceId);
+    if (!ok) throw new NotFoundException('复盘或目标内容线不存在');
+    return { ok: true, posts: this.posts(accountId, workspaceId) };
   }
 
   posts(accountId: string, workspaceId?: string) {
@@ -86,7 +98,7 @@ export class ReviewService {
       const acc = this.db.get('SELECT * FROM review_accounts WHERE id=? AND workspace_id=?', accountId, workspaceId);
       if (!acc) throw new NotFoundException('账号不存在');
     }
-    const rows = this.db.all('SELECT * FROM review_posts WHERE account_id=? ORDER BY published_at DESC', accountId);
+    const rows = this.content.listReviews([accountId]);
     if (!rows.length) return [];
     const plays = normalize(rows.map((r) => r.plays));
     const fans = normalize(rows.map((r) => r.fans_delta));
@@ -105,6 +117,8 @@ export class ReviewService {
       return {
         id: r.id,
         title: r.title,
+        threadId: r.threadId,
+        linked: r.linked !== false,
         plays: r.plays,
         likes: r.likes,
         saves: r.saves,
@@ -156,6 +170,10 @@ export class ReviewService {
     return {
       empty: scored.length === 0,
       days,
+      // P2-①：未关联到内容线的复盘单列出来，供前端提示手动绑定（不阻断主流程）
+      unlinkedPosts: scored.filter((r) => r.linked === false).map((r) => ({
+        id: r.id, title: r.title, plays: r.plays, published_at: r.published_at,
+      })),
       plays: totalPlays,
       fans: totalFans,
       completion: scored.length ? 0.34 : null,
@@ -186,12 +204,7 @@ export class ReviewService {
     const accounts = this.db.all('SELECT id FROM review_accounts WHERE workspace_id=?', workspaceId);
     const ids = accounts.map((a) => a.id);
     if (!ids.length) return { month, days: {}, counts: {}, total: 0 };
-    const placeholders = ids.map(() => '?').join(',');
-    const rows = this.db.all(
-      `SELECT * FROM review_posts WHERE account_id IN (${placeholders}) AND substr(published_at,1,7)=?`,
-      ...ids,
-      month,
-    );
+    const rows = this.content.listReviews(ids).filter((r) => String(r.published_at ?? '').slice(0, 7) === month);
     const days: Record<string, any[]> = {};
     const counts: Record<string, number> = {};
     for (const r of rows) {

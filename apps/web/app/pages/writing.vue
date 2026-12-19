@@ -16,6 +16,7 @@
     <SkillQuickPicker v-model="skillPickerOpen" surface="writing" size="sm" @manage="skillManagerOpen = true" />
     <SkillManagerDrawer v-model="skillManagerOpen" focus-surface="writing" />
 
+    <PipelineContextBar stage="writing" />
     <StageNotice v-if="!stageOn" index="02" label="成稿" />
 
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border bg-selected/40 px-3.5 py-2.5">

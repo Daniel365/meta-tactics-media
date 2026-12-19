@@ -1,0 +1,114 @@
+import type { PipelineData, PipelineSummary, StageKey } from '~/types/pipeline';
+
+/**
+ * 统一流水线读 hook（docs/PIPELINE_REDESIGN.md §5.5.6）。
+ * - data/summary 走 Nuxt 共享 state：/today 全量页与顶栏 ProgressCenter 看到同一份数据。
+ * - 全站只起一套 3s 轮询（引用计数），不因多组件挂载而重复定时器。
+ */
+let pollRefs = 0;
+let sharedTimer: ReturnType<typeof setInterval> | null = null;
+
+export function usePipeline(workspaceId: MaybeRef<string>) {
+  const api = useApi();
+  const id = computed(() => unref(workspaceId));
+  const data = useState<PipelineData | null>('pipeline-data', () => null);
+  const summary = useState<PipelineSummary | null>('pipeline-summary', () => null);
+  const loading = ref(false);
+  const error = ref('');
+  // 模块级轮询器要记住当前 wsId，避免不同组件传不同 id 时拉错工作台
+  const pollerWs = { id: '' };
+
+  const base = computed(() => `/workspaces/${encodeURIComponent(id.value)}/pipeline`);
+
+  async function refresh() {
+    if (!id.value) return;
+    loading.value = true;
+    error.value = '';
+    try {
+      data.value = await api.get<PipelineData>(base.value);
+    } catch (e: any) {
+      error.value = e?.message ?? '加载流水线失败';
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function refreshSummary() {
+    if (!id.value) return;
+    try {
+      summary.value = await api.get<PipelineSummary>(`${base.value}/summary`);
+    } catch { /* 某一轮失败沿用上次数据，不阻塞任务列表 */ }
+  }
+
+  function startPolling() {
+    pollerWs.id = id.value;
+    if (sharedTimer) { pollRefs += 1; return; }
+    void refreshSummary();
+    sharedTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refreshSummary();
+    }, 3000);
+    pollRefs = 1;
+  }
+
+  function stopPolling() {
+    pollRefs = Math.max(0, pollRefs - 1);
+    if (pollRefs === 0 && sharedTimer) { clearInterval(sharedTimer); sharedTimer = null; }
+  }
+
+  async function focus(threadId: string) {
+    await api.post(`${base.value}/focus`, { threadId });
+    await refresh();
+    await refreshSummary();
+  }
+
+  async function skip(threadId: string, stage: StageKey) {
+    await api.post(`${base.value}/${encodeURIComponent(threadId)}/skip`, { stage });
+    await refresh();
+    await refreshSummary();
+  }
+
+  async function archive(threadId: string) {
+    await api.post(`${base.value}/${encodeURIComponent(threadId)}/archive`);
+    await refresh();
+    await refreshSummary();
+  }
+
+  async function restore(threadId: string) {
+    await api.post(`${base.value}/${encodeURIComponent(threadId)}/restore`);
+    await refresh();
+    await refreshSummary();
+  }
+
+  async function reconcile() {
+    await api.post(`${base.value}/reconcile`);
+    await refresh();
+    await refreshSummary();
+  }
+
+  /** §5.3：回前台且有 running 的任务才拉全量，避免空转（summary 由共享轮询负责） */
+  function onVisibility() {
+    if (typeof document === 'undefined' || document.hidden) return;
+    if (summary.value?.running?.length) void refresh();
+  }
+
+  onMounted(() => {
+    void refresh();
+    startPolling();
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+  });
+  onUnmounted(() => {
+    stopPolling();
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+  });
+  watch(id, (next) => {
+    pollerWs.id = next;
+    void refresh();
+    void refreshSummary();
+  });
+
+  return {
+    data, summary, loading, error,
+    refresh, refreshSummary, focus, skip, archive, restore, reconcile,
+  };
+}

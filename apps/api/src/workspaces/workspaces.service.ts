@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
 import { MODELS, RATIOS, RESOLUTIONS, effectiveScene, normalizePlatform, normalizePlatformConfig, type CustomModelDef, type EffectiveScene, type RatioKey, type ResolutionKey, type SceneKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
 import { parseKinds } from '../common/catalog/model-kinds';
@@ -10,7 +11,10 @@ const now = () => new Date().toISOString();
 
 @Injectable()
 export class WorkspacesService {
-  constructor(private readonly db: StorageService) {}
+  constructor(
+    private readonly db: StorageService,
+    private readonly content: ContentRepository,
+  ) {}
 
   /** 工作台列表：带统计与模板，供切换器与建台向导使用。按真实登录用户过滤，未登录回落演示账号 */
   list(userId: string = DEMO_USER_ID) {
@@ -68,12 +72,13 @@ export class WorkspacesService {
         return 0;
       }
     };
+    const artifacts = this.content.countWorkspaceArtifacts(id);
     return {
       sources: n('SELECT COUNT(*) n FROM sources WHERE workspace_id = ?'),
-      contents: n('SELECT COUNT(*) n FROM contents WHERE workspace_id = ?'),
+      contents: artifacts.contents,
       jobs: n('SELECT COUNT(*) n FROM jobs WHERE workspace_id = ?'),
-      covers: n('SELECT COUNT(*) n FROM cover_projects WHERE workspace_id = ?'),
-      repurpose: n('SELECT COUNT(*) n FROM repurpose_outputs WHERE workspace_id = ?'),
+      covers: artifacts.covers,
+      repurpose: artifacts.repurposes,
       videos: n('SELECT COUNT(*) n FROM video_intel WHERE workspace_id = ?'),
     };
   }
@@ -363,12 +368,13 @@ export class WorkspacesService {
       .all('SELECT w.id FROM workspaces w JOIN members m ON m.workspace_id = w.id WHERE m.user_id = ?', userId)
       .length;
     if (total <= 1) throw new BadRequestException('至少保留一个工作台');
+    // 统一流水线：内容域全部收口到 content_threads/content_progress，其余旧表已删。
+    this.content.deleteWorkspaceThreads(id);
     const tables = [
-      'sources', 'contents', 'jobs', 'review_accounts', 'review_posts', 'cover_projects',
-      'repurpose_outputs', 'ip_materials', 'video_intel', 'video_intel_keywords',
+      'sources', 'jobs', 'review_accounts', 'ip_materials', 'video_intel', 'video_intel_keywords',
       'video_intel_accounts', 'video_intel_jobs', 'workspace_settings', 'profiles',
       'editorial_profiles', 'members', 'ledger',
-      'publish_accounts', 'publish_jobs', 'publish_job_items',
+      'publish_accounts',
     ];
     this.db.tx(() => {
       for (const t of tables) {

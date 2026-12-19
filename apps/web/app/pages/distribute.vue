@@ -10,6 +10,7 @@
       </template>
     </PageHeader>
 
+    <PipelineContextBar stage="distribute" />
     <StageNotice v-if="!stageOn" index="06" label="发布" />
 
     <PublishSetupPanel />

@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import {
   BUILTIN_VOICES,
   DEFAULT_VOICE_KEY,
@@ -25,7 +26,10 @@ const uid = () => `v_${randomUUID().replace(/-/g, '')}`;
 export class TtsService implements OnModuleInit {
   private readonly logger = new Logger(TtsService.name);
 
-  constructor(private readonly db: StorageService) {}
+  constructor(
+    private readonly db: StorageService,
+    private readonly content: ContentRepository,
+  ) {}
 
   onModuleInit() {
     this.seedBuiltin();
@@ -159,11 +163,7 @@ export class TtsService implements OnModuleInit {
 
   /** 引用计数：多少历史成片任务用了这个 key（删/改 key 前要拦住） */
   usages(key: string): number {
-    const row = this.db.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM production_jobs WHERE voice=?",
-      String(key ?? ''),
-    );
-    return Number(row?.n ?? 0);
+    return this.content.countProductionBy('voice', String(key ?? ''));
   }
 
   /* ---------------------------- 默认音色解析 ---------------------------- */

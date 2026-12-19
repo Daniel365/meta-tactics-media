@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { dropLegacyTables } from './drop-legacy-tables';
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -206,19 +207,50 @@ CREATE TABLE IF NOT EXISTS intake_records (
 -- 列表固定按工作台 + 时间倒序翻页，索引跟着这个顺序建
 CREATE INDEX IF NOT EXISTS idx_intake_ws ON intake_records(workspace_id, created_at DESC);
 
-CREATE TABLE IF NOT EXISTS contents (
-  id TEXT PRIMARY KEY,
-  workspace_id TEXT,
-  title TEXT,
-  body TEXT,
-  mode TEXT,
-  status TEXT,
-  revision TEXT,
-  parent_id TEXT,
-  source_id TEXT,
-  created_at TEXT,
-  updated_at TEXT
+-- 统一流水线：内容域收口为两张表（详见 docs/PIPELINE_REDESIGN.md §3）。
+-- 主表一行 = 一条内容线从选题到复盘的全部字段；标量高频字段单独成列，阶段产物用 JSON 列。
+CREATE TABLE IF NOT EXISTS content_threads (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL,
+  source_id     TEXT DEFAULT '',
+  source_origin TEXT DEFAULT 'manual',
+  parent_id     TEXT DEFAULT '',
+  title         TEXT DEFAULT '',
+  body          TEXT DEFAULT '',
+  mode          TEXT DEFAULT 'original',
+  revision      TEXT DEFAULT '',
+  status        TEXT DEFAULT 'draft',
+  script        TEXT DEFAULT '',
+  writing_variants TEXT DEFAULT '[]',
+  video         TEXT DEFAULT '{}',
+  cover         TEXT DEFAULT '{}',
+  repurpose     TEXT DEFAULT '[]',
+  publish       TEXT DEFAULT '{}',
+  review        TEXT DEFAULT '[]',
+  archived_at   TEXT DEFAULT '',
+  deleted_at    TEXT DEFAULT '',
+  created_at    TEXT,
+  updated_at    TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_ct_ws ON content_threads(workspace_id, updated_at);
+
+-- 进度表一行 = 一条线 × 一个阶段（最多 7 行/线，段集跟随 stage_enabled）。
+-- 真相是主表产物字段 + 磁盘文件，本表只是物化投影，由 recomputeProgress() 独占写入。
+CREATE TABLE IF NOT EXISTS content_progress (
+  content_id   TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  stage        TEXT NOT NULL,
+  state        TEXT NOT NULL DEFAULT 'todo',
+  evidence     TEXT DEFAULT '',
+  blocker      TEXT DEFAULT '',
+  checks       TEXT DEFAULT '[]',
+  job_id       TEXT DEFAULT '',
+  skipped      INTEGER DEFAULT 0,
+  stale        INTEGER DEFAULT 0,
+  updated_at   TEXT,
+  PRIMARY KEY (content_id, stage)
+);
+CREATE INDEX IF NOT EXISTS idx_cp_scan ON content_progress(workspace_id, state, stage);
 
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
@@ -241,42 +273,6 @@ CREATE TABLE IF NOT EXISTS review_accounts (
   platform TEXT,
   handle TEXT,
   followers INTEGER DEFAULT 0,
-  created_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS review_posts (
-  id TEXT PRIMARY KEY,
-  account_id TEXT,
-  workspace_id TEXT,
-  title TEXT,
-  plays INTEGER DEFAULT 0,
-  likes INTEGER DEFAULT 0,
-  saves INTEGER DEFAULT 0,
-  comments INTEGER DEFAULT 0,
-  fans_delta INTEGER DEFAULT 0,
-  dm INTEGER DEFAULT 0,
-  published_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS cover_projects (
-  id TEXT PRIMARY KEY,
-  workspace_id TEXT,
-  payload TEXT,
-  images TEXT,
-  created_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS repurpose_outputs (
-  id TEXT PRIMARY KEY,
-  workspace_id TEXT,
-  content_id TEXT,
-  revision_id TEXT,
-  format TEXT,
-  title TEXT,
-  body TEXT,
-  images TEXT,
-  theme TEXT,
-  article_type TEXT,
   created_at TEXT
 );
 
@@ -316,30 +312,9 @@ CREATE TABLE IF NOT EXISTS workspace_settings (
   generation_models TEXT DEFAULT '{}',
   tts_voice TEXT DEFAULT '',
   digital_human TEXT DEFAULT '',
+  pipeline_focus TEXT DEFAULT '',
   updated_at TEXT
 );
-
--- 成片任务：ratio/resolution/model 为即梦口径三件套
-CREATE TABLE IF NOT EXISTS production_jobs (
-  id TEXT PRIMARY KEY,
-  workspace_id TEXT,
-  title TEXT,
-  script TEXT,
-  ratio TEXT,
-  resolution TEXT DEFAULT 'auto',
-  model TEXT DEFAULT 'seedance-2-5',
-  voice TEXT,
-  source_id TEXT,
-  status TEXT,
-  progress INTEGER DEFAULT 0,
-  output_name TEXT,
-  srt_name TEXT,
-  error TEXT,
-  result TEXT,
-  created_at TEXT,
-  updated_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_production_jobs_ws ON production_jobs(workspace_id, created_at);
 
 CREATE TABLE IF NOT EXISTS ip_materials (
   id TEXT PRIMARY KEY,
@@ -666,6 +641,8 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     this.db = new DatabaseSync(file);
     this.db.exec(SCHEMA);
     this.migrate();
+    // 统一流水线：不搬迁，直接删旧 7 表（发布表建表段在 publish.service.ts 同步移除）
+    dropLegacyTables(this.db);
     this.seed();
     this.logger.log(`sqlite ready: ${file}`);
   }
@@ -711,6 +688,11 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       if (settingCols.length && !settingCols.includes('digital_human')) {
         this.db.exec("ALTER TABLE workspace_settings ADD COLUMN digital_human TEXT DEFAULT ''");
         this.logger.log('migrate: workspace_settings.digital_human added');
+      }
+      // 流水线：工作台钉住的主推线 id（Pipeline focus）
+      if (settingCols.length && !settingCols.includes('pipeline_focus')) {
+        this.db.exec("ALTER TABLE workspace_settings ADD COLUMN pipeline_focus TEXT DEFAULT ''");
+        this.logger.log('migrate: workspace_settings.pipeline_focus added');
       }
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
@@ -772,34 +754,6 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate sources metrics failed: ${(e as Error).message}`);
-    }
-    // 成片任务三件套：老库补 resolution / model 列
-    try {
-      const prodCols = cols('production_jobs').map((c) => c.name);
-      if (prodCols.length && !prodCols.includes('resolution')) {
-        this.db.exec("ALTER TABLE production_jobs ADD COLUMN resolution TEXT DEFAULT 'auto'");
-        this.logger.log('migrate: production_jobs.resolution added');
-      }
-      if (prodCols.length && !prodCols.includes('model')) {
-        this.db.exec("ALTER TABLE production_jobs ADD COLUMN model TEXT DEFAULT 'seedance-2-5'");
-        this.logger.log('migrate: production_jobs.model added');
-      }
-      // 数字人：avatar_id 指向 digital_humans.id；avatar_name / driver 冗余存一份，
-      // 形象被删或改名后历史任务卡上仍要显示当时用的是谁、哪个驱动（同 voice 存 key 的理由）。
-      if (prodCols.length && !prodCols.includes('avatar_id')) {
-        this.db.exec("ALTER TABLE production_jobs ADD COLUMN avatar_id TEXT DEFAULT ''");
-        this.logger.log('migrate: production_jobs.avatar_id added');
-      }
-      if (prodCols.length && !prodCols.includes('avatar_name')) {
-        this.db.exec("ALTER TABLE production_jobs ADD COLUMN avatar_name TEXT DEFAULT ''");
-        this.logger.log('migrate: production_jobs.avatar_name added');
-      }
-      if (prodCols.length && !prodCols.includes('driver')) {
-        this.db.exec("ALTER TABLE production_jobs ADD COLUMN driver TEXT DEFAULT ''");
-        this.logger.log('migrate: production_jobs.driver added');
-      }
-    } catch (e) {
-      this.logger.warn(`migrate production_jobs failed: ${(e as Error).message}`);
     }
     // 老库补 users.password_hash：登录即注册要存密码摘要
     try {

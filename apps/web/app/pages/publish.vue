@@ -7,6 +7,7 @@
       </template>
     </PageHeader>
 
+    <PipelineContextBar stage="review" />
     <StageNotice v-if="!stageOn" index="07" label="复盘" />
 
     <Panel title="复盘账号" description="添加账号后可导入作品快照并生成 AI 复盘报告。">
@@ -121,6 +122,17 @@
         <span>共 {{ (metrics?.posts ?? []).length }} 条</span>
         <div class="flex items-center gap-1.5"><Button size="sm" disabled>上一页</Button><span>1 / 1</span><Button size="sm" disabled>下一页</Button></div>
       </div>
+      <!-- P2-①：未关联复盘单独分区，提示手动绑定（只补关系，不阻断） -->
+      <div v-if="(metrics?.unlinkedPosts ?? []).length" class="mt-4 rounded-lg border border-dashed border-warning/50 bg-warning/5 px-3 py-2.5">
+        <p class="text-[12px] font-medium text-warning">未关联复盘 · {{ metrics.unlinkedPosts.length }} 条</p>
+        <p class="mt-0.5 text-[11.5px] text-muted">这些作品标题没匹配到内容线。可在流水线里手动关联，关联后该线的「复盘」段会自动完成。</p>
+        <ul class="mt-2 flex flex-wrap gap-1.5">
+          <li v-for="p in metrics.unlinkedPosts" :key="p.id" class="flex items-center gap-1 rounded bg-bg px-2 py-0.5 text-[11.5px]">
+            <span class="max-w-[220px] truncate">{{ p.title }}</span>
+            <Button size="sm" variant="link" @click="openLink(p.id)">关联到内容线</Button>
+          </li>
+        </ul>
+      </div>
     </Panel>
 
     <div class="grid gap-4 lg:grid-cols-2">
@@ -181,6 +193,22 @@
         <div class="flex justify-end gap-2">
           <Button variant="outline" @click="importOpen = false">取消</Button>
           <Button variant="primary" :disabled="importing || !csv.trim()" @click="doImport">{{ importing ? '导入中…' : `导入 ${parsedRows.length} 条` }}</Button>
+        </div>
+      </div>
+    </Dialog>
+
+    <!-- P2-①：把未关联复盘手动绑定到内容线（只补关系，不阻断） -->
+    <Dialog v-model="linkOpen" title="关联到内容线" description="选择这条已发布作品对应的内容线，关联后该线的「复盘」段会自动完成。">
+      <div class="grid gap-3">
+        <label class="text-[12px] text-muted">内容线</label>
+        <select v-model="linkThreadId" class="w-full rounded-[8px] border border-border bg-card px-2.5 py-2 text-[12.5px]">
+          <option value="" disabled>请选择内容线…</option>
+          <option v-for="t in linkThreads" :key="t.threadId" :value="t.threadId">{{ t.title }}</option>
+        </select>
+        <p v-if="linkError" class="text-[12px] text-danger">{{ linkError }}</p>
+        <div class="flex justify-end gap-2">
+          <Button variant="outline" @click="linkOpen = false">取消</Button>
+          <Button variant="primary" :disabled="linking || !linkThreadId" @click="doLink">{{ linking ? '关联中…' : '确认关联' }}</Button>
         </div>
       </div>
     </Dialog>
@@ -337,6 +365,44 @@ const importing = ref(false);
 const importError = ref('');
 const csv = ref('');
 
+/** P2-①：未关联复盘手动绑定到内容线 */
+const linkOpen = ref(false);
+const linking = ref(false);
+const linkError = ref('');
+const linkReviewId = ref('');
+const linkThreadId = ref('');
+const linkThreads = ref<any[]>([]);
+const openLink = async (reviewId: string) => {
+  linkReviewId.value = reviewId;
+  linkThreadId.value = '';
+  linkError.value = '';
+  linkOpen.value = true;
+  const id = workspace.value?.id;
+  if (!id) return;
+  try {
+    const data = await api.get<any>(`/workspaces/${id}/pipeline`);
+    linkThreads.value = (data?.active ?? []).map((i: any) => ({ threadId: i.threadId, title: i.title }));
+  } catch { linkThreads.value = []; }
+};
+const doLink = async () => {
+  const id = workspace.value?.id;
+  if (!id || !linkThreadId.value) return;
+  linking.value = true;
+  linkError.value = '';
+  try {
+    await api.post(`/workspaces/${id}/review-accounts/${activeAccount.value}/link`, {
+      reviewId: linkReviewId.value, threadId: linkThreadId.value,
+    });
+    linkOpen.value = false;
+    notify('已关联到内容线');
+    await load();
+  } catch (e: any) {
+    linkError.value = e.message ?? '关联失败';
+  } finally {
+    linking.value = false;
+  }
+};
+
 const parsedRows = computed(() => {
   return csv.value
     .split(/\r?\n/)
@@ -366,11 +432,14 @@ const doImport = async () => {
   }
   importing.value = true;
   try {
-    await api.post(`/workspaces/${id}/review-accounts/${activeAccount.value}/import`, { rows: parsedRows.value });
+    const result = await api.post<any>(`/workspaces/${id}/review-accounts/${activeAccount.value}/import`, { rows: parsedRows.value });
     importOpen.value = false;
     csv.value = '';
     await load();
-    notify(`已导入 ${parsedRows.value.length} 条作品`);
+    const unlinked = result?.unlinked ?? 0;
+    notify(unlinked
+      ? `已导入 ${result?.imported ?? parsedRows.value.length} 条，其中 ${unlinked} 条未匹配到内容线（可在作品数据行手动关联）`
+      : `已导入 ${result?.imported ?? parsedRows.value.length} 条作品`);
   } catch (e: any) {
     importError.value = e.message ?? '导入失败';
   } finally {

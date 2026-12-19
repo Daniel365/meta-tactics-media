@@ -3,7 +3,7 @@
  * 仅点击面板外部 / Esc 才收起。
  */
 import assert from 'node:assert/strict';
-import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
 
 const { run, done, shot } = makeRunner('dock-interaction');
 const { browser, page } = await launch('dock-interaction');

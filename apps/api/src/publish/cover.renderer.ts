@@ -7,7 +7,7 @@ import {
  * 发布用封面渲染器：成片（VideoData.cover）与长文（ArticleData.cover）。
  *
  * 两处共用：
- *   - 04 封面页（CoverService）：按用户选的比例渲染封面，落盘 data/publish/<ws>/cover_<hash>.png 并记入 cover_projects；
+ *   - 04 封面页（CoverService）：按用户选的比例渲染封面，落盘 data/publish/<ws>/cover_<hash>.png 并记入 content_threads.cover；
  *   - 发布（PublishService）：成片优先沿用 04 页同标题/同文稿且同比例的封面；没有则按「标题 + 正文首句」自动渲染一张，
  *     保证每个视频/文章任务都有可上传的封面：
  *       · video：深色底 + 大字压边（适合口播/短视频封面），比例跟随成片比例（9:16、21:9…）

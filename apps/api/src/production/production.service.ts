@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import {
   SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
   type ModelKey, type RatioKey, type ResolutionKey,
@@ -66,6 +67,7 @@ export class ProductionService implements OnModuleInit {
 
   constructor(
     private readonly db: StorageService,
+    private readonly content: ContentRepository,
     private readonly workspaces: WorkspacesService,
     private readonly tts: TtsService,
     private readonly digitalHumans: DigitalHumanService,
@@ -73,16 +75,12 @@ export class ProductionService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    // production_jobs 表与 resolution/model 列由 StorageService 建表 + 迁移统一维护（此处只兜底索引）
-    this.db.exec('CREATE INDEX IF NOT EXISTS idx_production_jobs_ws ON production_jobs(workspace_id, created_at);');
-
+    // 统一流水线：成片任务真相在 content_threads.video（JSON），不再有 production_jobs 表。
     // 崩溃/重启恢复：渲染循环跑在进程内，进程一死这些任务就永远停在中间进度，
     // 前端只会看到一个不动 32% 的进度条，用户不知道该等还是该重试。
     // 启动时把残留的 running 任务标记成可重试的失败态（产物已落盘的除外）。
     try {
-      const stale = this.db.all(
-        `SELECT id, workspace_id, output_name FROM production_jobs WHERE status IN ('running','queued')`,
-      ) as Array<{ id: string; workspace_id: string; output_name: string }>;
+      const stale = this.content.staleProductionJobs();
       let marked = 0;
       for (const job of stale) {
         const output = job.output_name
@@ -193,15 +191,14 @@ export class ProductionService implements OnModuleInit {
       || String(body.content_id ?? '').trim()
       || String(body.topic_id ?? '').trim();
     const ts = now();
-    this.db.run(
-      `INSERT INTO production_jobs
-       (id,workspace_id,title,script,ratio,resolution,model,voice,avatar_id,avatar_name,driver,source_id,status,progress,output_name,srt_name,error,result,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      id, workspaceId, title, script, ratio, resolution, modelKey, voice,
-      avatarRow?.id ?? '', avatarRow?.name ?? '', avatarRow?.driver ?? '',
-      sourceId, 'queued', 0,
-      `${id}.mp4`, `${id}.srt`, '', '', ts, ts,
-    );
+    this.content.insertProductionJob({
+      id, workspace_id: workspaceId, title, script, ratio, resolution,
+      model: modelKey, voice,
+      avatar_id: avatarRow?.id ?? '', avatar_name: avatarRow?.name ?? '', driver: avatarRow?.driver ?? '',
+      source_id: sourceId, status: 'queued', progress: 0,
+      output_name: `${id}.mp4`, srt_name: `${id}.srt`, error: '', result: '',
+      created_at: ts, updated_at: ts,
+    });
     const sourceMeta = {
       source_type: body.source_type || undefined,
       content_id: body.content_id || undefined,
@@ -219,18 +216,12 @@ export class ProductionService implements OnModuleInit {
   }
 
   list(workspaceId: string) {
-    const rows = this.db.all<JobRow>(
-      'SELECT * FROM production_jobs WHERE workspace_id=? ORDER BY created_at DESC LIMIT 100',
-      workspaceId,
-    );
+    const rows = this.content.listProductionJobs(workspaceId, 100) as JobRow[];
     return rows.map((r) => this.serialize(r));
   }
 
   detail(workspaceId: string, jobId: string) {
-    const row = this.db.get<JobRow>(
-      'SELECT * FROM production_jobs WHERE id=? AND workspace_id=?',
-      jobId, workspaceId,
-    );
+    const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
     if (!row) throw new NotFoundException('成片任务不存在');
     return this.serialize(row);
   }
@@ -278,12 +269,9 @@ export class ProductionService implements OnModuleInit {
   }
 
   remove(workspaceId: string, jobId: string) {
-    const row = this.db.get<JobRow>(
-      'SELECT * FROM production_jobs WHERE id=? AND workspace_id=?',
-      jobId, workspaceId,
-    );
+    const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
     if (!row) throw new NotFoundException('成片任务不存在');
-    this.db.run('DELETE FROM production_jobs WHERE id=? AND workspace_id=?', jobId, workspaceId);
+    this.content.removeProductionJob(workspaceId, jobId);
     for (const name of [row.output_name, row.srt_name]) {
       if (!name) continue;
       try {
@@ -333,9 +321,7 @@ export class ProductionService implements OnModuleInit {
   }
 
   private patch(workspaceId: string, jobId: string, fields: Record<string, any>) {
-    const keys = Object.keys(fields);
-    const sql = `UPDATE production_jobs SET ${keys.map((k) => `${k}=?`).join(',')}, updated_at=? WHERE id=? AND workspace_id=?`;
-    this.db.run(sql, ...keys.map((k) => fields[k]), now(), jobId, workspaceId);
+    this.content.patchProductionJob(workspaceId, jobId, fields);
   }
 
   private async runJob(
@@ -343,10 +329,7 @@ export class ProductionService implements OnModuleInit {
     jobId: string,
     sourceMeta: { source_type?: string; content_id?: string; topic_id?: string } = {},
   ): Promise<void> {
-    const row = this.db.get<JobRow>(
-      'SELECT * FROM production_jobs WHERE id=? AND workspace_id=?',
-      jobId, workspaceId,
-    );
+    const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
     if (!row) return;
     const outDir = this.workspaceDir(workspaceId);
     const workDir = this.workDir(workspaceId, jobId);

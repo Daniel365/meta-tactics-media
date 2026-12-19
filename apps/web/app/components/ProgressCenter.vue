@@ -1,18 +1,23 @@
 <template>
   <div ref="rootRef" class="relative inline-flex">
     <button
+      ref="triggerRef"
       type="button"
       class="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-[12px] text-muted-foreground transition-colors hover:border-ring/50 hover:text-foreground"
+      :class="hasFailed ? 'border-destructive/60 text-destructive' : ''"
       :aria-expanded="open"
       aria-label="任务进度中心"
+      :title="buttonTitle"
       @click="toggle"
     >
       <Activity class="h-3.5 w-3.5" />
-      <span class="hidden sm:inline">进度</span>
+      <span class="hidden sm:inline">{{ buttonText }}</span>
       <span
         v-if="runningCount"
         class="inline-flex min-w-[17px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] leading-[17px] text-primary-foreground"
+        :class="hasFailed ? 'bg-destructive text-destructive-foreground' : ''"
       >{{ runningCount }}</span>
+      <span v-else-if="focusLabel" class="h-1.5 w-1.5 rounded-full" :class="dotClass" />
     </button>
 
     <Transition
@@ -23,60 +28,101 @@
     >
       <div
         v-if="open"
-        class="absolute right-0 top-[calc(100%+8px)] z-[80] w-[min(420px,calc(100vw-24px))] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+        class="absolute right-0 top-[calc(100%+8px)] z-[80] w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
       >
         <header class="flex items-center justify-between border-b border-border px-3.5 py-2.5">
           <div class="grid gap-0.5">
             <strong class="text-[13px] font-semibold">任务进度</strong>
-            <span class="text-[11px] text-muted-foreground">{{ runningCount }} 个进行中 · 共 {{ tasks.length }} 条</span>
+            <span class="text-[11px] text-muted-foreground">{{ runningCount }} 个进行中 · {{ focus?.stepProgress ?? '—' }}</span>
           </div>
           <div class="flex items-center gap-1">
-            <button type="button" class="rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground" @click="refresh">刷新</button>
-            <button type="button" class="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground" aria-label="关闭" @click="open = false"><X class="h-3.5 w-3.5" /></button>
+            <button type="button" class="rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground" @click="refreshAll">刷新</button>
+            <button type="button" class="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground" aria-label="关闭" @click="close"><X class="h-3.5 w-3.5" /></button>
           </div>
         </header>
 
-        <div v-if="grouped.length" class="flex flex-wrap items-center gap-1.5 border-b border-border px-3.5 py-2">
-          <span
-            v-for="g in grouped"
-            :key="g.type"
-            class="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/40 px-2 py-0.5 text-[10.5px] text-muted-foreground"
-          >
-            <component :is="kindConfig(g.type).icon" class="h-3 w-3" :class="kindConfig(g.type).color" />
-            {{ kindConfig(g.type).label }} · {{ g.count }}
-          </span>
-        </div>
-
-        <div class="max-h-[380px] overflow-y-auto px-2 py-2">
-          <template v-if="displayed.length">
-            <div v-for="task in displayed" :key="task.key" class="grid gap-2 rounded-lg border border-border/70 px-2.5 py-2">
-              <div class="flex items-center gap-2">
-                <component :is="kindConfig(task.type).icon" class="h-4 w-4 shrink-0" :class="kindConfig(task.type).color" />
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-[12.5px] font-medium leading-snug">{{ task.name }}</p>
-                  <p class="mt-0.5 text-[10.5px] text-muted-foreground">{{ kindConfig(task.type).label }} · {{ statusLabel(task.status) }} · {{ timeLabel(task.updatedAt || task.createdAt) }}</p>
-                </div>
-                <button
-                  v-if="isRunning(task.status) && task.cancellable"
-                  type="button"
-                  class="rounded-md p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                  :aria-label="`取消 ${task.name}`"
-                  @click="cancel(task)"
-                ><X class="h-3.5 w-3.5" /></button>
-              </div>
-              <div class="flex items-center gap-2">
-                <div class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
-                  <div
-                    class="h-full rounded-full transition-all"
-                    :class="[barColor(task.status, task.type), task.progress == null && 'animate-pulse']"
-                    :style="{ width: `${task.progress == null ? 100 : task.progress}%` }"
-                  />
-                </div>
-                <span class="w-9 shrink-0 text-right font-mono text-[11px] text-muted-foreground">{{ task.progress == null ? '…' : `${Math.round(task.progress)}%` }}</span>
-              </div>
+        <!-- ① 当前位置卡：进面板先看这条，不用在任务列表里翻 -->
+        <section class="border-b border-border px-3.5 py-3">
+          <template v-if="focus">
+            <div class="flex items-start justify-between gap-2">
+              <p class="truncate text-[13px] font-semibold">《{{ focus.title }}》</p>
+              <span class="shrink-0 font-mono text-[11px] text-muted-foreground">{{ focus.stepProgress }}</span>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-1">
+              <template v-for="(key, idx) in enabledKeyList" :key="key">
+                <span class="rounded px-1.5 py-0.5 text-[10.5px]"
+                  :class="focusStageState(key) === 'done' ? 'bg-emerald-500/10 text-emerald-600' :
+                          focusStageState(key) === 'running' ? 'bg-blue-500/10 text-blue-600' :
+                          focusStageState(key) === 'failed' ? 'bg-red-500/10 text-red-600' :
+                          focusStageState(key) === 'skipped' ? 'opacity-40' : 'text-muted-foreground'">
+                  {{ STATE_ICON[focusStageState(key)] }} {{ STAGE_LABEL[key] }}
+                </span>
+                <span v-if="idx < enabledKeyList.length - 1" class="text-muted-foreground text-[10px]">›</span>
+              </template>
+            </div>
+            <p class="mt-2 text-[11.5px]" :class="focus.currentState === 'failed' ? 'text-destructive' : 'text-muted-foreground'">{{ focusMessage }}</p>
+            <div class="mt-2 flex items-center gap-2">
+              <button type="button" class="rounded-md bg-primary px-2.5 py-1 text-[11px] text-primary-foreground hover:opacity-90" @click="goNext">
+                {{ focus.nextLabel }} →
+              </button>
+              <button
+                v-if="focus.currentStage === 'repurpose'"
+                type="button"
+                class="rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground hover:bg-secondary"
+                @click="doSkip"
+              >跳过此段</button>
+              <button type="button" class="rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground hover:bg-secondary" @click="navigateTo('/today')">去工作台</button>
             </div>
           </template>
-          <Empty v-else mark="务" title="暂时没有任务" description="导入素材、成稿分析或成片渲染时，进度会在这里汇总。" />
+          <Empty v-else mark="务" title="还没有进行中的内容线" description="去 /today 立项，或从选题页开始一条内容。" />
+        </section>
+
+        <!-- ② 正在跑的任务 -->
+        <div v-if="runningTasks.length" class="border-b border-border px-3.5 py-2">
+          <p class="mb-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">正在跑的任务 · {{ runningTasks.length }}</p>
+          <div class="grid gap-1.5">
+            <div v-for="task in runningTasks" :key="task.key" class="grid gap-1 rounded-lg border border-border/70 px-2 py-1.5">
+              <div class="flex items-center gap-2">
+                <component :is="kindConfig(task.type).icon" class="h-3.5 w-3.5 shrink-0" :class="kindConfig(task.type).color" />
+                <p class="min-w-0 flex-1 truncate text-[12px]">{{ task.name }}</p>
+                <button v-if="isRunning(task.status) && task.cancellable" type="button" class="rounded p-0.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :aria-label="`取消 ${task.name}`" @click="cancel(task)"><X class="h-3 w-3" /></button>
+              </div>
+              <div class="flex items-center gap-2">
+                <div class="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
+                  <div class="h-full rounded-full transition-all" :class="[barColor(task.status, task.type), task.progress == null && 'animate-pulse']" :style="{ width: `${task.progress == null ? 100 : task.progress}%` }" />
+                </div>
+                <span class="w-8 shrink-0 text-right font-mono text-[10px] text-muted-foreground">{{ task.progress == null ? '…' : `${Math.round(task.progress)}%` }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ③ 刚刚结束 -->
+        <div v-if="finishedTasks.length" class="border-b border-border px-3.5 py-2">
+          <p class="mb-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">刚刚结束 · {{ finishedTasks.length }}</p>
+          <div class="grid gap-1">
+            <div v-for="task in finishedTasks" :key="task.key" class="flex items-center gap-2 rounded px-1 py-1 text-[11.5px]">
+              <span :class="task.status === 'error' || task.status === 'failed' ? 'text-destructive' : 'text-emerald-600'">{{ task.status === 'error' || task.status === 'failed' ? '⚠' : '✅' }}</span>
+              <p class="min-w-0 flex-1 truncate">{{ task.name }}</p>
+              <button v-if="taskHref(task)" type="button" class="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-secondary" @click="goTask(task)">查看 →</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ④ 其他在制：切主推 -->
+        <div v-if="summary?.attention?.length" class="px-3.5 py-2">
+          <p class="mb-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">需要留意</p>
+          <div class="grid gap-1">
+            <button v-for="a in summary.attention" :key="a.threadId" type="button" class="flex items-center gap-2 rounded px-1 py-1 text-left text-[11.5px] hover:bg-secondary" @click="navigateTo(a.href)">
+              <span class="text-destructive">⚠</span>
+              <span class="min-w-0 flex-1 truncate">{{ a.title }} · {{ a.blocker || a.stage }}</span>
+              <span class="shrink-0 text-muted-foreground">→</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="!focus && !runningTasks.length && !finishedTasks.length && !summary?.attention?.length" class="px-3.5 py-4">
+          <Empty mark="务" title="暂时没有任务" description="导入素材、成稿分析或成片渲染时，进度会在这里汇总。" />
         </div>
       </div>
     </Transition>
@@ -85,52 +131,49 @@
 
 <script setup lang="ts">
 /**
- * 全局任务进度中心（顶栏右上角）。
- *
- * 汇总三处异步任务：
- *   - 素材库导入/解析任务：GET /library/tasks（内存态）
- *   - 文稿任务（成稿 / 三版 / 长文 / 封面…）：GET /workspaces/:id/jobs（jobs 表；没有细粒度进度 → 进度条走「不确定」态）
- *   - 成片渲染：GET /workspaces/:id/production/jobs（production_jobs 表；有 progress 0-100）
- *
- * 每 3s 轮询一次（页面隐藏时不轮询），顶栏角标 = 进行中数量，不用点开也能看到有任务在跑。
+ * 全局任务进度中心（顶栏右上角，方案 §5.5）。
+ * ① 当前位置卡（pipeline summary）+ ② 正在跑 + ③ 刚刚结束 + ④ 需要留意；
+ * 每 3s 轮询 tasks + pipeline/summary，任务终态时以 stage.state 判完成（不认 job.success）。
  */
 import {
-  Activity,
-  CheckCircle2,
-  Clock,
-  FileText,
-  Film,
-  Loader2,
-  Mic,
-  Upload,
-  X,
-  XCircle,
+  Activity, CheckCircle2, Clock, FileText, Film, Loader2, Mic, Upload, X, XCircle,
 } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import { usePipeline } from '~/composables/usePipeline';
+import { useProgressCenter, PROGRESS_CENTER_OPEN_EVENT } from '~/composables/useProgressCenter';
+import { STAGE_LABEL, STAGE_HREF, STATE_ICON } from '~/types/pipeline';
+import type { PipelineSummary, StageKey, StageState } from '~/types/pipeline';
 
 type TaskSource = 'library' | 'job' | 'production';
 interface UnifiedTask {
-  /** 跨来源唯一的 key（library:1 / job:xx / production:xx） */
   key: string;
   source: TaskSource;
   id: string | number;
   type: string;
   name: string;
   status: string;
-  /** null = 该来源没有细粒度进度（走不确定态） */
   progress: number | null;
   createdAt?: string;
   updatedAt?: string;
+  threadId?: string;
+  stage?: StageKey;
   cancellable: boolean;
 }
 
 const api = useApi();
 const workspace = useWorkspace();
 const wsId = computed(() => String(workspace.value?.id ?? ''));
+const { pending } = useProgressCenter();
+const pipeline = usePipeline(wsId);
 
 const open = ref(false);
 const rootRef = ref<HTMLElement | null>(null);
+const triggerRef = ref<HTMLButtonElement | null>(null);
 const tasks = ref<UnifiedTask[]>([]);
+const prodJobs = ref<any[]>([]);
+const jobs = ref<any[]>([]);
+const prevStatuses = new Map<string, string>();
+const notified = useState<Record<string, boolean>>('pipeline-notified', () => ({}));
 
 const kindMap: Record<string, { icon: any; color: string; label: string }> = {
   import: { icon: Upload, color: 'text-primary', label: '导入素材' },
@@ -148,46 +191,55 @@ const kindMap: Record<string, { icon: any; color: string; label: string }> = {
 const kindConfig = (type: string) => kindMap[type] ?? { icon: Activity, color: 'text-primary', label: type || '任务' };
 
 const isRunning = (status: string) => status === 'queued' || status === 'running' || status === 'processing';
-const runningCount = computed(() => tasks.value.filter((t) => isRunning(t.status)).length);
+const runningTasks = computed(() => tasks.value.filter((t) => isRunning(t.status)));
+const finishedTasks = computed(() => tasks.value.filter((t) => !isRunning(t.status)).slice(0, 20));
+const runningCount = computed(() => runningTasks.value.length);
+const focus = computed(() => pipeline.summary.value?.focus ?? null);
+const hasFailed = computed(() => runningTasks.value.some((t) => t.status === 'failed') || Boolean(pipeline.summary.value?.counts?.error));
 
-/** 按任务种类聚合进行中任务，header 角标与各类型计数都走这里 */
-const grouped = computed(() => {
-  const counts = new Map<string, number>();
-  tasks.value.filter((t) => isRunning(t.status)).forEach((t) => {
-    const key = String(t.type ?? '');
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  });
-  return [...counts.entries()].map(([type, count]) => ({ type, count }));
+const enabledKeyList = computed<StageKey[]>(() => {
+  const keys = pipeline.summary.value?.enabledStages;
+  return keys?.length ? keys : ['sources', 'writing', 'production', 'cover', 'repurpose', 'distribute', 'review'];
+});
+const focusStageState = (key: StageKey): StageState => {
+  const f = focus.value;
+  if (!f) return 'todo';
+  const s = pipeline.data.value?.active.find((t) => t.threadId === f.threadId)?.stages?.[key];
+  if (s) return s.state;
+  if (f.currentStage === key) return f.currentState ?? 'todo';
+  const order = enabledKeyList.value;
+  const ci = order.indexOf(f.currentStage ?? 'sources');
+  const ki = order.indexOf(key);
+  if (ci >= 0 && ki < ci) return 'done';
+  return 'todo';
+};
+
+const focusMessage = computed(() => {
+  const f = focus.value;
+  if (!f) return '';
+  if (f.currentState === 'failed') return `这一步没完成：${f.blocker || '点进去看看'}`;
+  if (f.currentState === 'running') {
+    const run = pipeline.summary.value?.running?.find((r) => r.threadId === f.threadId);
+    const pct = run ? `${run.progress}%` : '';
+    return `这一步还没完成：${f.currentLabel}${pct ? ` ${pct}` : ''}`;
+  }
+  if (f.currentState === 'skipped') return `已跳过（可选） 下一步：${f.nextLabel}`;
+  if (f.currentState === 'done' || !f.currentStage) return f.isCurrentDone ? '全部完成 ✓ 已进复盘' : `这一步已完成 ✓ 下一步：${f.nextLabel}`;
+  return `这一步还没开始：${f.nextLabel}`;
 });
 
-/** 面板里最多展示：全部进行中 + 最近 20 条已结束 */
-const displayed = computed(() => {
-  const running = tasks.value.filter((t) => isRunning(t.status));
-  const rest = tasks.value.filter((t) => !isRunning(t.status)).slice(0, 20);
-  return [...running, ...rest];
+const currentStateOf = () => focus.value?.currentState ?? 'todo';
+const dotClass = computed(() => {
+  const s = currentStateOf();
+  return s === 'running' ? 'bg-blue-500' : s === 'failed' ? 'bg-red-500' : s === 'done' ? 'bg-emerald-500' : 'bg-muted-foreground/50';
 });
+const buttonText = computed(() => (focus.value?.currentLabel ? `进度 · ${focus.value.currentLabel}` : '进度'));
+const buttonTitle = computed(() => (focus.value ? `《${focus.value.title}》· ${focus.value.stepProgress} · ${focusMessage.value}` : '任务进度中心'));
 
 const statusLabel = (status: string) => ({
-  queued: '排队中',
-  running: '进行中',
-  processing: '进行中',
-  done: '已完成',
-  success: '已完成',
-  error: '失败',
-  failed: '失败',
-  cancelled: '已取消',
+  queued: '排队中', running: '进行中', processing: '进行中', done: '已完成', success: '已完成',
+  error: '失败', failed: '失败', cancelled: '已取消',
 }[status] ?? status ?? '—');
-
-const timeLabel = (value?: string) => {
-  if (!value) return '—';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return '—';
-  const diff = Date.now() - d.getTime();
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
-};
 
 const barColor = (status: string, type: string) => {
   if (status === 'error' || status === 'failed') return 'bg-destructive';
@@ -196,74 +248,87 @@ const barColor = (status: string, type: string) => {
   return cn('bg-primary', kindConfig(type).color.replace('text-', 'bg-'));
 };
 
-const timeOf = (t: UnifiedTask) => {
-  const d = Date.parse(t.updatedAt || t.createdAt || '');
-  return Number.isFinite(d) ? d : 0;
+/** 任务 → 线程映射（§5.5.4）：成片用 source_id / content_id，成稿用 payload.contentId，封面用 payload.contentId */
+const resolveThreadOfTask = (task: UnifiedTask): { threadId?: string; stage?: StageKey } => {
+  if (task.source === 'production') {
+    const job = prodJobs.value.find((p) => String(p.id) === String(task.id));
+    const raw = job?.content_id ?? (String(job?.source_id ?? '').startsWith('content:') ? String(job.source_id).slice(8) : job?.source_id);
+    return { threadId: raw ? String(raw) : undefined, stage: 'production' };
+  }
+  if (task.source === 'job') {
+    const job = jobs.value.find((j) => String(j.id) === String(task.id));
+    const t = String(job?.type ?? '');
+    const stage: StageKey | undefined = t === 'cover' ? 'cover'
+      : ['writing', 'writing_variants', 'deep_article'].includes(t) ? 'writing' : undefined;
+    const raw = job?.payload?.contentId ?? job?.payload?.content_id ?? job?.result?.contentId ?? job?.source_id;
+    return { threadId: raw ? String(raw) : undefined, stage };
+  }
+  return {};
 };
 
-/** 把三个来源的任务归一成同一形状 */
-const normalizeAll = (lib: any[], jobs: any[], prods: any[]): UnifiedTask[] => {
+const normalizeAll = (lib: any[], jbs: any[], prods: any[]): UnifiedTask[] => {
   const out: UnifiedTask[] = [];
   for (const t of Array.isArray(lib) ? lib : []) {
-    out.push({
-      key: `lib:${t.id}`,
-      source: 'library',
-      id: t.id,
-      type: t.type ?? 'import',
-      name: t.name || '素材任务',
-      status: t.status,
-      progress: typeof t.progress === 'number' ? t.progress : null,
-      createdAt: t.createdAt,
-      updatedAt: t.updatedAt ?? t.createdAt,
-      cancellable: true,
-    });
+    out.push({ key: `lib:${t.id}`, source: 'library', id: t.id, type: t.type ?? 'import', name: t.name || '素材任务', status: t.status, progress: typeof t.progress === 'number' ? t.progress : null, createdAt: t.createdAt, updatedAt: t.updatedAt ?? t.createdAt, cancellable: true });
   }
-  for (const j of Array.isArray(jobs) ? jobs : []) {
-    out.push({
-      key: `job:${j.id}`,
-      source: 'job',
-      id: j.id,
-      type: j.type ?? 'writing',
-      name: j.label || kindConfig(j.type).label,
-      status: j.status,
-      progress: null,
-      createdAt: j.created_at,
-      updatedAt: j.finished_at || j.created_at,
-      cancellable: true,
-    });
+  for (const j of jbs) {
+    out.push({ key: `job:${j.id}`, source: 'job', id: j.id, type: j.type ?? 'writing', name: j.label || kindConfig(j.type).label, status: j.status, progress: null, createdAt: j.created_at, updatedAt: j.finished_at || j.created_at, cancellable: true });
   }
-  for (const p of Array.isArray(prods) ? prods : []) {
-    out.push({
-      key: `prod:${p.id}`,
-      source: 'production',
-      id: p.id,
-      type: 'production',
-      name: p.title || '成片渲染',
-      status: p.status,
-      progress: typeof p.progress === 'number' ? p.progress : null,
-      createdAt: p.created_at,
-      updatedAt: p.updated_at || p.created_at,
-      // 成片任务没有取消接口（只能等它跑完或删任务），不给取消按钮
-      cancellable: false,
-    });
+  for (const p of prods) {
+    out.push({ key: `prod:${p.id}`, source: 'production', id: p.id, type: 'production', name: p.title || '成片渲染', status: p.status, progress: typeof p.progress === 'number' ? p.progress : null, createdAt: p.created_at, updatedAt: p.updated_at || p.created_at, cancellable: false });
   }
-  return out.sort((a, b) => {
+  return out.map((t) => ({ ...t, ...resolveThreadOfTask(t) })).sort((a, b) => {
     const ra = isRunning(a.status) ? 1 : 0;
     const rb = isRunning(b.status) ? 1 : 0;
     if (ra !== rb) return rb - ra;
-    return timeOf(b) - timeOf(a);
+    const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+    const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+    return tb - ta;
   });
+};
+
+/** 终态联动（§5.5.5）：由 stage.state 判完成，任务 success 不认；只提示一次 */
+const handleTransitions = async (next: UnifiedTask[]) => {
+  const transitions = next.filter((t) => {
+    const prev = prevStatuses.get(t.key);
+    return prev && isRunning(prev) && !isRunning(t.status);
+  });
+  for (const t of next) prevStatuses.set(t.key, t.status);
+  if (!transitions.length) return;
+  await pipeline.refresh();
+  await pipeline.refreshSummary();
+  for (const t of transitions) {
+    const noteKey = `${t.key}:${t.status}`;
+    if (notified.value[noteKey]) continue;
+    notified.value[noteKey] = true;
+    const thread = pipeline.data.value?.active.find((x) => x.threadId === t.threadId);
+    const stage = t.stage && thread?.stages?.[t.stage];
+    const title = thread?.title ?? t.name;
+    if (stage?.state === 'done') {
+      notify(`《${title}》${STAGE_LABEL[t.stage!]}完成 ✓`, 'pipeline-done');
+    } else if (stage?.state === 'failed') {
+      notify(`《${title}》这一步没完成：${stage.blocker || '看进度中心'}`, 'pipeline-fail');
+    } else if (t.status === 'success' || t.status === 'done') {
+      notify(`《${title}》任务结束了，但产物没识别到，去看看`, 'pipeline-noprod');
+    }
+  }
 };
 
 const refresh = async () => {
   const wid = wsId.value;
-  const [lib, jobs, prods] = await Promise.all([
+  const [lib, jbs, prods] = await Promise.all([
     api.get<any[]>('/library/tasks').catch(() => []),
     wid ? api.get<any[]>(`/workspaces/${wid}/jobs`).catch(() => []) : Promise.resolve([]),
     wid ? api.get<any[]>(`/workspaces/${wid}/production/jobs`).catch(() => []) : Promise.resolve([]),
   ]);
-  tasks.value = normalizeAll(lib, jobs, prods);
+  jobs.value = jbs;
+  prodJobs.value = prods;
+  const next = normalizeAll(lib, jbs, prods);
+  tasks.value = next;
+  await handleTransitions(next);
 };
+
+const refreshAll = async () => { await Promise.all([refresh(), pipeline.refresh(), pipeline.refreshSummary()]); };
 
 const cancel = async (task: UnifiedTask) => {
   try {
@@ -273,29 +338,29 @@ const cancel = async (task: UnifiedTask) => {
   } catch { /* 静默刷新即可 */ }
 };
 
-const toggle = () => {
-  open.value = !open.value;
-  if (open.value) void refresh();
-};
+const close = () => { open.value = false; pending.value = false; };
+const toggle = () => { open.value ? close() : (open.value = true, pending.value = false, void refresh()); };
+const goNext = () => { const href = focus.value?.nextHref; open.value = false; if (href) navigateTo(href); };
+const doSkip = async () => { if (focus.value) { await pipeline.skip(focus.value.threadId, 'repurpose'); await refreshAll(); } };
+const taskHref = (task: UnifiedTask) => task.threadId && task.stage ? `${STAGE_HREF[task.stage]}?content=${task.threadId}&from=progress` : '';
+const goTask = (task: UnifiedTask) => { const href = taskHref(task); open.value = false; if (href) navigateTo(href); };
 
-const onPointer = (e: MouseEvent) => {
-  if (open.value && rootRef.value && !rootRef.value.contains(e.target as Node)) open.value = false;
-};
+const onPointer = (e: MouseEvent) => { if (open.value && rootRef.value && !rootRef.value.contains(e.target as Node)) close(); };
+const onOpenEvent = () => { open.value = true; pending.value = false; void refresh(); };
 
 let timer: ReturnType<typeof setInterval> | null = null;
 onMounted(() => {
   document.addEventListener('mousedown', onPointer);
+  window.addEventListener(PROGRESS_CENTER_OPEN_EVENT, onOpenEvent);
   void refresh();
-  // 每 3s 轮询：顶栏角标不用点开也能看到有任务在跑（页面隐藏时暂停）
-  timer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.hidden) return;
-    void refresh();
-  }, 3000);
+  timer = setInterval(() => { if (typeof document !== 'undefined' && document.hidden) return; void refresh(); }, 3000);
 });
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onPointer);
+  window.removeEventListener(PROGRESS_CENTER_OPEN_EVENT, onOpenEvent);
   if (timer) clearInterval(timer);
 });
+watch(pending, (v) => { if (v) onOpenEvent(); });
 watch(wsId, () => { void refresh(); });
 
 defineExpose({ refresh });

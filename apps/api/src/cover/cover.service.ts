@@ -1,5 +1,6 @@
 import { BadRequestException, InternalServerErrorException, Injectable, Logger } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
@@ -37,6 +38,7 @@ export class CoverService {
 
   constructor(
     private readonly db: StorageService,
+    private readonly content: ContentRepository,
     private readonly ai: AiService,
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
@@ -62,7 +64,7 @@ export class CoverService {
   }
 
   list(workspaceId: string, origin?: string) {
-    const rows = this.db.all('SELECT * FROM cover_projects WHERE workspace_id=? ORDER BY created_at DESC LIMIT 30', workspaceId);
+    const rows = this.content.listCovers(workspaceId, 30);
     const out: any[] = [];
     for (const r of rows) {
       const payload = JSON.parse(r.payload || '{}');
@@ -157,13 +159,22 @@ export class CoverService {
     const q = this.quoteFor(workspaceId);
     this.billing.charge('video_cover', '视频封面生图', q.credits, '', workspaceId);
     const id = uid();
+    const contentId = String(body?.content_id ?? body?.source_id ?? '').trim();
+    // 先落 queued 中间态并挂到内容线，让 pipeline 立刻显示 running、ProgressCenter 挂得上
+    this.content.insertCover({
+      id, workspace_id: workspaceId, content_id: contentId,
+      payload: JSON.stringify(normalizedBody), images: '[]',
+      status: 'queued', created_at: now(),
+    });
     const job = this.jobs.enqueue({
       workspaceId,
       type: 'cover',
       label: '视频封面',
       credits: q.credits,
-      payload: { title: body.title, resolution, model: modelKey, ratios },
+      payload: { title: body.title, contentId, sourceId: body.source_id, resolution, model: modelKey, ratios },
       run: () => {
+        this.content.updateCover(workspaceId, id, { status: 'running' });
+        try {
         // 本地渲染：每个比例一张 PNG（深色「大字压边」/ 浅色「纸张」交替），与发布封面同一套字体与排版
         const title = String(body.title ?? '').trim() || '封面标题';
         const subtitle = coverSubtitle(plainText(body.script ?? ''), 40, title);
@@ -208,18 +219,21 @@ export class CoverService {
           };
         });
         // 落库只存文件名，出参再签匿名直链（签名有有效期，展示时由 list() 重新签）
-        this.db.run(
-          'INSERT INTO cover_projects (id,workspace_id,payload,images,created_at) VALUES (?,?,?,?,?)',
-          id,
-          workspaceId,
-          JSON.stringify(normalizedBody),
-          JSON.stringify(images),
-          now(),
-        );
+        this.content.updateCover(workspaceId, id, {
+          status: 'success',
+          payload: normalizedBody,
+          images,
+          job_id: job?.id,
+        });
         return {
           project_id: id,
           images: images.map((img) => ({ ...img, url: this.publishSvc.mediaUrl(workspaceId, img.file, origin) })),
         };
+        } catch (e: any) {
+          // 失败也要落库，让 pipeline 显示 failed + blocker（jobs 层仍按异常标 failed）
+          this.content.updateCover(workspaceId, id, { status: 'failed', error: String(e?.message ?? e) });
+          throw e;
+        }
       },
     });
     return { job_id: job.id, project_id: id, credits: q.credits, breakdown: q.breakdown };

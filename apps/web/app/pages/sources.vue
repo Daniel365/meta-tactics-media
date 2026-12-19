@@ -15,6 +15,8 @@
       </div>
     </div>
 
+    <PipelineContextBar stage="sources" />
+
     <!-- ② SOURCE · 选题来源 + 4 张等宽白卡（参考站形态：粗体标题 + 一行灰字，无图标） -->
     <div class="grid gap-1.5">
       <p class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">SOURCE · 选题来源</p>

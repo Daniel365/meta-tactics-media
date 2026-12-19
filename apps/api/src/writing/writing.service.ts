@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
@@ -31,6 +32,7 @@ export interface WritingDto {
 export class WritingService {
   constructor(
     private readonly db: StorageService,
+    private readonly content: ContentRepository,
     private readonly ai: AiService,
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
@@ -76,7 +78,7 @@ export class WritingService {
     workspaceId: string,
     sourceId: string,
   ): { text: string; title: string; kind: 'content' | 'source'; hasFulltext: boolean } | null {
-    const c = this.db.get<any>('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', sourceId, workspaceId);
+    const c = this.content.getContent(workspaceId, sourceId);
     if (c) return { text: String(c.body ?? ''), title: String(c.title ?? ''), kind: 'content', hasFulltext: !!c.body };
 
     const s = this.db.get<any>('SELECT * FROM sources WHERE id = ? AND workspace_id = ?', sourceId, workspaceId);
@@ -119,8 +121,8 @@ export class WritingService {
   }
 
   list(workspaceId: string) {
-    return this.db
-      .all('SELECT * FROM contents WHERE workspace_id=? ORDER BY updated_at DESC LIMIT 100', workspaceId)
+    return this.content
+      .listContents(workspaceId, 100)
       .map((c) => ({
         id: c.id,
         title: c.title,
@@ -134,9 +136,7 @@ export class WritingService {
   }
 
   detail(id: string, workspaceId?: string) {
-    const c = workspaceId
-      ? this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', id, workspaceId)
-      : this.db.get('SELECT * FROM contents WHERE id = ?', id);
+    const c = workspaceId ? this.content.getContent(workspaceId, id) : this.content.findContent(id);
     if (!c) throw new NotFoundException('稿件不存在');
     return {
       id: c.id,
@@ -152,19 +152,14 @@ export class WritingService {
   }
 
   saveRevision(id: string, body: { title?: string; body?: string; status?: string }, workspaceId?: string) {
-    const c = workspaceId
-      ? this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', id, workspaceId)
-      : this.db.get('SELECT * FROM contents WHERE id = ?', id);
+    const c = workspaceId ? this.content.getContent(workspaceId, id) : this.content.findContent(id);
     if (!c) throw new NotFoundException('稿件不存在');
-    this.db.run(
-      'UPDATE contents SET title=?, body=?, status=?, revision=?, updated_at=? WHERE id=?',
-      body.title ?? c.title,
-      body.body ?? c.body,
-      body.status ?? 'final',
-      String(Date.now()),
-      now(),
-      id,
-    );
+    this.content.updateContent(id, {
+      title: body.title ?? c.title,
+      body: body.body ?? c.body,
+      status: body.status ?? 'final',
+      revision: String(Date.now()),
+    });
     return this.detail(id, workspaceId);
   }
 
@@ -200,7 +195,7 @@ export class WritingService {
       type: dto.variants ? 'writing_variants' : 'writing',
       label,
       credits: q.credits,
-      payload: { mode: dto.mode, title: sourceTitle },
+      payload: { mode: dto.mode, title: sourceTitle, contentId, sourceId: dto.source_id },
       run: async () => {
         if (dto.variants) {
           const out = await this.ai.variants({
@@ -225,19 +220,12 @@ export class WritingService {
           avoid: habitInput.avoid,
           skills: dto.skills,
         }, 'writing', workspaceId);
-        this.db.run(
-          'INSERT INTO contents (id,workspace_id,title,body,mode,status,revision,source_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-          contentId,
-          workspaceId,
-          out.title,
-          out.body,
-          dto.mode,
-          'draft',
-          '1',
-          dto.source_id ?? null,
-          now(),
-          now(),
-        );
+        this.content.insertContent({
+          id: contentId, workspace_id: workspaceId,
+          title: out.title, body: out.body, mode: dto.mode,
+          status: 'draft', revision: '1', source_id: dto.source_id ?? '',
+          created_at: now(), updated_at: now(),
+        });
         return { content_id: contentId, title: out.title, body: out.body, changelog: out.changelog, source_text: sourceText };
       },
     });

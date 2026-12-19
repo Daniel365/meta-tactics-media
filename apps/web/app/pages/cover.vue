@@ -2,6 +2,7 @@
   <div class="page-stack">
     <PageHeader title="视频封面" description="从口播文稿或 MP4 提炼标题，选人物和画幅，生成后可修改或下载。" />
 
+    <PipelineContextBar stage="cover" />
     <StageNotice v-if="!stageOn" index="04" label="视频封面" />
 
     <form class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,460px)]" novalidate @submit.prevent="generate">
@@ -163,6 +164,9 @@ import {
 } from '~/constants/catalog';
 
 const api = useApi();
+const route = useRoute();
+/** 从进度中心/成片页带过来的内容线 id，提交封面时回写，便于挂线 */
+const fromContentId = computed(() => String(route.query.content ?? ''));
 const stageOn = computed(() => stageEnabled('cover'));
 const workspace = useWorkspace();
 const settingsCache = useWorkspaceSettings();
@@ -382,6 +386,8 @@ const generate = async () => {
       model: model.value,
       script,
       portrait: pickPortrait.value,
+      // 挂到内容线：优先进度中心带的 ?content=，其次用户选的母稿
+      content_id: fromContentId.value || pickedContent.value || undefined,
     });
     const ok = res.job_id ? await waitJob(id, res.job_id) : true;
     covers.value = await api.get(`/workspaces/${id}/video-covers`);

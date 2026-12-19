@@ -6,6 +6,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { StorageService } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import { ComplianceService } from '../compliance/compliance.service';
 import { RepurposeService } from '../repurpose/repurpose.service';
 import { ReviewService } from '../review/review.service';
@@ -190,6 +191,7 @@ export class PublishService implements OnModuleInit {
 
   constructor(
     private readonly db: StorageService,
+    private readonly content: ContentRepository,
     private readonly compliance: ComplianceService,
     private readonly repurpose: RepurposeService,
     private readonly review: ReviewService,
@@ -212,44 +214,12 @@ export class PublishService implements OnModuleInit {
         updated_at TEXT,
         UNIQUE(workspace_id, platform)
       );
-      CREATE TABLE IF NOT EXISTS publish_jobs (
-        id TEXT PRIMARY KEY,
-        workspace_id TEXT NOT NULL,
-        source_type TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        mode TEXT NOT NULL DEFAULT 'fill',
-        payload TEXT NOT NULL,
-        status TEXT NOT NULL,
-        error TEXT DEFAULT '',
-        retry_of TEXT DEFAULT '',
-        created_by TEXT,
-        created_at TEXT,
-        updated_at TEXT
-      );
-      CREATE TABLE IF NOT EXISTS publish_job_items (
-        id TEXT PRIMARY KEY,
-        job_id TEXT NOT NULL,
-        workspace_id TEXT NOT NULL,
-        platform TEXT NOT NULL,
-        mp_platform TEXT NOT NULL,
-        mp_account_key TEXT NOT NULL,
-        account_id TEXT DEFAULT '',
-        account_verified INTEGER DEFAULT 0,
-        status TEXT NOT NULL,
-        error TEXT DEFAULT '',
-        result TEXT DEFAULT '',
-        updated_at TEXT
-      );
       CREATE TABLE IF NOT EXISTS publish_meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_publish_jobs_ws ON publish_jobs(workspace_id, created_at);
-      CREATE INDEX IF NOT EXISTS idx_publish_items_job ON publish_job_items(job_id);
     `);
-    // P1 迁移：老库的 publish_job_items 没有 result 列（逐平台回执附加信息）
-    this.ensureColumn('publish_job_items', 'result', "TEXT DEFAULT ''");
-    this.ensureColumn('publish_jobs', 'retry_of', "TEXT DEFAULT ''");
+    // 统一流水线：publish_jobs / publish_job_items 已删除，发布进度收口到 content_threads.publish。
     this.mediaSecret = this.loadMediaSecret();
     this.logger.log(`publish module ready (${PUBLISH_PLATFORMS.length} platforms)`);
   }
@@ -372,9 +342,7 @@ export class PublishService implements OnModuleInit {
     if (!sourceType || !sourceId) throw new BadRequestException('缺少 source_type / source_id');
 
     if (sourceType === 'production') {
-      const row = this.db.get<any>(
-        'SELECT * FROM production_jobs WHERE id = ? AND workspace_id = ?', sourceId, workspaceId,
-      );
+      const row = this.content.productionAsPublishSource(workspaceId, sourceId);
       if (!row) throw new NotFoundException('成片任务不存在');
       if (row.status !== 'success' || !row.output_name) {
         throw new BadRequestException('成片尚未生成完成，不能发布');
@@ -452,9 +420,7 @@ export class PublishService implements OnModuleInit {
     }
 
     if (sourceType === 'content') {
-      const row = this.db.get<any>(
-        'SELECT * FROM contents WHERE id = ? AND workspace_id = ?', sourceId, workspaceId,
-      );
+      const row = this.content.getContent(workspaceId, sourceId);
       if (!row) throw new NotFoundException('稿件不存在');
       const title = String(row.title || '未命名稿件');
       const content = String(row.body || '');
@@ -663,22 +629,14 @@ export class PublishService implements OnModuleInit {
    * 成片走深色大字压边风格、文章走浅色纸张风格；文件名按内容哈希，重复发布 / 重试复用。
    */
   /**
-   * 04 封面页生成的封面（cover_projects.images[].file，落在 data/publish/<ws>）。
+   * 04 封面页生成的封面（content_threads.cover.images[].file，落在 data/publish/<ws>）。
    * 成片发布时若封面页为同一标题 / 同一文稿生成过同比例封面，直接沿用该 PNG，不再自动重绘。
    */
   private findCoverArtwork(workspaceId: string, title: string, ratio: string, script: string): string | null {
     const t = String(title ?? '').trim();
     const sc = String(script ?? '').trim();
     if (!t && !sc) return null;
-    let rows: any[] = [];
-    try {
-      rows = this.db.all<any>(
-        'SELECT payload, images FROM cover_projects WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 30',
-        workspaceId,
-      );
-    } catch {
-      return null;
-    }
+    const rows: any[] = this.content.coverCandidates(workspaceId, 30);
     for (const row of rows) {
       const payload = safeParse(row.payload) ?? {};
       const sameTitle = !!t && String(payload.title ?? '').trim() === t;
@@ -888,26 +846,22 @@ export class PublishService implements OnModuleInit {
 
     const id = `pj_${uid()}`;
     const ts = now();
-    this.db.tx(() => {
-      this.db.run(
-        `INSERT INTO publish_jobs
-           (id, workspace_id, source_type, source_id, mode, payload, status, error, created_by, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-        id, workspaceId, source.source_type, source.source_id, mode, JSON.stringify(syncData), 'pending', '',
-        userId ?? null, ts, ts,
-      );
-      for (const p of pre.platforms) {
-        const def = PUBLISH_PLATFORM_MAP[p.platform];
-        const acc = p.account!;
-        this.db.run(
-          `INSERT INTO publish_job_items
-             (id, job_id, workspace_id, platform, mp_platform, mp_account_key, account_id, account_verified, status, error, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-          `pji_${uid()}`, id, workspaceId, p.platform, p.mp_platform ?? '', def?.mpAccountKey ?? '',
-          acc.account_id || '', acc.detect_source === 'extension' && acc.account_id ? 1 : 0, 'pending', '', ts,
-        );
-      }
+    const items: any[] = pre.platforms.map((p) => {
+      const def = PUBLISH_PLATFORM_MAP[p.platform];
+      const acc = p.account!;
+      return {
+        id: `pji_${uid()}`, job_id: id, workspace_id: workspaceId,
+        platform: p.platform, mp_platform: p.mp_platform ?? '', mp_account_key: def?.mpAccountKey ?? '',
+        account_id: acc.account_id || '', account_verified: acc.detect_source === 'extension' && acc.account_id ? 1 : 0,
+        status: 'pending', error: '', updated_at: ts,
+      };
     });
+    this.content.insertPublishJob({
+      id, workspace_id: workspaceId,
+      source_type: source.source_type, source_id: source.source_id,
+      mode, payload: JSON.stringify(syncData), status: 'pending', error: '', retry_of: '',
+      created_by: userId ?? null, created_at: ts, updated_at: ts,
+    }, items);
     return { job: this.jobDetail(workspaceId, id), sync_data: syncData, media_ttl_minutes: MEDIA_TTL_MIN };
   }
 
@@ -925,56 +879,44 @@ export class PublishService implements OnModuleInit {
    * - failed：全部 failed（扩展未接收或全部失败）
    */
   reportItems(workspaceId: string, jobId: string, body: any) {
-    const job = this.db.get<PublishJobRow>(
-      'SELECT * FROM publish_jobs WHERE id = ? AND workspace_id = ?', jobId, workspaceId,
-    );
+    const job = this.content.getPublishJob(workspaceId, jobId);
     if (!job) throw new NotFoundException('发布记录不存在');
     const items: any[] = Array.isArray(body?.items) ? body.items : [];
     const ts = now();
-    this.db.tx(() => {
-      for (const it of items) {
-        const itemId = String(it?.id ?? '');
-        const status = it?.status === 'sent' || it?.status === 'success' || it?.status === 'failed'
-          ? String(it.status) : '';
-        if (!itemId || !status) continue;
-        const err = status === 'failed' ? String(it?.error ?? '').slice(0, 500) : '';
-        let resultJson: string | null = null;
-        if (it?.result && typeof it.result === 'object') {
-          const payload: Record<string, any> = {};
-          if (typeof it.result.url === 'string' && it.result.url) payload.url = it.result.url.slice(0, 1000);
-          if (typeof it.result.at === 'string' && it.result.at) payload.at = it.result.at.slice(0, 40);
-          if (Object.keys(payload).length) resultJson = JSON.stringify(payload);
-        }
-        if (resultJson !== null) {
-          this.db.run(
-            'UPDATE publish_job_items SET status = ?, error = ?, result = ?, updated_at = ? WHERE id = ? AND job_id = ? AND workspace_id = ?',
-            status, err, resultJson, ts, itemId, jobId, workspaceId,
-          );
-        } else {
-          this.db.run(
-            'UPDATE publish_job_items SET status = ?, error = ?, updated_at = ? WHERE id = ? AND job_id = ? AND workspace_id = ?',
-            status, err, ts, itemId, jobId, workspaceId,
-          );
-        }
+    for (const it of items) {
+      const itemId = String(it?.id ?? '');
+      const status = it?.status === 'sent' || it?.status === 'success' || it?.status === 'failed'
+        ? String(it.status) : '';
+      if (!itemId || !status) continue;
+      const err = status === 'failed' ? String(it?.error ?? '').slice(0, 500) : '';
+      const patch: Record<string, any> = { status, error: err, updated_at: ts };
+      if (it?.result && typeof it.result === 'object') {
+        const payload: Record<string, any> = {};
+        if (typeof it.result.url === 'string' && it.result.url) payload.url = it.result.url.slice(0, 1000);
+        if (typeof it.result.at === 'string' && it.result.at) payload.at = it.result.at.slice(0, 40);
+        if (Object.keys(payload).length) patch.result = JSON.stringify(payload);
       }
-    });
-    const rows = this.db.all<PublishJobItemRow>('SELECT * FROM publish_job_items WHERE job_id = ?', jobId);
+      this.content.updatePublishItem(workspaceId, jobId, itemId, patch);
+    }
+    const rows = this.content.publishItems(jobId, workspaceId) as PublishJobItemRow[];
     const count = (st: string) => rows.filter((r) => r.status === st).length;
     const total = rows.length;
     const success = count('success');
     const failed = rows.filter((r) => r.status === 'failed');
     const sent = count('sent');
     const pending = count('pending');
-    let status = 'pending';
-    if (total && pending === total) status = 'pending';
-    else if (total && success === total) status = 'done';
-    else if (total && failed.length === total) status = 'failed';
-    else if (success > 0) status = 'partial';
-    else if (sent > 0) status = 'sent';
+    let aggStatus = 'pending';
+    if (total && pending === total) aggStatus = 'pending';
+    else if (total && success === total) aggStatus = 'done';
+    else if (total && failed.length === total) aggStatus = 'failed';
+    else if (success > 0) aggStatus = 'partial';
+    else if (sent > 0) aggStatus = 'sent';
     const error = failed.length
       ? failed.map((f) => `${PUBLISH_PLATFORM_MAP[f.platform]?.label ?? f.platform}：${f.error || '发送失败'}`).join('；').slice(0, 1000)
       : '';
-    this.db.run('UPDATE publish_jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?', status, error, ts, jobId);
+    // P1：updatePublishJob 内部 writeJson→recomputeProgress，calcDistribute 认 done/partial+平台 success，
+    // 故发布回执一落库，distribute 自动推进为 done；currentStage 随之落到 review（auto_live）。
+    this.content.updatePublishJob(workspaceId, jobId, { status: aggStatus, error, updated_at: ts });
     return this.jobDetail(workspaceId, jobId);
   }
 
@@ -983,13 +925,11 @@ export class PublishService implements OnModuleInit {
    * 不传 platforms 时默认重发「所有还没 success 的平台」。返回结构与 createJob 一致。
    */
   retryJob(workspaceId: string, userId: string | undefined, origin: string | undefined, jobId: string, body: any) {
-    const job = this.db.get<PublishJobRow>(
-      'SELECT * FROM publish_jobs WHERE id = ? AND workspace_id = ?', jobId, workspaceId,
-    );
+    const job = this.content.getPublishJob(workspaceId, jobId);
     if (!job) throw new NotFoundException('发布记录不存在');
     const payload = safeParse(job.payload) ?? {};
     const data = payload.data ?? {};
-    const items = this.db.all<PublishJobItemRow>('SELECT * FROM publish_job_items WHERE job_id = ? ORDER BY rowid ASC', jobId);
+    const items = this.content.publishItems(jobId, workspaceId) as PublishJobItemRow[];
     const requested: string[] = Array.isArray(body?.platforms)
       ? [...new Set<string>(body.platforms.map((x: any) => String(x ?? '')).filter(Boolean))]
       : [];
@@ -1017,7 +957,7 @@ export class PublishService implements OnModuleInit {
       mode,
       overrides: body?.overrides && typeof body.overrides === 'object' ? body.overrides : overrides,
     });
-    this.db.run('UPDATE publish_jobs SET retry_of = ? WHERE id = ?', job.id, created.job.id);
+    this.content.updatePublishJob(workspaceId, created.job.id, { retry_of: job.id });
     return { ...created, job: { ...created.job, retry_of: job.id }, retry_of: job.id };
   }
 
@@ -1095,32 +1035,14 @@ export class PublishService implements OnModuleInit {
   }
 
   listJobs(workspaceId: string, limit = 30) {
-    const n = Math.max(1, Math.min(100, Number(limit) || 30));
-    const rows = this.db.all<PublishJobRow>(
-      'SELECT * FROM publish_jobs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?', workspaceId, n,
-    );
-    if (!rows.length) return [];
-    const ids = new Set(rows.map((r) => r.id));
-    const items = this.db.all<PublishJobItemRow>(
-      `SELECT * FROM publish_job_items WHERE workspace_id = ? ORDER BY rowid ASC`, workspaceId,
-    ).filter((it) => ids.has(it.job_id));
-    const byJob = new Map<string, PublishJobItemRow[]>();
-    for (const it of items) {
-      const list = byJob.get(it.job_id) ?? [];
-      list.push(it);
-      byJob.set(it.job_id, list);
-    }
-    return rows.map((r) => this.serializeJob(r, byJob.get(r.id) ?? [], false));
+    const rows = this.content.listPublishJobs(workspaceId, limit) as PublishJobRow[];
+    return rows.map((r) => this.serializeJob(r, ((r as any).platforms ?? []) as PublishJobItemRow[], false));
   }
 
   jobDetail(workspaceId: string, jobId: string) {
-    const row = this.db.get<PublishJobRow>(
-      'SELECT * FROM publish_jobs WHERE id = ? AND workspace_id = ?', jobId, workspaceId,
-    );
+    const row = this.content.getPublishJob(workspaceId, jobId) as PublishJobRow | undefined;
     if (!row) throw new NotFoundException('发布记录不存在');
-    const items = this.db.all<PublishJobItemRow>(
-      'SELECT * FROM publish_job_items WHERE job_id = ? ORDER BY rowid ASC', jobId,
-    );
+    const items = ((row as any).platforms ?? []) as PublishJobItemRow[];
     return this.serializeJob(row, items, true);
   }
 

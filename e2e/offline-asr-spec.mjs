@@ -7,7 +7,7 @@
  * 用法：node e2e/offline-asr-spec.mjs
  * 前置：web 3100 + api 3101 在跑（改动后须 pnpm --filter @metadream/api build 并重启 API）
  */
-import { launch, makeRunner, ensureLogin, EVIDENCE, API, BASE } from 'file:///Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
+import { launch, makeRunner, ensureLogin, EVIDENCE, API, BASE } from 'file:///Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process';
 
 const WEB = process.env.E2E_BASE || BASE;
 const PY = process.env.TRANSCRIBE_PY || 'python3';
-const ROOT = '/Applications/MyMedia/project/media-work/metadream-media';
+const ROOT = '/Applications/MyMedia/project/genesis-metadream';
 const SCRIPT = `${ROOT}/apps/api/scripts/transcribe_upload.py`;
 // 真实中文语音 ~2.4s（实测 faster-whisper small →「四个设置建议跟着过一遍。」），只读资产。
 const SPEECH_WAV = process.env.ASR_SPEECH_WAV

@@ -4,6 +4,8 @@
 > 目标：解决「我现在做到哪一步了 / 这一步到底算不算完成了 / 下一步点哪里」三个问题。
 > 范围：只写方案，不动代码。落地时按 §8 分期。
 > **2026-12-19 更新（按用户定方向）**：内容域从 6 张表收口为 **2 张表**（主表 `content_threads` + 进度表 `content_progress`）。§3.1 / §3.2 / §3.3 / §4 / §6 / §7 / §8 / §9 / §10 按此重写；§2 保留为改造前现状记录。
+> **2026-12-19 可行性复核修正（基于真实代码 + app.db，子代理三路取证）**：① sources 判据改为多信号（真实库 `source_id` 指向 sources 为 0，原判据会全线卡选题）；② 进度段集跟随 `stage_enabled`（缺键按开启，关闭段记 skipped 不展示，消除 7/6 错位）；③ 发布表建表位置更正为 `publish.service.ts` 的 `onModuleInit`（不在 storage SCHEMA），删表须覆盖两处；④ §9 两个文件路径补正子目录。以下正文为修正后版本。
+> **2026-12-19 用户定决策（m00277）**：**不做数据搬迁，直接删除旧表**。§6 已从「搬迁方案」改写为「建新表 + 删旧表」；原 §6.2 搬迁脚本改为删表脚本，取消影子读对照与双写观察期。
 > 相关文档：`docs/PROGRESS_CENTER_PLAN.md`（异步任务进度中心，解决「任务在跑没跑完」）、`docs/PRODUCTION_MODULE.md`（成片 jobs）。
 
 ---
@@ -60,7 +62,7 @@ review_posts(4 条手动导入，无关联字段)                         → /p
 
 ### 3.1 数据模型：内容域收口为两张表（主表 + 进度表）
 
-> 方向（用户 2026-12-19）：内容域不做 6 张表，只做 **2 张表**——一张「全部字段」主表 + 一张进度表。这是大改，代价与迁移见 §6。
+> 方向（用户 2026-12-19）：内容域不做 6 张表，只做 **2 张表**——一张「全部字段」主表 + 一张进度表。这是大改，直接删旧表重建，不迁历史数据，见 §6。
 
 **表 1 · `content_threads`（主表，一行 = 一条内容线从选题到复盘的全部字段）**
 
@@ -68,8 +70,8 @@ review_posts(4 条手动导入，无关联字段)                         → /p
 CREATE TABLE IF NOT EXISTS content_threads (
   id            TEXT PRIMARY KEY,        -- 线 id；老数据沿用原 contents.id
   workspace_id  TEXT NOT NULL,
-  source_id     TEXT DEFAULT '',         -- 选题素材 sources.id（可空）
-  source_origin TEXT DEFAULT '',         -- 'source' | 'manual'（原创手写视同跳过选题）
+  source_id     TEXT DEFAULT '',         -- 选题素材 sources.id；改写稿存母稿 content id（可空）
+  source_origin TEXT DEFAULT 'manual',   -- 'source'(素材立项) | 'manual'(原创/改写，视同选题已完成)；sources 段判据以此字段为准，读侧不 join sources
   parent_id     TEXT DEFAULT '',         -- 派生自哪条线（续写/改写来源，可空）
   title         TEXT DEFAULT '',
   body          TEXT DEFAULT '',         -- 当前稿正文（高频标量，单独成列）
@@ -107,13 +109,13 @@ CREATE INDEX IF NOT EXISTS idx_ct_ws ON content_threads(workspace_id, updated_at
 // repurpose / review：数组，每项保留旧表原字段和原 id
 ```
 
-**表 2 · `content_progress`（进度表，一行 = 一条线 × 一个阶段，固定 7 行/线）**
+**表 2 · `content_progress`（进度表，一行 = 一条线 × 一个阶段，最多 7 行/线；实际段集 = 当前工作台 `stage_enabled` 开启的段）**
 
 ```sql
 CREATE TABLE IF NOT EXISTS content_progress (
   content_id   TEXT NOT NULL,            -- content_threads.id
   workspace_id TEXT NOT NULL,            -- 冗余，按工作台过滤不用 join
-  stage        TEXT NOT NULL,            -- sources|writing|production|cover|repurpose|distribute|review
+  stage        TEXT NOT NULL,            -- sources|writing|production|cover|repurpose|distribute|review（仅开启段记待办；关闭段记 state='skipped' 供对账，不入展示）
   state        TEXT NOT NULL DEFAULT 'todo',  -- todo|running|failed|done|skipped
   evidence     TEXT DEFAULT '',          -- 人话证据：「定稿 v3」「成片 video_xxx.mp4」
   blocker      TEXT DEFAULT '',          -- 差什么：「还差成片渲染」「ffmpeg 超时，可重试」
@@ -139,13 +141,15 @@ CREATE INDEX IF NOT EXISTS idx_cp_scan ON content_progress(workspace_id, state, 
 
 **边界（别为「两张表」硬塞）**：
 - 这两张只覆盖**内容域**。以下仍保留各自表，不算在这 2 张里：执行队列 `jobs`（异步任务、重试、进度；成片执行也走它，`type='production'`，补一列 `progress INTEGER DEFAULT 0`）、`sources / source_analyses`（素材）、`publish_accounts / review_accounts`（账号）、`compliance_checks`（合规审计）、账务/工作台等。**队列日志、账号、素材不是内容字段，塞进内容行只会把表撑爆。**
-- 旧表 `contents / production_jobs / cover_projects / repurpose_outputs / publish_jobs / publish_job_items / review_posts` 在 §6 迁移完成后停写，保留一版做回滚后归档删除。
+- 旧表 `contents / production_jobs / cover_projects / repurpose_outputs / publish_jobs / publish_job_items / review_posts` 按 §6 直接 `DROP` 删除，不搬迁、不保留回滚副本（历史数据不保留）。
 
-### 3.2 七段流水线（沿用 `today.vue` 与 `nav-config.ts` 的 7 个 stage，不另起名）
+### 3.2 流水线段集（沿用 `today.vue` 与 `nav-config.ts` 的 7 个 stage，不另起名；实际展示段由工作台 `stage_enabled` 决定）
+
+> **段集口径**：全局固定 7 个候选段（下表），但工作台关闭的阶段不出现在 `/today` 轨道与进度展示里，也不为它建「待办」行。`content_progress` 仍保留该段一行并写 `state='skipped'/skipped=1`（供对账与历史证据），`deriveThread()` 按当前开启段集过滤后再返回。**缺键（如历史库没有 `distribute`）按 `stageEnabled()` 现有语义视为开启，不是关闭。**
 
 | # | key | 名称 | 页面 | 产物（证据） | 完成判据（**全部满足**才 `done`） |
 |---|---|---|---|---|---|
-| 1 | `sources` | 选题 | `/sources` | `content_threads.source_id` 非空 | 有线且 `source_id` 指向存在的 `sources` 行（或手写原创 mode='original' 时显式记 `source_origin='manual'`，视同跳过选题） |
+| 1 | `sources` | 选题 | `/sources` | `content_threads.source_origin` / `title` | **任一命中即 `done`**：① `source_origin IN ('source','manual')`；② `source_id` 指向存在的 `sources` 行；③ `source_id LIKE 'topic:%'` 且后缀命中 `sources.id`；④ 兜底 `TRIM(title)<>''`（有标题即已立项）。真实库 50 条全走 ①④；`evidence` 标注立项来源（素材/原创/改写/标题）。禁止仅以 `source_id` 指向 `sources` 作为唯一判据。 |
 | 2 | `writing` | 成稿 | `/writing` | `content_threads.body` + `status` | `status='final'`（或 `revision` 为定稿版本）且 `length(body) ≥ 20`；草稿 → todo，blocker「还是草稿（draft）」 |
 | 3 | `production` | 成片 | `/production` | `content_threads.video` + 磁盘文件 | `video.output_name` 文件存在且 size>0，且 `video.status='success'`（有旧 success 产物时重跑失败不降级） |
 | 4 | `cover` | 封面 | `/cover` | `content_threads.cover.images` | ≥1 张图 `placeholder=false` 且 `file` 存在（三条历史封面全是 placeholder，不能算 done） |
@@ -154,6 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_cp_scan ON content_progress(workspace_id, state, 
 | 7 | `review` | 复盘 | `/publish` | `content_threads.review[]` | 有 ≥1 条关联本线（`review_post` 的 id 或发布 job id 链上） |
 
 > **可选段**：`repurpose` 非必选，完成判据为「完成或明确跳过」。跳过写 `content_progress(stage='repurpose', state='skipped', skipped=1)`，不阻塞主线。
+> **工作台开关**：`stage_enabled` 中显式 `false` 的阶段关闭；未出现的键（含历史库缺 `distribute`）按开启处理，与前端 `stageEnabled()`（`useSession.ts:158–165`）保持一致，禁止出现「进度 7 段、页面 6 段」的口径分叉。关闭段在 `content_progress` 仍记一行 `skipped`，但不返回给前端展示，也不计入 `stepProgress` 分母。
 > **降级规则**：某段已完成但上游「重新打开」了（例如定稿后又改成 draft），不自动把下游清零——progress 标记 `stale=1` 或 evidence 附「上游已变更，建议重跑」，由用户决定是否重跑。不要在用户没点的情况下把成片、封面、已发布都抹成未完成。
 
 ### 3.3 段状态从布尔升级为五态（关键改进）
@@ -184,8 +189,8 @@ interface StageCell {
 
 1. 某段有 job 在 `queued/running` → `state='running'`，`evidence='渲染中 62%'`；**不算 done**。
 2. 最新 job `failed` → `state='failed'`，`blocker=error 摘要`；**之前 success 过的旧产物依然保留，但以最新一次为准**（重跑失败不该把已有成片抹掉：若旧 success 产物仍在磁盘，则 `done` 优先，`failed` 作为 `warning` 附在 evidence 上，例如「已有成片；最近一次重跑失败」）。**这条规则要写进实现，避免「重跑一次就变成没完成」的焦虑。**
-3. 有产物且过判据 → `done`。
-4. 否则 `todo`，`blocker` 说差什么；`checks` 列出判据逐条打勾。
+3. 有产物且过判据 → `done`。**`sources` 段是「立项确认」而非素材校验：手写/改写线一律 `done`（evidence 写明来源），不要把没走素材库的内容误判为卡在选题。**
+4. 否则 `todo`，`blocker` 说差什么；`checks` 列出判据逐条打勾（sources 段列 §3.2 四项 OR 打勾）。
 5. 用户显式跳过 → `skipped`。
 
 ### 3.4 当前阶段 `currentStage` 的唯一算法
@@ -228,14 +233,15 @@ GET /api/workspaces/:wid/pipeline?include=review,archived&limit=50
 {
   "workspaceId": "...",
   "generatedAt": "2026-12-19T18:00:00Z",
-  "stagesMeta": [ { "key": "sources", "label": "选题", "href": "/sources" }, ... ],
+  "stagesMeta": [ { "key": "sources", "label": "选题", "href": "/sources" }, ... ],  // 只含当前工作台开启的段，与 /today 的 steps 同源（stage_enabled，缺键视为开启）
+  "enabledStages": ["sources","writing",...],   // 显式回传段集，前端轨道按此渲染，杜绝 7/6 错位
   "active": [ ThreadItem, ... ],      // 未到 review 完成的线
   "trash":  [ ThreadItem, ... ],      // 已归档/已删除（对标 park-studio 的回收站）
   "focusThreadId": "cid_xxx"          // 主推线：用户钉住的，或 active 中最靠后推进的一条
 }
 ```
 
-`ThreadItem` 即 §3.3 的结构 + `title / updatedAt / contentId / status(健康度：ok|warning|error)`。
+`ThreadItem` 即 §3.3 的结构 + `title / updatedAt / contentId / status(健康度：ok|warning|error)`；`stages` 只含 `enabledStages` 内的段（关闭段不返回），`stepProgress` 分母按开启段数算。
 
 补充接口：
 
@@ -248,11 +254,12 @@ GET /api/workspaces/:wid/pipeline?include=review,archived&limit=50
 ### 4.1 推导伪代码
 
 ```ts
-// 写侧：产物变化后调用；事务内 upsert content_progress，只重算该 content 的 7 行
-function recomputeProgress(cid: string): void {
+// 写侧：产物变化后调用；事务内 upsert content_progress，重算该 content 的候选段（最多 7 行；关闭段写 skipped）
+function recomputeProgress(cid: string, enabled: Set<StageKey>): void {
+  // enabled 来自 workspace_settings.stages；缺键按开启处理（与 stageEnabled() 一致）
   const t = threadsRepo.get(cid);                 // 主表一行（含 JSON 列）
   const stages: Record<StageKey, StageCell> = {
-    sources:    calcSources(t),
+    sources:    calcSources(t),   // 只读主表 source_origin/title，不 join sources，保持 §4「只读两表」约束
     writing:    calcWriting(t),
     production: calcProduction(t.video, fileExists),   // 认产物文件 + status=success
     cover:      calcCover(t.cover),
@@ -260,13 +267,18 @@ function recomputeProgress(cid: string): void {
     distribute: calcPublish(t.publish),
     review:     calcReview(t.review),
   };
+  for (const [k, cell] of Object.entries(stages)) {
+    if (!enabled.has(k as StageKey)) cell.state = 'skipped';  // 关闭段建行记 skipped，展示层过滤
+  }
   progressRepo.upsertMany(cid, stages);          // PK(content_id, stage)，逐行 upsert
 }
 
 // 读侧：只拼装，不再算
-function deriveThread(cid: string, t: ThreadRow, p: ProgressRow[]): ThreadItem {
-  const stages = byStage(p);                     // 7 行
-  const order: StageKey[] = ['sources','writing','production','cover','repurpose','distribute','review'];
+function deriveThread(cid: string, t: ThreadRow, p: ProgressRow[], enabled: Set<StageKey>): ThreadItem {
+  const all = byStage(p);                        // 最多 7 行
+  const order: StageKey[] = ALL_STAGES.filter(k => enabled.has(k));  // 与 /today、stageEnabled 同一段集
+  const stages: Partial<Record<StageKey, StageCell>> =
+    Object.fromEntries(order.map(k => [k, all[k]]));  // 只返回开启段
   const firstOpen = order.find(k => !['done','skipped'].includes(stages[k].state)) ?? null;
   const current = firstOpen;   // null = 全部完成
   return {
@@ -508,42 +520,38 @@ ProgressCenter 每 3s 轮询 tasks + pipeline/summary
 
 ---
 
-## 6. 迁移：旧 7 表 → 新 2 表（历史数据 50 稿 / 28 job / 3 封面 / 29 衍生 / 4 复盘）
+## 6. 建新表 + 删旧表（不搬迁，用户 2026-12-19 定）
 
-这是本方案最大的一次改库，按「建新 → 搬数据 → 影子读对照 → 切写 → 切读」走，每一步可回滚。
+> **用户决策（m00277）**：「不做搬迁，直接删除都可以」。因此**取消**原「建新 → 搬数据 → 影子读对照 → 双写 → 切读」的分阶段方案：不做任何历史数据搬迁，不做影子读对照，不做双写观察期。一次改库完成：建两张新表 → 六服务写路径切到 `ContentRepository` → `DROP` 旧 7 表。历史稿件/任务数据不保留（如需留档，删表前手动导出一份 `.db` dump 到 `data/backup/`，这不是迁移步骤，只是备份）。
 
 ### 6.1 建表
 
-在 `storage.service.ts` 的 SCHEMA 里新增 §3.1 的 `content_threads`、`content_progress` 两张表（`CREATE TABLE IF NOT EXISTS`，幂等）。旧 7 表**不动**，先保留。
+`content_threads` / `content_progress` 两张表加在 `storage.service.ts` 的 `SCHEMA`（`CREATE TABLE IF NOT EXISTS`，幂等），同时**从 SCHEMA 删除旧表定义**（`contents :209 / production_jobs :323 / cover_projects :261 / repurpose_outputs :269 / review_posts :247`）与 `migrate()` 里对 `production_jobs` 的补列（:776-803），避免启动时被重建。**注意发布表不在此 SCHEMA**：`publish_accounts / publish_jobs / publish_job_items / publish_meta` 由 `apps/api/src/publish/publish.service.ts:198-253` 的 `onModuleInit()` 建表 + `ensureColumn()` 补列（`result` / `retry_of` 两列）。删旧表时必须**同时覆盖这两处建表来源**：从 storage SCHEMA 移除上述 5 张旧表，从 `publish.service.ts` 移除 `publish_jobs / publish_job_items` 的建表段（保留 `publish_accounts / publish_meta`，它们是账号/元数据，不属于内容域，见 §3.1 边界）。
 
-### 6.2 搬迁脚本（一次性，幂等，`apps/api/src/storage/migrate-pipeline.ts`）
+### 6.2 删旧表（一次性，幂等，`apps/api/src/storage/drop-legacy-tables.ts`）
 
-1. **主表锚点**：每条 `contents` 一行 `content_threads`（`id = contents.id`，title/body/mode/revision/status/source_id/parent_id 直接拷；`source_id` 指向 `sources` 行的记 `source_origin='source'`，否则 `'manual'`）。`writing_variants` 先空数组（目前只在 jobs.result 里，不回填）。
-2. **只选了题没有稿的线**：`source_id = "topic:" + sources.id`，`title = sources.title`，`mode='original'`，`status='draft'`，`source_origin='source'`，body 空 —— 这类线 `writing = todo (draft)`，`sources = done`。
-3. **只有成片没有母稿的脏数据**：`source_id = "job:" + production_jobs.id`，body 空。
-4. **成片**：按 `production_jobs.source_id`（是 content id 的）或 `title` 精确匹配到 thread，**取最新一条**放 `video = { status, output_name, error, progress, job_id, updated_at }`；若最新失败但更早有成功，把成功的放 `video.last_failed` 兜底。28 条里只有 2 条有 `source_id`，其余按标题匹配；匹配不上进「孤儿产物」区（不丢）。
-5. **封面**：`cover_projects` 无 content_id，只能按 `payload.title` 精确等于 `contents.title` 匹配（同名取最新），把 `images/ratio/meta/created_at` 打包进 `cover`。三条历史封面全是 `placeholder:true`，搬进来也判 `todo`，blocker「封面还是占位图」。
-6. **一稿多吃**：`repurpose_outputs.content_id` 已有，按 content_id 分组，整数组放 `repurpose = [{...}]`，**保留每条原 id**。
-7. **发布**：`publish_jobs` 现为 0 条；有数据的按 `source_type/source_id` 解析到 thread，job 列表放 `publish = { jobs: [...] }`（item 明细也一并放进 job 对象，保留原 id 和平台回执）。
-8. **复盘**：`review_posts` 无关联字段，按 `title` 唯一匹配 `contents.title` 才挂 `review`；匹配不上的进「未关联复盘」列表，不删。
-9. **搬完**：对每条 thread 跑一遍 `recomputeProgress(cid)` 写 `content_progress`。
+- 建表后，`storage.service.ts` 的 `onModuleInit()` 启动流程里调用一次 `dropLegacyTables()`（`DROP TABLE IF EXISTS`）：`contents / production_jobs / cover_projects / repurpose_outputs / review_posts / publish_jobs / publish_job_items`。
+- `publish.service.ts` 的 `onModuleInit()` 不再创建 `publish_jobs / publish_job_items`（删掉对应 `CREATE TABLE` 与 `ensureColumn`），否则每次启动会被重建。
+- 脚本幂等：重复执行 `DROP TABLE IF EXISTS` 无副作用；删除前可选导出 dump（手动，非自动）。
+- 删除后所有读写入口必须已经切到新表，否则启动即报错——**删表与切写在同一改动里完成**，不留空窗。
 
-### 6.3 影子读对照（切读之前，只读）
+### 6.3 切写：六服务走 ContentRepository
 
-- `GET /pipeline/reconcile`（或离线脚本）：对每个 content 用旧表按 §3.2 判据算一遍（旧逻辑），与新表 `content_progress` 逐段对比，输出差异清单（≤ N 条）。要求：**旧表判定为 done 的段，新表也必须 done**；新表多出 done 的（如「任务成功但文件缺失」被纠成未完成）需人工确认后接受。差异为 0 或已确认后进入 6.4。
-
-### 6.4 切写（双写期，一个 release）
-
-- 六个服务（production/cover/repurpose/publish/review/writing）的写入口全部改走 `ContentRepository`：**一次写主表（事务内）→ 同连接 `recomputeProgress`**。旧表在此期间继续双写（保证可回滚），但读取只认新表。
-- 所有对外 API 的入参/出参形状保持旧样子：`ContentRepository` 在返回时把 JSON 列还原成旧接口需要的数组/对象（如 `cover_projects` 的 `images` 展开、`write production job id` 透传）。**前端页面不改接口也能跑**。
+- 六个服务（production/cover/repurpose/publish/review/writing）的写入口全部改走 `ContentRepository`：**一次写主表（事务内）→ 同连接 `recomputeProgress`**。旧表已删，不存在双写。
+- 所有对外 API 的入参/出参形状保持旧样子：`ContentRepository` 在返回时把 JSON 列还原成旧接口需要的数组/对象（如 `cover_projects` 的 `images` 展开、`production job id` 透传）。**前端页面不改接口也能跑**。
 - 任务终态回调（`production.service` onDone / `jobs` 完成钩子）：只改主表里对应 JSON + `recomputeProgress`，**不靠 `jobs.status` 判完成**。
 
-### 6.5 切读 + 停旧表 + 回滚
+### 6.4 切读：pipeline / today / 进度中心只读两张表
 
 - `pipeline` 读接口只读两张表；`/today`、进度中心切到新接口。
-- 观察一版（建议 1–2 周或至少一个完整生产周期）无回归后：停写旧 7 表 → 备份 `.db` → 删除旧表（`DROP` 前先导出 dump 到 `data/backup/`）。旧表的 `contents` 只保留一份 dump，不留在库。
-- **回滚**：切写期任意时刻，把 `ContentRepository` 的读开关切回旧表即可（旧表在双写期数据完整）；停旧表后要靠备份 dump 恢复，所以停表前必须备份。
-- **数据风险点**：① `production_jobs` 26/28 无 `source_id`，按标题匹配可能错配（需 tolerate 多条同名：进孤儿区让用户手绑）；② 一稿多吃 JSON 体量大（24 条一批），主表行宽要测一下；③ `contents.mode='rewrite'` 的 `source_id` 指向另一条 content，按原样放 `parent_id`，别当 `sources.id`。
+- 启动 reconciliation：`POST /pipeline/reconcile` 按主表重算一遍 `content_progress` 并修正漂移（新库从零开始，漂移应恒为 0，此接口保留作运行期自愈）。
+
+### 6.5 数据风险点（本地测试数据，直接删表）
+
+- 历史库里已有的 50 条稿件等数据会随旧表删除而消失，这是用户明确接受的结果。若需留档，删表前手动备份 `.db`。
+- `publish.service.ts` 若仍重建 `publish_jobs / publish_job_items`，删表会在下次启动被撤销，必须同步删除建表段。
+- 一稿多吃 JSON 体量大（24 条一批），主表行宽需实测。
+- 停表 DROP 清单须含 `publish_jobs / publish_job_items`，并确认 `workspaces.service.ts` 的 `remove()` 清表清单、`compliance.service.ts` / `video-intel.service.ts` 的 SQL 都已改指向新表，不留旧表名。
 
 ---
 
@@ -552,7 +560,7 @@ ProgressCenter 每 3s 轮询 tasks + pipeline/summary
 | Park Studio | genesis-metadream 采用方式 |
 |---|---|
 | `_build_lifecycle()` 推导 | ⚠️ 改为「**主表全字段 + 进度表物化投影**」：判据集中在 `recomputeProgress()`，读侧零计算（Park 是零表纯推导；我们接受一张进度表换跨线查询与并发安全） |
-| 6 段 boolean `stages` | ⚠️ 升级为 5 态（done/running/failed/todo/skipped），多给 `evidence/blocker/checks`，固定 7 行/线 |
+| 6 段 boolean `stages` | ⚠️ 升级为 5 态（done/running/failed/todo/skipped），多给 `evidence/blocker/checks`，最多 7 行/线且段集跟随 `stage_enabled` |
 | `nextAction/nextLabel/nextHash` | ✅ 原样采用，href 带 `content=` 上下文 |
 | focus 单一主推 + 建议只留 1 条 | ✅ 顶部主推卡 +「建议同时只保留 1 条在制」提示 |
 | 回收站（archive/restore/purge） | ✅ 同结构，归档同时清 `focus` |
@@ -564,24 +572,21 @@ ProgressCenter 每 3s 轮询 tasks + pipeline/summary
 
 ## 8. 分期落地计划（最小可验证）
 
-**P0 · 建两张表 + 搬数据 + 读侧能回答「到哪一步、完成没」**
-- (a) `storage.service.ts` 加 `content_threads` / `content_progress` 建表 + `migrate-pipeline.ts` 搬迁脚本（§6.2）+ `recomputeProgress` + `/pipeline/reconcile` 对账
-- (b) `apps/api/src/pipeline/pipeline.service.ts` + `controller.ts`，`GET /pipeline`、`/pipeline/summary` 只读两张表
-- (c) `types/pipeline.ts` + `components/PipelineTrack.vue`
-- (d) 改造 `pages/today.vue`：主推卡 + 在制列表 + 当前段完成/未完成人话 + 一键 `nextHref` + 判据展开
-- 验收：拿 3 条真实内容（一条 draft、一条定稿未成片、一条成片成功）在 `/today` 上分别显示 `选题→成稿`、`成片=○ todo 还差成片`、`成片=✓ done 下一步封面`，且点击按钮直达正确页面；`content_progress` 与 reconcile 无未确认差异。
+**P0 · 建两张表 + 删旧表 + 全链路切通（用户定：不搬迁，一次做完）**
+- (a) `storage.service.ts` 加 `content_threads` / `content_progress` 建表 + `drop-legacy-tables.ts` 删旧表（§6.2）+ `recomputeProgress` + `/pipeline/reconcile` 对账
+- (b) `apps/api/src/pipeline/pipeline.service.ts` + `controller.ts`，`GET /pipeline`、`/pipeline/summary` 只读两张表；`focus/skip/archive/restore/reconcile` 一并做完
+- (c) `types/pipeline.ts` + `components/PipelineTrack.vue` + `usePipeline.ts`
+- (d) 改造 `pages/today.vue`：主推卡 + 在制列表 + 当前段完成/未完成人话 + 一键 `nextHref` + 判据展开；轨道按 `enabledStages` 渲染（与 `stageEnabled()` 同源）
+- (e) 六服务写路径切到 `ContentRepository`（§6.3）；`ProgressCenter` 联动（§5.5）；各创作页上下文条
+- (f) 删除旧 7 表 + 清理 workspaces/compliance/video-intel 引用 + 编译/类型检查/功能验证
+- 验收：新建一条内容走完选题→成稿→成片→封面→发布→复盘，各段状态与 `nextHref` 正确；`content_progress` 与 reconcile 无漂移；显式关闭 production/cover 的工作台，页面与进度表同为 5 段；旧 7 表在库中不存在，代码零残留引用；编译/类型检查/e2e 全绿。
 
-**P1 · 切写：六服务走 ContentRepository + 运行态打通**
-- 写入口全部改走 `ContentRepository`（事务内主表 + `recomputeProgress`），旧表双写
-- `video/cover` JSON 的 running/failed 接上（§4.1）；`ProgressCenter` 任务终态 → `pipeline.refresh()`
-- `skip` 可选段、`focus` 钉住、`archive/restore`
-- 各创作页顶部上下文细条
-- 验收：在 `/production` 触发一条渲染，`/today` 对应线成片段变 `◐ 渲染中 62%`，完成后自动变 `✓`；新写入的成片/封面/一稿多吃在两张表里可查到。
+**P1 · 自动推进增强（P0 跑通后再做）**
+- `video/cover` JSON 的 running/failed 接上（§4.1）细粒度进度（百分比由 ProgressCenter 承载，pipeline 只记 running 事实）
+- 发布成功回执自动推进 `distribute`；已发内容自动进 `review`（对标 `_already_live` 的标题去重匹配）
 
-**P2 · 切读 + 自动推进 + 复盘闭环**
-- 观察期后停写旧 7 表并备份删除（§6.5）
-- 发布成功回执自动推进 `distribute`；已发内容自动进 `review`（对标 `_already_live` 的标题去重匹配，阈值 ≥ 6 字符）
-- `review_posts` 与线程双向绑定；「未关联复盘」提示
+**P2 · 复盘闭环与健康度**
+- 复盘记录全部进新表 `content_threads.review[]`；未关联复盘提示（旧 `review_posts` 表已删，无历史可迁）
 - 健康度 `error` 汇总（有失败或断链的线排前），`content_progress_drift` 接健康检查
 
 ---
@@ -590,18 +595,18 @@ ProgressCenter 每 3s 轮询 tasks + pipeline/summary
 
 | 文件 | 动作 |
 |---|---|
-| `apps/api/src/storage/storage.service.ts` | 加 `content_threads` / `content_progress` 建表（SCHEMA）+ `migrate()` 幂等；旧 7 表保留待删 |
-| `apps/api/src/storage/migrate-pipeline.ts` | 新建：§6.2 搬迁脚本（幂等，含孤儿产物区） |
-| `apps/api/src/storage/content.repository.ts` | 新建：主表读写 + 事务内 `recomputeProgress()` + 旧接口形状还原 |
-| `apps/api/src/pipeline/pipeline.module/controller/service.ts` | 新建；`getThreads()/getSummary()` 只读两张表 + `focus/skip/archive/restore/reconcile` |
-| `apps/api/src/production/production.service.ts` | 写路径改走 ContentRepository（video JSON）；任务终态回调驱动 recompute |
+| `apps/api/src/storage/storage.service.ts` | 在 SCHEMA 加 `content_threads` / `content_progress` 建表；**从 SCHEMA 删除旧表定义**（`contents` :209 / `production_jobs` :323 / `cover_projects` :261 / `repurpose_outputs` :269 / `review_posts` :247）及 `migrate()` 里对 `production_jobs` 的补列（:776-803）；**storage SCHEMA 本就不含 `publish_jobs` / `publish_job_items`** |
+| `apps/api/src/storage/drop-legacy-tables.ts` | 新建：§6.2 删表脚本（幂等 `DROP TABLE IF EXISTS`）；**必须同时覆盖两处建表来源**：storage SCHEMA 的旧表定义删除 + `publish.service.ts` 的 `publish_jobs` / `publish_job_items` 建表段删除，否则下次启动被重建 |
+| `apps/api/src/storage/content.repository.ts` | 新建：主表读写 + 事务内 `recomputeProgress(cid, enabled)` + 旧接口形状还原 |
+| `apps/api/src/pipeline/pipeline.module/controller/service.ts` | 新建；`getThreads()/getSummary()` 只读两张表 + `focus/skip/archive/restore/reconcile`；返回 `enabledStages` 段集 |
+| `apps/api/src/production/production.service.ts` | 写路径改走 ContentRepository（video JSON）；任务终态回调驱动 recompute（**回调钩子落点待实现时确认**，当前代码无 `onDone`/`onComplete`，见 §6.4） |
 | `apps/api/src/cover/cover.service.ts` | 写路径改走 ContentRepository（cover JSON） |
 | `apps/api/src/repurpose/repurpose.service.ts` | 写路径改走 ContentRepository（repurpose 数组） |
-| `apps/api/src/publish/publish.service.ts` | 写路径改走 ContentRepository（publish JSON） |
+| `apps/api/src/publish/publish.service.ts` | 发布表建表与补列在 `onModuleInit()`（`publish.service.ts:198-253`）：保留 `publish_accounts / publish_meta` 建表 + `ensureColumn`；**删除 `publish_jobs / publish_job_items` 的 CREATE TABLE 与 ensureColumn**（否则删表后重启被重建）；写路径改走 ContentRepository（publish JSON） |
 | `apps/api/src/review/review.service.ts` | 写路径改走 ContentRepository（review 数组） + 导入绑定线程 |
 | `apps/api/src/writing/writing.service.ts` | 写路径改走 ContentRepository（body/status/revision） |
-| `apps/api/src/workspaces/workspaces.service.ts` | `remove()` 清表清单改两张表；counts 改读主表 |
-| `apps/api/src/compliance.service.ts` / `video-intel.service.ts` | 读 `contents` 的 SQL 改读 `content_threads` |
+| `apps/api/src/workspaces/workspaces.service.ts` | `remove()` 清表清单（`workspaces.service.ts:366-372`，已含 3 张发布表）改两张表 + 发布表处理；counts 改读主表 |
+| `apps/api/src/compliance/compliance.service.ts` / `apps/api/src/video-intel/video-intel.service.ts` | 读 `contents` 的 SQL 改读 `content_threads`（前者 :435 读、后者 :580 写；原路径漏了子目录） |
 | `apps/api/src/app.module.ts` | 注册 PipelineModule |
 | `apps/web/app/types/pipeline.ts` | 新建 §3.3 类型 |
 | `apps/web/app/components/PipelineTrack.vue` | 新建 |

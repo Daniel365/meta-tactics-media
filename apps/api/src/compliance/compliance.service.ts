@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import {
   BUILTIN_RULES,
   COMPLIANCE_PLATFORMS,
@@ -82,7 +83,10 @@ export class ComplianceService {
    */
   private readonly trieCache = new Map<string, TrieBundle>();
 
-  constructor(private readonly db: StorageService) {}
+  constructor(
+    private readonly db: StorageService,
+    private readonly content: ContentRepository,
+  ) {}
 
   /** 内置规则 + 运营自定义规则（DB 里 enabled=1 的行） */
   rules(workspaceId?: string): ComplianceRule[] {
@@ -428,15 +432,11 @@ export class ComplianceService {
     return result;
   }
 
-  /** 对已保存稿件检测：正文从 contents 读，找不到再退回调用方传入的 text */
+  /** 对已保存稿件检测：正文从 content_threads 读，找不到再退回调用方传入的 text */
   checkContent(workspaceId: string, contentId: string, platforms: string[] = [], fallbackText = '') {
     let text = fallbackText;
-    try {
-      const row = this.db.get<any>('SELECT body FROM contents WHERE id=? AND workspace_id=?', contentId, workspaceId);
-      if (row?.body) text = String(row.body);
-    } catch {
-      /* 稿件不存在时按传入文本检测 */
-    }
+    const row = this.content.getContent(workspaceId, contentId);
+    if (row?.body) text = String(row.body);
     return this.check(workspaceId, text, { platforms, contentId });
   }
 

@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { WorkspaceGuard } from './common/workspace.guard';
 import { StorageModule } from './storage/storage.module';
+import { ContentModule } from './content/content.module';
+import { PipelineModule } from './pipeline/pipeline.module';
 import { ModelsModule } from './models/models.module';
 import { TtsModule } from './tts/tts.module';
 import { DigitalHumanModule } from './digital-human/digital-human.module';
@@ -36,6 +38,8 @@ import { McpModule } from './mcp/mcp.module';
 @Module({
   imports: [
     StorageModule,
+    ContentModule,
+    PipelineModule,
     ModelsModule,
     TtsModule,
     // 数字人：ProductionModule 要注入它校验 avatar_id，排在 Production 之前

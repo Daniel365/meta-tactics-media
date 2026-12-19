@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { StorageService, DEMO_WORKSPACE_ID } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import { JobsService } from '../tasks/jobs.service';
 import { AiService } from '../common/ai.service';
 import { CollectHub } from '../collect/collect-hub.service';
@@ -57,6 +58,7 @@ export class VideoIntelService implements OnModuleInit {
 
   constructor(
     private readonly db: StorageService,
+    private readonly content: ContentRepository,
     private readonly jobs: JobsService,
     private readonly ai: AiService,
     private readonly seed: SeedFixtureAdapter,
@@ -576,10 +578,12 @@ export class VideoIntelService implements OnModuleInit {
     const v = this.video(ws, vid);
     const text = v.breakdown ?? v.summary ?? v.title;
     const id = uid();
-    this.db.run(
-      'INSERT INTO contents (id,workspace_id,title,body,mode,status,revision,parent_id,source_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-      id, ws, `选题灵感 · ${String(v.title).slice(0, 20)}`, String(text), 'inspiration', 'draft', '1', null, v.id, now(), now(),
-    );
+    this.content.insertContent({
+      id, workspace_id: ws,
+      title: `选题灵感 · ${String(v.title).slice(0, 20)}`,
+      body: String(text), mode: 'inspiration', status: 'draft', revision: '1',
+      parent_id: '', source_id: v.id, created_at: now(), updated_at: now(),
+    });
     return { content_id: id };
   }
 

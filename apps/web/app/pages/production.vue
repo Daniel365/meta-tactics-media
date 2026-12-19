@@ -18,6 +18,7 @@
       <span class="text-muted">已带入口播稿与标题，可直接改后生成。</span>
     </div>
 
+    <PipelineContextBar stage="production" />
     <StageNotice v-if="!stageOn" index="03" label="成片" />
 
     <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">

@@ -8,7 +8,7 @@
  *   R5 后端非公众号/小红书格式可产出（job_id）
  * 原则：断言前先证明取到了数据；锁 key 与契约，不锁模型字面值。
  */
-import { launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
 
 const { browser, page } = await launch('workspace-repurpose-config');
 const { run, done, shot } = makeRunner('workspace-repurpose-config');

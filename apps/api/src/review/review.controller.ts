@@ -22,6 +22,11 @@ export class ReviewController {
     return this.svc.importPosts(aid, body.rows ?? [], id);
   }
 
+  @Post('review-accounts/:aid/link')
+  link(@Param('id') id: string, @Param('aid') aid: string, @Body() body: { reviewId: string; threadId: string }) {
+    return this.svc.linkReview(aid, String(body.reviewId ?? ''), String(body.threadId ?? ''), id);
+  }
+
   @Get('review-metrics')
   metrics(@Param('id') id: string, @Query('days') days?: string) {
     return this.svc.metrics(id, Number(days ?? 7));

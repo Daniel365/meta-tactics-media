@@ -4,7 +4,7 @@
  * 覆盖：①技能管理抽屉 ②违禁词正文高亮 ③平台统一目录 ④一稿多吃双格式异步
  *       ⑤比例统一目录 ⑥成片承接上游 ⑦封面常规表单
  */
-import { launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
 
 const { browser, page } = await launch('one-shot-seven');
 const { run, done, shot } = makeRunner('one-shot-seven');

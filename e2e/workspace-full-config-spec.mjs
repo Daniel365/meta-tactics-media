@@ -4,7 +4,7 @@
  * 覆盖 AC-H1..AC-J1：目录镜像/别名唯一/全量选项/模型 CRUD/校验放宽/UI 分组/比例图标
  * 原则：断言前先证明取到了数据（防假绿）；锁 key 集合与契约，不锁中文文案字面值。
  */
-import { launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
@@ -32,14 +32,14 @@ const jreq = async (method, p, body) => {
   return { ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) };
 };
 
-const webSrc = readFileSync('/Applications/MyMedia/project/media-work/metadream-media/apps/web/app/constants/catalog.ts', 'utf8');
-const apiSrc = readFileSync('/Applications/MyMedia/project/media-work/metadream-media/apps/api/src/common/catalog/catalog.ts', 'utf8');
+const webSrc = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/web/app/constants/catalog.ts', 'utf8');
+const apiSrc = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/api/src/common/catalog/catalog.ts', 'utf8');
 const grabKeyBlock = (src, name) => {
   const block = src.match(new RegExp(`export const ${name}[\\s\\S]*?\\n\\] (?:as const )?(?:satisfies[^;]*)?;`))?.[0];
   if (!block) return null;
   return [...block.matchAll(/\bkey:\s*'([^']+)'/g)].map((x) => x[1]);
 };
-const apiCatalog = require('/Applications/MyMedia/project/media-work/metadream-media/apps/api/dist/common/catalog/catalog.js');
+const apiCatalog = require('/Applications/MyMedia/project/genesis-metadream/apps/api/dist/common/catalog/catalog.js');
 
 // ---------- AC-H1 目录镜像 ----------
 await run('AC-H1', '两端 PLATFORMS 镜像 43 key；合规恒 7；COVER_DISPLAY_RATIO 覆盖全 key', async () => {

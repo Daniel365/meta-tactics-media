@@ -11,7 +11,7 @@
  *   W3 技能真的生效 —— /skills?surface=writing 有可勾选技能，请求体带 skills[]，后端注入 SKILL.md 正文
  *   W4 违禁词检测 —— 命中必拦词时 verdict=blocked，保存定稿按钮禁用
  */
-import { BASE, API, launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
+import { BASE, API, launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
 
 /**
  * 工作区不能用常量：demo 账号每次登录拿到的是它自己的工作台（w_6e12…），

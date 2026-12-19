@@ -7,6 +7,7 @@
       </template>
     </PageHeader>
 
+    <PipelineContextBar stage="repurpose" />
     <StageNotice v-if="!stageOn" index="05" label="一稿多吃" />
 
     <div class="flex flex-wrap gap-2">

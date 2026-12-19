@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Response } from 'express';
 import { StorageService } from '../storage/storage.service';
+import { ContentRepository } from '../content/content.repository';
 import { TtsService } from '../tts/tts.service';
 import { DriverRegistry } from './drivers/registry.service';
 import {
@@ -36,6 +37,7 @@ export class DigitalHumanService {
 
   constructor(
     private readonly db: StorageService,
+    private readonly content: ContentRepository,
     private readonly tts: TtsService,
     private readonly drivers: DriverRegistry,
   ) {
@@ -285,11 +287,7 @@ export class DigitalHumanService {
 
   /** 引用计数：多少成片任务用了这个形象（删前要拦） */
   usages(id: string): number {
-    const row = this.db.get<{ n: number }>(
-      'SELECT COUNT(*) AS n FROM production_jobs WHERE avatar_id=?',
-      String(id ?? ''),
-    );
-    return Number(row?.n ?? 0);
+    return this.content.countProductionBy('avatar_id', String(id ?? ''));
   }
 
   /* ---------------------------- 默认形象 ---------------------------- */

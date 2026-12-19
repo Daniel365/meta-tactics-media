@@ -13,7 +13,7 @@
  *   B1 复制助手回复 —— 曾经因为 id 体系错位（assistant-<turnId> vs msg-N）静默失败
  *   B3 一句话成片 —— 曾经模型不出 tool_calls 只回固定话术；确认链还曾漏传 confirmed 导致第二步永不执行
  */
-import { BASE, API, launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
+import { BASE, API, launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
 
 const WS = 'f4a0b135053e435cbc28156140a8c8a2';
 const ONE_SHOT = 'deepseek flash 4.1 1214 它来了，听说媲美 gemini 4 neon，最强黑马，帮我做成视频';
