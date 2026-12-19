@@ -7,35 +7,15 @@
 stdout 只打印一行严格 JSON：{"ok":bool,"text":str,"error":str,"provider":"faster-whisper"}
 ctranslate2 / MPS 等底层 warning 全部重定向到 stderr，绝不污染 stdout（否则 Node 侧 JSON.parse 整段失败）。
 模型由 TRANSCRIBE_MODEL 环境变量覆盖，默认 small；本机已缓存 Systran/faster-whisper-small 可离线跑。
-ffmpeg 用 imageio-ffmpeg 自带二进制，统一转 16kHz/mono/WAV 后喂给 faster-whisper。
+ffmpeg 用 imageio-ffmpeg 自带二进制，解码成 16kHz/mono PCM 数组后直接喂给 faster-whisper
+（不经 WAV 文件，也不让 faster-whisper 用 PyAV 自己读，原因见 to_pcm 的注释）。
 """
 import argparse
-import array
 import json
 import math
 import os
 import subprocess
 import sys
-import tempfile
-import wave
-
-
-def wav_rms_db(wav_path):
-    """算整段音频的 RMS 电平（dBFS）。静音约 -100，正常说话约 -40~-15。"""
-    try:
-        with wave.open(wav_path, "rb") as w:
-            raw = w.readframes(w.getnframes())
-        a = array.array("h")
-        a.frombytes(raw)
-        if not a:
-            return -100.0
-        sq = sum((x / 32768.0) ** 2 for x in a) / len(a)
-        rms = math.sqrt(sq)
-        if rms <= 1e-8:
-            return -100.0
-        return 20.0 * math.log10(rms)
-    except Exception:
-        return -100.0
 
 
 def ffmpeg_bin():
@@ -46,15 +26,42 @@ def ffmpeg_bin():
         return "ffmpeg"
 
 
-def to_wav(src, wav_path):
+def to_pcm(src):
+    """ffmpeg 解码成 16k 单声道 float32 数组，直接喂给 WhisperModel。
+
+    为什么不写成 wav 文件、让 faster-whisper 自己读：
+    faster-whisper 1.2.1 的 decode_audio 调 `av.open(..., metadata_errors="ignore")`，
+    而 PyAV 15+ 移除了这个参数，装到 19.x 就会抛
+    `TypeError: open() got an unexpected keyword argument 'metadata_errors'`。
+    直接把 PCM 数组传进去可以完全绕开 PyAV，顺带省掉一次磁盘往返。
+    （与 transcribe.py 的 extract_audio 同一修法，两处必须保持一致。）
+    """
+    import numpy as np
+
     ff = ffmpeg_bin()
     r = subprocess.run(
-        [ff, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
-         "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", wav_path],
+        [ff, "-hide_banner", "-loglevel", "error", "-i", src,
+         "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
     )
     if r.returncode != 0:
-        raise RuntimeError("ffmpeg 转 WAV 失败: " + r.stderr.decode("utf-8", "ignore")[-300:])
+        raise RuntimeError("ffmpeg 抽取音频失败: " + r.stderr.decode("utf-8", "ignore")[-300:])
+    return np.frombuffer(r.stdout, dtype=np.dtype("<f4")).copy()
+
+
+def pcm_rms_db(pcm):
+    """算整段 PCM 的 RMS 电平（dBFS）。静音约 -100，正常说话约 -40~-15。"""
+    try:
+        import numpy as np
+
+        if pcm is None or pcm.size == 0:
+            return -100.0
+        rms = float(np.sqrt(np.mean(np.square(pcm, dtype=np.float64))))
+        if rms <= 1e-8:
+            return -100.0
+        return 20.0 * math.log10(rms)
+    except Exception:
+        return -100.0
 
 
 def silence_stdout():
@@ -106,13 +113,11 @@ def main():
 
     result = {"ok": False, "text": "", "error": "", "provider": "faster-whisper"}
     exit_code = 0
-    tmpdir = tempfile.mkdtemp(prefix="md-stt-")
     saved_stdout = silence_stdout()
     try:
         try:
-            wav = os.path.join(tmpdir, "audio.wav")
-            to_wav(args.file, wav)
-            level = wav_rms_db(wav)
+            pcm = to_pcm(args.file)
+            level = pcm_rms_db(pcm)
 
             # 真静音（<-55dB）：麦克风没抓到声音，直接给明确原因，不让 whisper 空跑。
             if level < -55.0:
@@ -122,7 +127,7 @@ def main():
                 model = WhisperModel(args.model, device="cpu", compute_type="int8")
                 prompt = "以下是一段中文语音输入，内容可能涉及口播稿、标题、AI工具与自媒体创作。"
                 segments, _ = model.transcribe(
-                    wav, language="zh", beam_size=1, vad_filter=True, initial_prompt=prompt,
+                    pcm, language="zh", beam_size=1, vad_filter=True, initial_prompt=prompt,
                 )
                 text = collect_valid_text(segments)
 
@@ -130,7 +135,7 @@ def main():
                 # 但同样要做幻听过滤（纯音调正是在这一步被误解码成中文）。
                 if not text:
                     segments, _ = model.transcribe(
-                        wav, language="zh", beam_size=5, vad_filter=False, initial_prompt=prompt,
+                        pcm, language="zh", beam_size=5, vad_filter=False, initial_prompt=prompt,
                     )
                     text = collect_valid_text(segments)
 
@@ -143,12 +148,6 @@ def main():
             exit_code = 2
     finally:
         restore_stdout(saved_stdout)
-        try:
-            for name in os.listdir(tmpdir):
-                os.remove(os.path.join(tmpdir, name))
-            os.rmdir(tmpdir)
-        except OSError:
-            pass
     # stdout 已恢复，此处是唯一一行输出，Node 侧 JSON.parse 可直接解析。
     print(json.dumps(result, ensure_ascii=False))
     return exit_code

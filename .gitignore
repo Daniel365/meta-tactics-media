@@ -16,6 +16,8 @@ apps/api/data/*.db-*
 apps/api/data/*.sqlite3
 apps/api/data/*.sqlite3-*
 apps/api/data/covers/
+# sherpa-onnx 流式 ASR 模型（约 340MB）：用 apps/api/scripts/setup-sherpa.sh 下载，不进版本库
+apps/api/data/sherpa-streaming-zh-en/
 apps/api/data/production/
 apps/api/data/resources/
 *.db

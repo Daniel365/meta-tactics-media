@@ -46,11 +46,9 @@ from transcribe_upload import (  # noqa: E402
     collect_valid_text,
     silence_stdout,
     restore_stdout as restore_script_stdout,
-    to_wav,
-    wav_rms_db,
+    to_pcm,
+    pcm_rms_db,
 )
-
-import tempfile  # noqa: E402
 
 # 模型缓存：同一 model 名称只加载一次。不同 model 按需加载并缓存。
 _MODELS = {}
@@ -67,26 +65,26 @@ def get_model(name: str):
 
 def transcribe_file(path: str, model_name: str) -> dict:
     result = {"ok": False, "text": "", "error": "", "provider": "faster-whisper"}
-    tmpdir = tempfile.mkdtemp(prefix="md-stt-worker-")
     # 抑制底层 stdout warning，只保留最终 JSON
     saved = silence_stdout()
     try:
-        wav = os.path.join(tmpdir, "audio.wav")
-        to_wav(path, wav)
-        level = wav_rms_db(wav)
+        # 直接拿 PCM 数组喂模型：绕开 faster-whisper 1.2.1 与 PyAV 15+ 的
+        # `metadata_errors` 不兼容（详见 transcribe_upload.to_pcm 注释）。
+        pcm = to_pcm(path)
+        level = pcm_rms_db(pcm)
         if level < -55.0:
             result["error"] = "没有采集到声音，请检查麦克风是否选中、音量是否打开后重试"
         else:
             model = get_model(model_name)
             prompt = "以下是一段中文语音输入，内容可能涉及口播稿、标题、AI工具与自媒体创作。"
             segments, _ = model.transcribe(
-                wav, language="zh", beam_size=1, vad_filter=True, initial_prompt=prompt,
+                pcm, language="zh", beam_size=1, vad_filter=True, initial_prompt=prompt,
             )
             text = collect_valid_text(segments)
             if not text:
                 # VAD 可能把轻声过滤掉：关 VAD 重试，仍做幻听过滤
                 segments, _ = model.transcribe(
-                    wav, language="zh", beam_size=5, vad_filter=False, initial_prompt=prompt,
+                    pcm, language="zh", beam_size=5, vad_filter=False, initial_prompt=prompt,
                 )
                 text = collect_valid_text(segments)
             if text:
@@ -97,12 +95,6 @@ def transcribe_file(path: str, model_name: str) -> dict:
         result["error"] = f"{type(exc).__name__}: {exc}"[:500]
     finally:
         restore_script_stdout(saved)
-        try:
-            for name in os.listdir(tmpdir):
-                os.remove(os.path.join(tmpdir, name))
-            os.rmdir(tmpdir)
-        except OSError:
-            pass
     return result
 
 

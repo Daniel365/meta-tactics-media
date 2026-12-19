@@ -16,11 +16,16 @@ interface PendingRequest {
 }
 
 /**
- * 流式增量识别（Vosk）—— 对应 Trae 的「PCM 分片 → 流式 ASR → 实时整段文本」。
+ * 流式增量识别（sherpa-onnx zipformer）—— 对应 Trae 的「PCM 分片 → 流式 ASR → 实时整段文本」。
  *
- * 常驻 worker（stream_asr_worker.py）启动时加载一次 Vosk 模型（约 0.2s），之后每个 PCM 分片
- * 一次 stdin/stdout 往返（单分片实测 ~10-30ms），前端每 200ms 抽一片，字幕延迟肉眼几乎不可见。
- * 定稿仍由 faster-whisper 的 /ai/transcribe 负责（更准、带标点），本服务只负责「边说边出字」。
+ * 常驻 worker（stream_asr_worker.py）启动时加载一次模型（约 1.5s），之后每个 PCM 分片
+ * 一次 stdin/stdout 往返（单分片实测 ~17ms 且不随录音变长），前端每 200ms 抽一片，
+ * 字幕逐字上屏。定稿仍由 faster-whisper 的 /ai/transcribe 负责（更准、带标点），
+ * 本服务只负责「边说边出字」。
+ *
+ * 为什么是 sherpa-onnx 而不是 Vosk：OnlineRecognizer 保留解码状态，只解码新增音频，
+ * 因此延迟恒定；且 PyPI 提供 win/mac/linux 预编译 wheel，Windows 无需编译工具链。
+ * 模型缺失时 worker 返回 ok=false，前端自动回退累积式重转（见 useVoiceRecorder）。
  *
  * 协议：stdin 每行 {id,op,sessionId,pcm?}，stdout 每行 {id,op,ok,partial?,text?,error?}。
  * 通过 id 把响应分发回对应 Promise；worker 崩溃自动重启并在途请求以明确错误结清。
@@ -39,7 +44,7 @@ export class StreamTranscribeService implements OnModuleInit, OnModuleDestroy {
   private destroyed = false;
 
   onModuleInit() {
-    // 后台拉起并预热 Vosk 模型；首个 start 会 await 同一个 starting Promise
+    // 后台拉起并预热 sherpa-onnx 模型；首个 start 会 await 同一个 starting Promise
     this.starting = this.spawnWorker().catch(() => undefined);
   }
 
@@ -82,7 +87,12 @@ export class StreamTranscribeService implements OnModuleInit, OnModuleDestroy {
       }
     });
     child.stderr.on('data', (d) => {
-      if (process.env.TRANSCRIBE_DEBUG === '1') process.stderr.write(`[stream-asr] ${d.toString()}`);
+      const s = d.toString();
+      // worker 启动时会打印「ready / unavailable」一行：这条必须无条件转出，
+      // 否则模型缺失时用户只会感到「语音慢」，完全看不出是流式 ASR 没起来。
+      if (/stream-worker/.test(s) || process.env.TRANSCRIBE_DEBUG === '1') {
+        process.stderr.write(`[stream-asr] ${s}`);
+      }
     });
     child.on('error', () => this.onWorkerExit());
     child.on('close', () => this.onWorkerExit());
