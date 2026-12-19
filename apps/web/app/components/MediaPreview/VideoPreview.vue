@@ -1,8 +1,20 @@
 <template>
-  <Teleport to="body">
-    <!-- 全屏预览必须盖住 sticky 顶栏（z-115）与命令面板（z-100），否则 header 被顶栏压住 -->
-    <div v-if="open && current" class="fixed inset-0 z-[130] flex flex-col bg-[#0b0b0d] text-white" role="dialog" aria-modal="true" data-video-preview @click.self="close">
-      <header class="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4">
+  <!--
+    两种用法：
+      · 单独用（选题雷达 / 视频情报的老调用点）：自己 Teleport + 画 header；
+      · 被 MediaPreview 当子组件用（embedded）：外层已经有遮罩和 header，
+        这里只渲染「左视频 + 右信息栏」，不再叠一层 fixed 容器。
+  -->
+  <Teleport to="body" :disabled="embedded">
+    <div
+      v-if="(open || embedded) && current"
+      :class="embedded ? 'flex min-h-0 flex-1 flex-col' : 'fixed inset-0 z-[130] flex flex-col bg-[#0b0b0d] text-white'"
+      :role="embedded ? undefined : 'dialog'"
+      :aria-modal="embedded ? undefined : 'true'"
+      data-video-preview
+      @click.self="close"
+    >
+      <header v-if="!embedded" class="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4">
         <div class="flex items-center gap-3 text-[13px]">
           <strong class="font-semibold">视频预览</strong>
           <span class="font-mono text-white/60">{{ index + 1 }} / {{ items.length }}</span>
@@ -40,12 +52,7 @@
               @loadeddata="videoFailed = false"
               @loadedmetadata="onLoadedMetadata"
             />
-            <!-- 纯素材（无原视频）：只展示封面，不报播放错误 -->
-            <div v-if="isStillOnly" class="absolute inset-0">
-              <img v-if="posterSrc" :src="posterSrc" alt="封面" class="h-full w-full object-cover" referrerpolicy="no-referrer" />
-              <div v-else class="grid h-full w-full place-items-center bg-neutral-900 text-[12px] text-white/50">暂无封面</div>
-            </div>
-            <div v-else-if="videoFailed || !videoSrc" class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/85 p-5 text-center">
+            <div v-if="videoFailed || !videoSrc" class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/85 p-5 text-center">
               <img v-if="posterSrc" :src="posterSrc" alt="封面" class="absolute inset-0 h-full w-full object-cover opacity-60" />
               <div class="relative z-10 grid gap-2">
                 <p class="text-[13px] font-medium">视频暂时无法播放</p>
@@ -71,16 +78,6 @@
               </div>
             </div>
             <h2 class="mt-3 text-[14px] font-semibold leading-snug">{{ detail.title || detail.desc }}</h2>
-            <!-- 纯素材：没有互动数据可展示，只留标题、入库时间与原始链接 -->
-            <template v-if="isStillOnly">
-              <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-white/60">
-                <span>{{ sourceLabelOf(detail.source) }}</span>
-                <span v-if="detail.createdAt">入库 {{ String(detail.createdAt).slice(0, 10) }}</span>
-              </div>
-              <p class="mt-3 text-[11.5px] leading-relaxed text-white/45">这条素材只记录了封面与链接；在线播放源已过期或未接入，原站有完整内容。</p>
-              <a v-if="detail.url" :href="detail.url" target="_blank" rel="noopener" class="mt-4 inline-flex items-center gap-1 text-[12px] text-white/70 hover:text-white"><ExternalLink class="h-3.5 w-3.5" />在原站打开</a>
-            </template>
-            <template v-else>
             <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-white/60">
               <span>播放 {{ fmt(detail.stats?.plays) }}</span><span>点赞 {{ fmt(detail.stats?.likes) }}</span><span>评论 {{ fmt(detail.stats?.comments) }}</span><span>分享 {{ fmt(detail.stats?.shares) }}</span><span>收藏 {{ fmt(detail.stats?.collects) }}</span>
               <span v-if="detail.duration">时长 {{ Math.round(detail.duration) }}s</span>
@@ -105,12 +102,11 @@
               </ul>
             </section>
             <a :href="detail.url || `https://www.douyin.com/video/${detail.aweme_id || ''}`" target="_blank" rel="noopener" class="mt-5 inline-flex items-center gap-1 text-[12px] text-white/60 hover:text-white"><ExternalLink class="h-3.5 w-3.5" />在原站打开</a>
-            </template>
           </template>
           <p v-else class="text-[12px] text-white/50">没有可预览的视频。</p>
         </aside>
       </div>
-      <div class="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-3 py-1 text-[10.5px] text-white/60">↑ / ↓ 切换 · Esc 关闭</div>
+      <div v-if="!embedded" class="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-3 py-1 text-[10.5px] text-white/60">↑ / ↓ 切换 · Esc 关闭</div>
     </div>
   </Teleport>
 </template>
@@ -119,7 +115,14 @@
 import { ChevronDown, ChevronUp, ExternalLink, RotateCw, X } from 'lucide-vue-next';
 import { normalizePlatform, platformLabel } from '~/constants/catalog';
 
-const props = defineProps<{ open: boolean; items: any[]; index: number; workspaceId?: string }>();
+const props = withDefaults(defineProps<{
+  open: boolean;
+  items: any[];
+  index: number;
+  workspaceId?: string;
+  /** true = 被 MediaPreview 当子组件用：不画遮罩/header，键盘与滚动锁交给外层 */
+  embedded?: boolean;
+}>(), { embedded: false });
 const emit = defineEmits<{ 'update:open': [boolean]; 'update:index': [number] }>();
 const api = useApi();
 const detail = ref<any>(null);
@@ -165,8 +168,6 @@ const posterSrc = computed(() => detail.value?.preview_url || current.value?.cov
  * 都说明这条素材能反查到视频；否则只按纯素材展示，不发无意义的预览请求。
  */
 const canResolveSource = (item: any) => item?.__preview_kind === 'source';
-/** 纯素材（素材库里的演示条目）：没有原视频可播，只展示封面 */
-const isStillOnly = computed(() => current.value?.__preview_kind === 'library');
 const normaliseItem = (item: any) => ({
   ...item,
   stats: item?.stats ?? { likes: item?.likes, comments: item?.comments, plays: item?.plays, shares: item?.shares, collects: item?.collects },
@@ -270,7 +271,10 @@ const onKey = (e: KeyboardEvent) => {
 };
 
 let savedOverflow = '';
+// embedded 时外层已经在管 body 溢出锁，这里不能重复设置：
+// 两层各自保存/恢复会让「先关一层」把另一层的锁也解掉，背景跟着滚。
 watch(() => props.open, (v) => {
+  if (props.embedded) return;
   if (v) {
     savedOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -278,11 +282,13 @@ watch(() => props.open, (v) => {
     document.body.style.overflow = savedOverflow;
   }
 });
-watch([() => props.open, () => props.index, () => props.workspaceId], ([v]) => { if (v) void loadDetail(); }, { immediate: true });
-onMounted(() => window.addEventListener('keydown', onKey));
+watch([() => props.open, () => props.index, () => props.workspaceId], ([v]) => { if (v || props.embedded) void loadDetail(); }, { immediate: true });
+// 同理，键盘监听在 embedded 模式下只由外层注册，否则一次按键会触发两次切换
+onMounted(() => { if (!props.embedded) window.addEventListener('keydown', onKey); });
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKey);
-  document.body.style.overflow = savedOverflow;
+  if (!props.embedded) window.removeEventListener('keydown', onKey);
+  // 没设置过溢出锁时 savedOverflow 是 ''，写回去等于「不锁」，不会把别人的锁解掉
+  if (!props.embedded) document.body.style.overflow = savedOverflow;
   retryTimer && clearTimeout(retryTimer);
   videoEl.value?.pause();
 });

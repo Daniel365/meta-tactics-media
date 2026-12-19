@@ -297,7 +297,7 @@
       </Panel>
     </template>
 
-    <VideoPreview
+    <MediaPreview
       v-model:open="previewOpen"
       v-model:index="previewIndex"
       :items="previewItems"

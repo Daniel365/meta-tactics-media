@@ -9,6 +9,7 @@ import { normalizePlatform, platformLabel, platformsFor } from '../common/catalo
 import { request, requestJson } from '../common/net';
 import { transcribePython } from '../common/python-runtime';
 import { SourceAnalysisService, isRealTranscript } from './source-analysis.service';
+import { resolveWebArticle } from './web-article.resolver';
 import { VideoIntelService } from '../video-intel/video-intel.service';
 import type { VideoItem } from '../video-intel/video-intel.adapter';
 import { createHash, randomUUID } from 'node:crypto';
@@ -57,6 +58,12 @@ export class SourcesService {
      */
     @Optional() private readonly videoIntel?: VideoIntelService,
   ) {}
+
+  /**
+   * 网页正文按需补抓的冷却表：source_id → 上次抓取时刻。
+   * 用户来回切上一条/下一条时，同一条素材不反复打原站。
+   */
+  private readonly webFetchedAt = new Map<string, number>();
 
   /** 指标字段 → 中文名。数据分析里的「未取得：…」按这张表出文案 */
   private static readonly METRIC_LABEL: Record<string, string> = {
@@ -336,6 +343,56 @@ export class SourcesService {
     return this.coverForRow(row);
   }
 
+  /**
+   * 素材配图代理：图文详情里要显示正文配图。
+   *
+   * 为什么必须代理：公众号配图域名（mmbiz.qpic.cn）校验 Referer，
+   * 浏览器直接 `<img src>` 会 403；小红书图片直链带过期签名，几小时就失效。
+   * 前端只拿 `/api/library/:id/img/:n` 这种稳定地址，服务端负责补 header 与缓存。
+   */
+  async imageBySourceId(sourceId: string, index: number) {
+    const list = this.imagesOf(sourceId);
+    const url = list[Number(index)];
+    if (!url) throw new NotFoundException('该素材没有第 ' + (Number(index) + 1) + ' 张配图');
+    return this.imageByUrl(url);
+  }
+
+  /** 按原始地址拉图并落盘缓存（配图与封面共用同一套缓存目录与嗅探） */
+  private async imageByUrl(url: string) {
+    const key = `img-${createHash('sha1').update(url).digest('hex')}`;
+    const cached = this.coverCache.get(key);
+    if (cached) return cached;
+    const file = path.join(this.coverDir, `${key}.bin`);
+    if (fs.existsSync(file)) {
+      try {
+        const buffer = fs.readFileSync(file);
+        const type = this.sniffImage(buffer);
+        if (type) { const out = { buffer, type }; this.coverCache.set(key, out); return out; }
+      } catch { /* 缓存损坏，重新拉取 */ }
+    }
+    const res = await request(url, {
+      headers: {
+        'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        // 公众号 / 小红书图片都校验 Referer；不补会稳定 403
+        referer: /qpic\.cn|weixin|wechat/i.test(url) ? 'https://mp.weixin.qq.com/' : /xhscdn|xiaohongshu/i.test(url) ? 'https://www.xiaohongshu.com/' : new URL(url).origin,
+      },
+      timeoutMs: 15_000,
+    });
+    if (!res.ok) throw new NotFoundException(`配图拉取失败（HTTP ${res.status}）`);
+    const buffer = await res.buffer();
+    const type = this.sniffImage(buffer);
+    if (!type) throw new NotFoundException('配图不是有效图片');
+    try {
+      fs.mkdirSync(this.coverDir, { recursive: true });
+      fs.writeFileSync(file, buffer);
+    } catch { /* 缓存写失败不影响本次返回 */ }
+    if (this.coverCache.size > 300) this.coverCache.clear();
+    const out = { buffer, type };
+    this.coverCache.set(key, out);
+    return out;
+  }
+
   private async coverForRow(row: any) {
     const ref = this.coverRef(row);
     if (!ref.url) throw new NotFoundException('该素材暂无可用封面');
@@ -491,7 +548,93 @@ export class SourcesService {
       body.cover_url ?? '',
       body.aweme_id ?? '',
     );
+    // 配图单独成表：一条长文可能十几张图，塞进 sources 的列既撑爆行也不好查
+    if (Array.isArray(body.images) && body.images.length) this.saveImages(body.images, id);
     return this.detail(id, workspaceId);
+  }
+
+  /** 写入素材配图（同一素材重复导入时整体替换，顺序即正文出现顺序） */
+  saveImages(images: string[], sourceId?: string) {
+    if (!sourceId || !images.length) return;
+    const keep = [...new Set(images.map((u) => String(u ?? '').trim()).filter((u) => /^https?:\/\//.test(u)))].slice(0, 40);
+    if (!keep.length) return;
+    try {
+      this.db.run('DELETE FROM source_images WHERE source_id=?', sourceId);
+      keep.forEach((url, i) => {
+        this.db.run(
+          'INSERT INTO source_images (id,source_id,url,position,created_at) VALUES (?,?,?,?,?)',
+          uid(), sourceId, url, i, now(),
+        );
+      });
+    } catch (e) {
+      this.logger.warn(`配图落库失败(${sourceId}): ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * 素材详情按需补抓：打开一条图文/文章时，如果库里还没有正文，去原站抓一次。
+   *
+   * 为什么要「按需」而不是导入时抓完：导入是批量粘贴，逐条抓正文会让一次导入
+   * 卡上几十秒；而绝大多数素材用户根本不会点开。所以把成本放到真正看的那一条上。
+   *
+   * 冷却 10 分钟：用户来回切上一条/下一条时，同一条素材不会反复打原站。
+   * 抓不到正文如实返回 reason，不写空串、不拼假正文。
+   */
+  async enrichWebArticle(sourceId: string): Promise<{ fulltext: string; images: string[]; text_source: string; reason?: string }> {
+    const row = this.detail(sourceId) as any;
+    const url = String(row?.url ?? '').trim();
+    const existing = String(row?.fulltext ?? '');
+    const images = this.imagesOf(sourceId);
+    const empty = { fulltext: existing, images, text_source: isRealTranscript(existing) ? 'page' : 'none' as string };
+    if (!/^https?:\/\//i.test(url)) return empty;
+
+    const last = this.webFetchedAt.get(sourceId) ?? 0;
+    if (Date.now() - last < 10 * 60 * 1000) return empty;
+    this.webFetchedAt.set(sourceId, Date.now());
+
+    let art: Awaited<ReturnType<typeof resolveWebArticle>> = null;
+    try {
+      art = await resolveWebArticle(url);
+    } catch (e) {
+      return { ...empty, text_source: 'none', reason: `抓取失败：${(e as Error).message}` };
+    }
+    if (!art) return empty;
+
+    // 只在原来没有真正文时回填，避免覆盖已转写/已粘贴的正文
+    const fulltext = isRealTranscript(existing) ? existing : (art.fulltext || existing);
+    if (!isRealTranscript(existing) && art.fulltext) {
+      try { this.db.run('UPDATE sources SET fulltext=? WHERE id=?', art.fulltext, sourceId); } catch { /* 只读库降级 */ }
+    }
+    // 配图同理：已有就不覆盖（导入时抓的与这里抓到的是同一批）
+    if (!images.length && art.images.length) this.saveImages(art.images, sourceId);
+    // 标题/作者/封面也从原站补齐：导入时可能只拿到「导入作品 xxx」
+    try {
+      const patch: string[] = [];
+      const args: any[] = [];
+      if (!String(row.title ?? '').trim() || /^导入作品 /.test(String(row.title))) { patch.push('title=?'); args.push(art.title); }
+      if (!String(row.author ?? '').trim() || row.author === '本人导入') { patch.push('author=?'); args.push(art.author); }
+      if (!String(row.cover_url ?? '').trim() && art.cover_url) { patch.push('cover_url=?'); args.push(art.cover_url); }
+      if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, sourceId);
+    } catch { /* 补字段失败不影响正文 */ }
+
+    return {
+      fulltext,
+      images: images.length ? images : art.images,
+      text_source: art.text_source,
+      reason: art.reason,
+    };
+  }
+
+  /** 读素材配图（按正文顺序） */
+  imagesOf(sourceId?: string): string[] {
+    if (!sourceId) return [];
+    try {
+      return (this.db.all('SELECT url FROM source_images WHERE source_id=? ORDER BY position', sourceId) as any[])
+        .map((r) => String(r.url ?? ''))
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
   }
 
   toggleSave(id: string, workspaceId?: string) {
@@ -567,7 +710,29 @@ export class SourcesService {
           }
         }
       }
-      return this.create(workspaceId, { ...meta, url: platform === 'douyin' ? url : input, platform: platform === 'bilibili' ? 'other' : platform, kind: 'work', saved: 1 });
+      // 公众号 / 小红书 / 通用页面：走网页正文解析，把 fulltext 与配图一起带进 sources。
+      // 以前这里只有抖音与 B 站两条路，其它平台一律落 meta 兜底（正文为空），
+      // 素材库点开图文/文章就只剩一个封面。解析失败不抛：保持原兜底，链接照样入库。
+      let images: string[] = [];
+      if (!meta.fulltext) {
+        try {
+          const art = await resolveWebArticle(url);
+          if (art) {
+            images = art.images;
+            meta = {
+              ...meta,
+              title: art.title || meta.title,
+              author: art.author || meta.author,
+              cover_url: art.cover_url || meta.cover_url,
+              published_at: art.published_at || meta.published_at,
+              fulltext: art.fulltext,
+            };
+          }
+        } catch (e) {
+          this.logger.warn(`网页正文解析失败，降级为纯链接: ${input.slice(0, 80)} · ${(e as Error).message}`);
+        }
+      }
+      return this.create(workspaceId, { ...meta, images, url: platform === 'douyin' ? url : input, platform: platform === 'bilibili' ? 'other' : platform, kind: 'work', saved: 1 });
     } catch (e) {
       this.logger.warn(`导入解析失败，降级为纯链接: ${input.slice(0, 80)} · ${(e as Error).message}`);
       return this.create(workspaceId, { ...meta, url: input, platform: platform === 'bilibili' ? 'other' : platform, kind: 'work', saved: 1 });

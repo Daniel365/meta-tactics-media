@@ -182,8 +182,11 @@
 
     <LibraryImportDrawer v-model="importOpen" @imported="reload" />
 
-    <!-- 素材 item 点击复用视频情报的预览层：有视频源播放，无源显示大封面 -->
-    <VideoPreview
+    <!--
+      素材详情层：视频播放、图文看图集、公众号长文读正文。
+      按 __preview_kind 分流，类型由 MediaPreview 内部再判（type + 详情正文）。
+    -->
+    <MediaPreview
       v-model:open="previewOpen"
       v-model:index="previewIndex"
       :items="previewItems"
@@ -237,16 +240,21 @@ const { stuck, observe } = useStickySentinel();
 watch(filterBarRef, (el) => observe(el), { flush: 'post' });
 
 /**
- * 预览层状态：素材点击复用 VideoPreview。
- * 有 source_id 的素材是真语料行，按 source 预览才能拿到 stream_url 直接播；
- * 纯演示素材（无 source_id）只展示封面与已有字段，不发无意义的预览请求。
+ * 预览层状态：素材点击进 MediaPreview。
+ *
+ * 分流判据改过一次，原因值得记下来：
+ *   旧版是「有 source_id 且 video_ready → 走视频情报，否则只显示封面」。
+ *   而 video_ready 本质是「这条是抖音视频」——小红书图文和公众号长文
+ *   天生没有可播源，被一律压成封面，正文明明在 sources.fulltext 里却没人读。
+ *   现在只有「真能播」的才走视频情报，其余交给 MediaPreview 按类型渲染，
+ *   详情数据走 /library/:id/detail（正文 + 配图）。
  */
 const previewOpen = ref(false);
 const previewIndex = ref(0);
 const previewItems = ref<any[]>([]);
 const toPreviewItem = (i: LibraryItem) => (i.source_id && i.video_ready
   ? { ...i, id: i.source_id, __preview_kind: 'source' }
-  : { ...i, cover: i.cover || '', __preview_kind: 'library' });
+  : { ...i, cover: i.cover || '', __preview_kind: 'media' });
 /**
  * 打开预览：按「当前视图实际展示的顺序」建预览列表。
  * 封面卡视图按时间分组重新排过序，用 items 的原始下标会指到另一条素材，

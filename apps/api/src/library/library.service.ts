@@ -1,5 +1,7 @@
-import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
+import { SourcesService } from '../sources/sources.service';
+import { isRealTranscript } from '../sources/source-analysis.service';
 
 const now = () => new Date().toISOString();
 
@@ -40,13 +42,18 @@ export interface LibraryTask {
 
 @Injectable()
 export class LibraryService implements OnModuleInit {
+  private readonly logger = new Logger(LibraryService.name);
   private items = new Map<number, LibraryItem>();
   private taskMap = new Map<number, LibraryTask>();
   private itemSeq = 0;
   private taskSeq = 0;
   private timers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  constructor(private readonly db: StorageService) {}
+  constructor(
+    private readonly db: StorageService,
+    /** 正文与配图的唯一归属在 sources；素材库只是它的一个视图 */
+    private readonly sources: SourcesService,
+  ) {}
 
   /**
    * 依赖 StorageService 的 onModuleInit 先把 sqlite 打开，
@@ -249,23 +256,38 @@ export class LibraryService implements OnModuleInit {
    * 不该再显示成「导入作品 7300000…」这种文件名兜底标题，也不该只落个占位色块。
    * 没有对应解析结果时照旧走 resolveCover 反查语料封面。
    */
-  importUrls(urls: string[], covers: Array<{ url?: string; cover_url?: string; title?: string; author?: string }> = []) {
+  async importUrls(urls: string[], covers: Array<{ url?: string; cover_url?: string; title?: string; author?: string }> = []) {
     const clean = [...new Set((urls ?? []).map((u) => String(u ?? '').trim()).filter(Boolean))];
     if (!clean.length) throw new BadRequestException('urls 不能为空');
     const metaByUrl = new Map(
       (covers ?? []).map((c) => [String(c?.url ?? '').trim(), c] as const).filter(([k]) => k),
     );
-    const results = clean.map((url) => {
+
+    // 逐条走 sources 导入，拿一条真实语料行挂到素材上。
+    //
+    // 为什么现在要这么做：以前这里只调 resolveCover（按 URL 反查已有封面），
+    // 导入的链接既没有 sources 行也没有正文，素材详情只能显示一个标题。
+    // 公众号/小红书这类页面型链接的正文本来就该落在 sources.fulltext，
+    // 让 importFromUrl 统一处理（它内部已经接了抖音/B站/网页三条解析路径），
+    // 素材库就只是 sources 的一个视图，正文不用另存一份。
+    const results: Array<{ taskId: number; itemId: number }> = [];
+    for (const url of clean) {
       const meta = metaByUrl.get(url);
-      const resolved = this.resolveCover(url);
+      let row: any = null;
+      try {
+        row = await this.sources.importFromUrl(this.defaultWorkspaceId(), url);
+      } catch (e) {
+        this.logger.warn(`素材导入解析失败，降级为纯链接: ${url.slice(0, 80)} · ${(e as Error).message}`);
+      }
+      const resolved = row ? { cover: `/api/library/${row.id}/cover`, sourceId: String(row.id), coverSourceUrl: String(row.cover_url ?? '') } : this.resolveCover(url);
       const parsedCover = String(meta?.cover_url ?? '').trim();
       const item: LibraryItem = {
         id: ++this.itemSeq,
-        title: String(meta?.title ?? '').trim().slice(0, 120) || this.titleFromUrl(url),
+        title: String(row?.title ?? meta?.title ?? '').trim().slice(0, 120) || this.titleFromUrl(url),
         url,
         source: this.sourceFromUrl(url),
-        author: String(meta?.author ?? '').trim(),
-        cover: resolved.cover,
+        author: String(row?.author ?? meta?.author ?? '').trim(),
+        cover: resolved.coverSourceUrl ? resolved.cover : '',
         source_id: resolved.sourceId,
         // 语料里找得到同源封面就用它（可代理），否则用解析出的原始直链
         cover_source_url: resolved.coverSourceUrl || parsedCover,
@@ -276,9 +298,28 @@ export class LibraryService implements OnModuleInit {
       this.items.set(item.id, item);
       const task = this.createTask('import', `导入素材 · ${item.title}`, item.id);
       this.runMockTask(task.id, item.id);
-      return { taskId: task.id, itemId: item.id };
-    });
+      results.push({ taskId: task.id, itemId: item.id });
+    }
     return { taskIds: results.map((r) => r.taskId), results };
+  }
+
+  /**
+   * 素材库导入没有工作台上下文（路径不挂 /workspaces），
+   * 但 sources 行必须有 workspace_id。取「最近一个有素材的工作台」当归属：
+   * 用户是在自己的工作台里点「导入素材」，落回它才是对的；
+   * 一个工作台都没有时退回空串，前端会把它显示成「其他来源」。
+   */
+  private defaultWorkspaceId(): string {
+    try {
+      const hit = this.db.get(
+        'SELECT workspace_id FROM sources WHERE workspace_id IS NOT NULL AND workspace_id<>\'\' ORDER BY created_at DESC LIMIT 1',
+      ) as any;
+      if (hit?.workspace_id) return String(hit.workspace_id);
+      const ws = this.db.get('SELECT id FROM workspaces ORDER BY created_at DESC LIMIT 1') as any;
+      return String(ws?.id ?? '');
+    } catch {
+      return '';
+    }
   }
 
   private createTask(type: LibraryTaskType, name: string, itemId?: number): LibraryTask {
@@ -354,6 +395,70 @@ export class LibraryService implements OnModuleInit {
 
   tasks() {
     return [...this.taskMap.values()].sort((a, b) => b.id - a.id);
+  }
+
+  /**
+   * 素材详情：列表行 + 正文 + 配图。
+   *
+   * 为什么单独一条接口而不是塞进 list：正文可能上万字，列表一次拉 24 条会撑爆；
+   * 配图要走代理（跨台可读、签名不过期），也需要一次拿全张数才能渲染缩略图条。
+   *
+   * 抓取策略：库里没有真正文、且类型是图文/文章时，按需去原站抓一次
+   * （SourcesService.enrichWebArticle，自带 10 分钟冷却）。抓不到如实给 reason，
+   * 前端显示「原站需登录」而不是空正文——绝不拿标题拼一段假正文顶上。
+   */
+  async detail(id: number) {
+    const item = this.items.get(Number(id));
+    if (!item) throw new NotFoundException('素材不存在');
+    const sid = String(item.source_id ?? '').trim();
+    const src = sid && this.db?.db ? (this.db.get('SELECT * FROM sources WHERE id=?', sid) as any) : null;
+
+    let fulltext = String(src?.fulltext ?? '');
+    let images = sid ? this.sources.imagesOf(sid) : [];
+    let textSource: 'transcript' | 'page' | 'metadata' | 'none' = 'none';
+    let note = '';
+
+    // 纯演示条目（没有挂 sources 行）：没有正文可读，也不该去抓
+    // ——它的 url 是编的示例地址，抓了只会拿到一个 404 页面
+    if (!sid) note = '这条是演示素材，没有关联的原作正文。';
+
+    const isArticleish = item.type === 'article' || item.type === 'post' || item.type === 'image';
+    if (sid && !fulltext.trim() && isArticleish) {
+      const got = await this.sources.enrichWebArticle(sid);
+      fulltext = got.fulltext || '';
+      images = got.images.length ? got.images : images;
+      note = got.reason ?? '';
+    } else if (fulltext.trim()) {
+      // 元数据兜底（标题 + 作者 + 原链接）不是正文，如实标出来
+      note = isRealTranscript(fulltext) ? '' : '这条只有标题与链接，正文未获取';
+    }
+    textSource = !fulltext.trim() ? 'none' : isRealTranscript(fulltext) ? 'page' : 'metadata';
+
+    // 配图统一改写成稳定代理地址：原站直链在浏览器里会 403 / 过期
+    const proxied = images.map((_, i) => (sid ? `/api/library/${sid}/img/${i}` : ''));
+
+    return {
+      ...item,
+      published_at: String(src?.published_at ?? ''),
+      source_id: sid || undefined,
+      fulltext,
+      text_source: textSource,
+      text_note: note,
+      chars: fulltext.length,
+      excerpt: fulltext.replace(/\s+/g, ' ').trim().slice(0, 160),
+      images: proxied.filter(Boolean),
+      image_sources: images,
+      images_source: images.length ? (src ? 'sources' : 'page') : 'none',
+      stats: {
+        likes: Number(src?.likes ?? NaN) || null,
+        comments: src?.comments ?? null,
+        collects: src?.collects ?? null,
+        shares: src?.shares ?? null,
+        plays: src?.plays ?? null,
+      },
+      author: String(src?.author ?? item.author ?? ''),
+      fetched_at: new Date().toISOString(),
+    };
   }
 
   toggleFavorite(id: number) {

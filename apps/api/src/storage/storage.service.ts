@@ -169,6 +169,19 @@ CREATE TABLE IF NOT EXISTS source_analyses (
 
 CREATE INDEX IF NOT EXISTS idx_source_analyses_source ON source_analyses(workspace_id, source_id, kind);
 
+-- 图文/长文的配图。单独成表而不是往 sources 上堆一列 JSON：
+-- 一条公众号长文可能十几张图，详情页要按正文顺序渲染、要能单张走代理，
+-- 列存既不好排序也不好按需取。position 就是正文里出现的顺序。
+CREATE TABLE IF NOT EXISTS source_images (
+  id TEXT PRIMARY KEY,
+  source_id TEXT,
+  url TEXT,
+  position INTEGER DEFAULT 0,
+  created_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_source_images_source ON source_images(source_id, position);
+
 -- 导入素材的流水账（docs/INTAKE_AND_ANGLES_PRD.md §3.6）。
 -- 为什么不并进 sources：记录要能表达「还没入库 / 转写失败」这类中间态，
 -- 而 sources 行一写就是一条真实素材。两笔账分开记，失败重试才不会在素材库里留垃圾。

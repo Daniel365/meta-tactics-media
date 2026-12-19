@@ -2,21 +2,16 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "metadream-web",
-      "runtimeExecutable": "sh",
-      "runtimeArgs": ["-c", "MD_WEB_PORT=3201 PORT=3202 pnpm --filter @metadream/web dev"],
-      "port": 3201
-    },
-    {
       "name": "metadream-api",
       "runtimeExecutable": "sh",
-      "runtimeArgs": ["-c", "PORT=3202 pnpm --filter @metadream/api dev"],
-      "port": 3202
+      "runtimeArgs": ["-c", "PORT=3101 pnpm --filter @metadream/api dev"],
+      "port": 3101
     },
     {
-      "name": "metadream-web-attach",
-      "url": "http://localhost:3201",
-      "port": 3201
+      "name": "metadream-web",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "PORT=3101 pnpm --filter @metadream/web dev"],
+      "port": 3100
     }
   ]
 }

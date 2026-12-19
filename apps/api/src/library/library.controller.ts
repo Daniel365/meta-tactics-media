@@ -39,6 +39,23 @@ export class LibraryController {
     );
   }
 
+  /**
+   * 素材详情：正文 + 配图。
+   * 和 /cover 一样不挂 /workspaces：素材可能引用别的工作台的公开作品。
+   */
+  @Get(':id/detail')
+  detail(@Param('id') id: string) { return this.svc.detail(Number(id)); }
+
+  /** 配图代理：正文配图按序号走稳定地址，服务端补 Referer 并缓存 */
+  @Get(':sid/img/:n')
+  async image(@Param('sid') sid: string, @Param('n') n: string, @Res() res: Response) {
+    const { buffer, type } = await this.sources.imageBySourceId(sid, Number(n) || 0);
+    res.setHeader('content-type', type);
+    res.setHeader('content-length', String(buffer.length));
+    res.setHeader('cache-control', 'public, max-age=604800');
+    res.end(buffer);
+  }
+
   @Get('tasks')
   tasks() { return this.svc.tasks(); }
 
