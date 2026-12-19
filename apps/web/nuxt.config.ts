@@ -8,7 +8,10 @@ export default defineNuxtConfig({
   ssr: false,
   devtools: { enabled: false },
   css: ['~/assets/css/main.css'],
-  components: [{ path: '~/components', pathPrefix: false }],
+  // 只扫 .vue：components/ 下还放着 shared.ts / types.ts 这类纯工具与类型模块，
+  // 默认会把 .ts 也当组件注册（media/shared 与 library/shared 撞名成 Shared → NUXT_B3011）。
+  // 这些 .ts 一律走显式 import，不需要也不应该出现在组件表里。
+  components: [{ path: '~/components', pathPrefix: false, extensions: ['vue'] }],
   vite: {
     plugins: [tailwindcss()],
   },
