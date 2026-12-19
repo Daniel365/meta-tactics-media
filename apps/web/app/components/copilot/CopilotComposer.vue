@@ -37,6 +37,8 @@
               @error="(msg: string) => notify(msg)"
             />
           </div>
+          <!-- 本轮规划模型：只覆盖这一轮，不改工作台路由配置 -->
+          <CopilotModelPicker />
           <span class="truncate font-mono text-[10px] text-muted-foreground/75">
             <template v-if="running">Enter 停止排队中的新消息 · ⇧↵ 换行</template>
             <template v-else>Enter 发送 · ⇧↵ 换行 · ⌘J 聚焦</template>

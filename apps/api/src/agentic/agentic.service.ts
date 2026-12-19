@@ -19,6 +19,12 @@ export interface AgentRunInput {
   userId?: string;
   workspaceId?: string;
   planId?: string;
+  /**
+   * 用户在副驾输入区显式选的模型 key（llm_models.key）。
+   * 空 = 不覆盖，走 'agentic' 路由键的继承链（设置页里「智能体规划」那一格）。
+   * 显式指定优先于路由，见 ModelRegistry.resolveExplicit。
+   */
+  modelKey?: string;
   /** W3C traceparent（由 controller 从入站请求头注入，用于出站链路透传） */
   traceparent?: string;
 }
@@ -182,6 +188,12 @@ export class AgenticService {
       : this.saga.create(reuseId || this.newPlanId(), userId);
     const planId = plan.planId;
 
+    // 模型：本次请求显式选的优先；否则沿用 plan 上记住的（续跑不换模型）；
+    // 都没有就留空，交给 'agentic' 路由键的继承链。
+    const explicitModel = String(input?.modelKey ?? '').trim();
+    if (explicitModel) this.saga.setPlanModel(planId, explicitModel);
+    const modelKey = explicitModel || this.saga.planModelKey(planId);
+
     this.saga.appendUserMessage(planId, this.buildPrompt(message, route, title, history));
 
     // ── 确定性前置路由：一句话成片 ────────────────────────────────────────────
@@ -284,7 +296,11 @@ export class AgenticService {
       };
     }
 
-    let parsed = await this.askModel(planId, undefined, { ruleFallback: true, workspaceId: String(input?.workspaceId ?? '') });
+    let parsed = await this.askModel(planId, undefined, {
+      ruleFallback: true,
+      workspaceId: String(input?.workspaceId ?? ''),
+      modelKey,
+    });
     const source = parsed.source;
     const planSource: PlanSourceLabel = parsed.planSource ?? (source === 'model' ? 'model' : 'fallback-answer');
     const intent: IntentLabel = parsed.intent ?? 'general';
@@ -292,7 +308,10 @@ export class AgenticService {
 
     // 参数校验失败重试 1 次（把错误回灌给模型，要求重新输出严格 JSON）
     if (parsed.calls.length && parsed.validationErrors.length) {
-      const retry = await this.askModel(planId, parsed.validationErrors, { workspaceId: String(input?.workspaceId ?? '') });
+      const retry = await this.askModel(planId, parsed.validationErrors, {
+        workspaceId: String(input?.workspaceId ?? ''),
+        modelKey,
+      });
       if (retry.calls.length && !retry.validationErrors.length) parsed = retry;
       else parsed = { calls: [], answer: `工具参数校验失败：${parsed.validationErrors.join('；')}。请检查后重试。`, validationErrors: [], source };
     }
@@ -359,7 +378,8 @@ export class AgenticService {
 
     if (!interaction && plan.status === 'completed') {
       // 所有步骤已回填：再调一次模型，拿最终答复或下一轮 tool_calls。
-      const parsed = await this.askModel(planId);
+      // 沿用 run() 记在 plan 上的模型，续跑不会悄悄换回路由默认。
+      const parsed = await this.askModel(planId, undefined, { modelKey: this.saga.planModelKey(planId) });
       source = parsed.source;
       answer = parsed.answer ?? answer;
       if (parsed.calls.length) {
@@ -491,7 +511,7 @@ export class AgenticService {
   private async askModel(
     planId: string,
     correction?: string[],
-    options: { ruleFallback?: boolean; workspaceId?: string } = {},
+    options: { ruleFallback?: boolean; workspaceId?: string; modelKey?: string } = {},
   ): Promise<ParsedModelOutput> {
     const messages = this.saga.messages(planId);
     const tail = messages.map((m) => `${m.role}${m.tool_call_id ? `(${m.tool_call_id})` : ''}：${m.content}`).join('\n');
@@ -513,7 +533,8 @@ export class AgenticService {
       // 用环境变量可调，默认 20s；超过这个时长才认为通道真的挂了。
       const budget = Number(process.env.AGENT_MODEL_TIMEOUT_MS || 20_000);
       text = await Promise.race([
-        this.ai.chat(prompt, protocol, 'agentic'),
+        // modelKey 非空 = 用户在下拉里显式选的模型，直接覆盖 'agentic' 路由。
+        this.ai.chat(prompt, protocol, 'agentic', [], options.workspaceId ?? '', options.modelKey),
         new Promise<string>((_resolve, reject) =>
           setTimeout(() => reject(new Error('model_timeout')), budget),
         ),

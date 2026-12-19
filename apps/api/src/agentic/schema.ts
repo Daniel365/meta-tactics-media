@@ -74,4 +74,11 @@ export interface AgentPlan {
   /** 规划来源与意图标签：用于前端区分模型规划/规则兜底，避免误导用户。 */
   sourceLabel?: PlanSourceLabel;
   intent?: IntentLabel;
+  /**
+   * 本 plan 使用的模型 key（用户在副驾输入区显式选的）。
+   * 存在 plan 上，后续 /result 续跑才能沿用同一个模型，不会中途掉回路由默认。
+   */
+  modelKey?: string;
+  /** 实际命中模型的展示名，供前端在结论里说明「用的是谁」；与 modelKey 可能不同（继承/降级时） */
+  modelLabel?: string;
 }

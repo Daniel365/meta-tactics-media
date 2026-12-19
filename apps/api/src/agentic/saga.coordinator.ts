@@ -171,6 +171,22 @@ export class SagaCoordinator implements OnModuleInit {
     this.persist(planId);
   }
 
+  /**
+   * 记录本 plan 使用的模型。挂在 plan 上而不是只当一次请求参数，
+   * 这样 /result 续跑（模型再调一轮拿后续 tool_calls）仍然用同一个模型。
+   */
+  setPlanModel(planId: string, modelKey: string, modelLabel = ''): void {
+    const state = this.require(planId);
+    state.plan.modelKey = modelKey || undefined;
+    state.plan.modelLabel = modelLabel || undefined;
+    this.persist(planId);
+  }
+
+  /** 取本 plan 记住的模型 key；空 = 未指定，走路由继承链 */
+  planModelKey(planId: string): string {
+    return this.plans.get(planId)?.plan.modelKey ?? '';
+  }
+
   /** 追加 assistant 的 tool_calls 到 JSON-only 对话上下文。 */
   appendAssistantToolCalls(planId: string, calls: ModelToolCall[]): void {
     const state = this.require(planId);

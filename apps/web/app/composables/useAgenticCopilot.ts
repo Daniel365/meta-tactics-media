@@ -25,7 +25,6 @@ import {
 } from './copilotActions';
 import { registerSourcesFilterBridge, unregisterSourcesFilterBridge, normalizeSourcesFilterPatch } from './useSourcesFilter';
 import { resolveCopyText } from './copilotCopyText';
-import { PLATFORMS, normalizePlatform } from '~/constants/catalog';
 
 
 export type AgenticCopilotMode = 'chat' | 'commands';
@@ -227,6 +226,11 @@ interface AgenticState {
   stopped: boolean;
   error: string;
   input: string;
+  /**
+   * 输入区下拉里选的模型 key；'' = 跟随「设置 › 模型路由 › 智能体规划」的继承链。
+   * 只对下一轮生效，不改后端路由配置——那是设置页的事，这里只是本轮临时覆盖。
+   */
+  modelKey: string;
 }
 
 const STAGE_TITLES: Record<string, string> = {
@@ -298,6 +302,7 @@ const state = reactive<AgenticState>({
   stopped: false,
   error: '',
   input: '',
+  modelKey: '',
 });
 
 // 与旧 useCopilot 全局入口（Cmd/Ctrl+K、顶栏/悬浮按钮）双向同步。
@@ -590,68 +595,31 @@ const pageContext = {
   routePath: '',
 };
 
-/** mock plan 状态机：后端 /copilot/agent 未联调时驱动场景1/2的 UI 闭环 */
-interface MockPlanState {
-  scenario: 'filter' | 'draft' | 'collect' | 'notify';
-  calls: Map<string, string>; // tool_call_id -> 动作名，供 result 阶段推断下一步
-}
-const mockPlans = new Map<string, MockPlanState>();
-
-function mkCall(name: string, params: Record<string, any>): ModelToolCall {
-  return { id: uid('call'), function: { name, arguments: JSON.stringify(params) } };
-}
-
-/** 未联调时的前端 mock planner：识别场景1（筛选）/场景2（clarify→成稿）/采集/通知 */
-function mockPlan(message: string, routePath: string): AgentRunResponse {
-  const text = message.toLowerCase();
-  const planId = uid('plan');
-  const st: MockPlanState = { scenario: 'notify', calls: new Map() };
-  const calls: ModelToolCall[] = [];
-  const track = (c: ModelToolCall) => { st.calls.set(value(c.id), value(c.function?.name)); calls.push(c); };
-
-  if (/成稿|写稿|写文案|按我的习惯|选一个/.test(text)) {
-    // 场景2：先澄清写作习惯（clarify 卡片），用户选完再出成稿（confirm 确认）。
-    st.scenario = 'draft';
-    if (!routePath.startsWith('/sources')) track(mkCall('navigate', { path: '/sources' }));
-    track(mkCall('clarify', {
-      question: '这篇稿子想走哪种风格？',
-      context: '选好后我按这个习惯直接生成草稿，并跳到成稿页。',
-      options: [
-        { id: 'dry', label: '干货教程风', description: '步骤清晰、偏理性，适合教程类' },
-        { id: 'story', label: '故事种草风', description: '场景代入、情绪驱动，适合分享类' },
-        { id: 'sharp', label: '犀利观点风', description: '观点鲜明、节奏快，适合评论类' },
-      ],
-    }));
-  } else if (/采集|抓一波|爬一/.test(text)) {
-    st.scenario = 'collect';
-    track(mkCall('collect', { keywords: value(message).replace(/采集|抓一波|爬一/g, '').trim() || 'AI 选题', limit: 10 }));
-  } else if (text.includes('找') || text.includes('筛选') || text.includes('选题') || routePath === '/sources') {
-    // 场景1：跳转选题页 + 设置筛选（真实驱动 sources.vue 的筛选 state）。
-    st.scenario = 'filter';
-    if (!routePath.startsWith('/sources')) track(mkCall('navigate', { path: '/sources' }));
-    // 触发词从 catalog 的别名/标签派生，归一后的 key 交 setFilter；单字母 x 用词边界避免误命中 codex。
-    const platforms = PLATFORMS.flatMap((p) => {
-      const aliases = [p.label, p.shortLabel, p.key, ...(p.aliases ?? [])].filter(Boolean);
-      const hit = aliases.some((a) => a === 'x' ? /\bx\b/i.test(text) : text.toLowerCase().includes(String(a).toLowerCase()));
-      if (!hit) return [];
-      const key = normalizePlatform(p.key);
-      return key === 'other' ? [] : [key];
-    });
-    const keywordMatch = text.match(/(?:关于|关键词|找|搜|搜索)\s*([^\s，,。]+)/);
-    const keyword = keywordMatch?.[1] && !/^(抖音|小红书|今天|最近|所有|一下|一个)$/.test(keywordMatch[1]) ? keywordMatch[1] : '';
-    const days = /最近|近期|近7|7天/.test(text) ? '近 7 天' : /今天|今日|24/.test(text) ? '近 24 小时' : /30天|近30/.test(text) ? '近 30 天' : undefined;
-    const angle = /低粉/.test(text) ? '低粉爆款' : /上升/.test(text) ? '上升热点' : /热搜/.test(text) ? '今日热搜' : undefined;
-    track(mkCall('setFilter', {
-      platforms: platforms.length ? platforms : [],
-      keyword,
-      ...(days ? { days } : {}),
-      ...(angle ? { angle } : {}),
-    }));
-  } else {
-    track(mkCall('notify', { message: '副驾收到指令；已切到命令 Tab 可查看可用动作。' }));
+/**
+ * 后端不可用时的**诚实失败**，不再伪造计划。
+ *
+ * 改造前这里会降级到 mockPlan 造一个假 planId（`plan-<ts36>-<rand>`）并返回本地 tool_calls。
+ * 后端其实早就联调好了，于是这个兜底只剩副作用：
+ *   1) 网络抖动 / 后端未起时，用户看到的是一串本地假步骤，而不是「后端连不上」；
+ *   2) 假 planId 在 result 阶段必然 404（或再次网络失败），抛出的原始英文
+ *      `Failed to fetch` 被当成错误文案渲染到结论卡——正是这次要修的那个报错。
+ * 现在把真实原因原样抛出：`useApi` 已把 HTTP 非 2xx 包成中文「请求失败（500）」，
+ * 只有 fetch 自身的 TypeError 仍是英文，这里统一翻成可读文案。
+ */
+function explainRunError(error: any): Error {
+  const status = Number(error?.status ?? 0);
+  if (status) {
+    const err = new Error(`副驾后端返回 ${status}${error?.message ? `：${error.message}` : ''}`);
+    (err as any).status = status;
+    return err;
   }
-  mockPlans.set(planId, st);
-  return { planId, tool_calls: calls, assistantText: '' };
+  // fetch 抛出的 TypeError：后端没起、代理挂了、或页面正在整页跳转把请求打断
+  const raw = value(error?.message);
+  return new Error(
+    raw.includes('Failed to fetch') || raw.includes('NetworkError') || raw.includes('Load failed')
+      ? '连不上副驾后端（请求被中断或后端未启动），请检查 API 服务后重试'
+      : raw || '副驾请求失败',
+  );
 }
 
 async function requestRun(api: any, body: Record<string, any>): Promise<AgentRunResponse> {
@@ -659,10 +627,7 @@ async function requestRun(api: any, body: Record<string, any>): Promise<AgentRun
     const res = await api.post('/copilot/agent/run', body);
     return res as AgentRunResponse;
   } catch (error: any) {
-    if (error?.status === 404 || /404|not found|无法|failed to fetch/i.test(value(error?.message))) {
-      return mockPlan(value(body.message), value(body.route));
-    }
-    throw error;
+    throw explainRunError(error);
   }
 }
 
@@ -671,19 +636,7 @@ async function requestResult(api: any, planId: string, body: Record<string, any>
     const res = await api.post(`/copilot/agent/${encodeURIComponent(planId)}/result`, body);
     return res as AgentRunResponse;
   } catch (error: any) {
-    if (error?.status === 404 || /404|not found/i.test(value(error?.message))) {
-      const st = mockPlans.get(planId);
-      // 场景2：clarify 结果回填后，mock 规划器下发 generateDraft（需二次确认）。
-      if (st?.scenario === 'draft' && st.calls.get(value(body.tool_call_id)) === 'clarify') {
-        const c = mkCall('generateDraft', { mode: 'original', title: 'AI 选题成稿' });
-        st.calls.set(value(c.id), 'generateDraft');
-        return { planId, tool_calls: [c], status: 'running' };
-      }
-      // 普通动作回填后继续跑完当前 tool_calls 快照（否则 navigate 后就提前结束，setFilter 执行不到）。
-      // 下一轮 while 拿到无 tool_calls 的响应自然 break。
-      return { planId, status: 'running' };
-    }
-    throw error;
+    throw explainRunError(error);
   }
 }
 
@@ -838,8 +791,14 @@ async function runTurn(text: string, injected?: { api?: any; routePath?: string;
       message: text,
       route: resolveRoutePath(injected?.routePath),
       history: state.messages.slice(-12).map((m) => ({ role: m.role, content: m.content })),
+      // 用户在输入区选的模型；空串不带这个字段，后端走 'agentic' 路由继承链。
+      ...(state.modelKey ? { modelKey: state.modelKey } : {}),
     });
-    state.planId = value(response.planId ?? response.plan_id) || uid('plan');
+    // 不再用 uid('plan') 兜底：编出一个前端本地 planId，后续回填必然「planId 不存在」，
+    // 用户看到的就是一轮假的失败。后端没给 planId 就是后端问题，如实报错。
+    const planId = value(response.planId ?? response.plan_id);
+    if (!planId) throw new Error('副驾后端没有返回 planId');
+    state.planId = planId;
     turn.planId = state.planId;
     state.phase = 'streaming';
     turn.status = 'executing';
@@ -1052,6 +1011,9 @@ export function useAgenticCopilot() {
       }
     },
     setMode: (nextMode: AgenticCopilotMode) => { state.mode = nextMode; },
+    /** 输入区的模型选择：'' = 跟随「智能体规划」路由继承链 */
+    modelKey: computed(() => state.modelKey),
+    setModel: (key: string) => { state.modelKey = value(key); },
     clearConversation: () => {
       state.messages = [];
       state.steps = [];
