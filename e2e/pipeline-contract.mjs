@@ -199,6 +199,77 @@ try {
   assert.equal(dFocus.focusThreadId, TID, 'focus 钉住生效');
   log('✓ 10. 主推 focus 钉住生效');
 
+  // ---- 10b. 自动 focus 跳过已完成线：造一条 error 进行中线，清 focus 后应被选中 ----
+  const TID_FOCUS_ERR = TID + '_focus_err';
+  insertThread(TID_FOCUS_ERR, WS); created.push({ type: 'thread', id: TID_FOCUS_ERR });
+  patch(TID_FOCUS_ERR, { body: '这是一段用于验证自动主推跳过完成线的正文内容，长度超过二十个字。', status: 'error' });
+  await reconcile(WS);
+  await fetch(`${API}/workspaces/${WS}/pipeline/focus`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threadId: '' }),
+  });
+  const dAuto = await pipeline(WS);
+  const autoItem = byId(dAuto, dAuto.focusThreadId);
+  assert.ok(autoItem, '自动主推选中一条有效线');
+  assert.notEqual(dAuto.focusThreadId, TID, '已完成线不应被自动选为主推');
+  assert.notEqual(autoItem.currentStage, null, '自动主推选中的是未完成线');
+  log('✓ 10b. 自动主推跳过已完成线：选中的是未完成线');
+
+  // ---- 10c. 新建空流水线：停在选题段 + 设为主推 + 成稿复用同一条线 ----
+  const createRes = await fetch(`${API}/workspaces/${WS}/pipeline/create`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  });
+  assert.ok([200, 201].includes(createRes.status), 'pipeline/create http');
+  const createdLine = await createRes.json();
+  const NEWID = createdLine.threadId;
+  assert.ok(NEWID, 'create 返回 threadId');
+  created.push({ type: 'thread', id: NEWID });
+  const dNew = await pipeline(WS);
+  assert.equal(dNew.focusThreadId, NEWID, '新建线自动设为主推');
+  const newItem = byId(dNew, NEWID);
+  assert.ok(newItem, '新线出现在流水线');
+  assert.equal(newItem.currentStage, 'sources', '新线停在「选题」段（待开始）');
+  assert.equal(newItem.stepProgress, '0/7', '新线进度 0/7');
+  // 成稿 start 带 content_id → 复用这条线（先不跑 AI，只验证 job入队返回的 content_id 与线一致）
+  const writeRes = await fetch(`${API}/workspaces/${WS}/writing`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode: 'original', topic: 'E2E 新线复用验证', content_id: NEWID }),
+  });
+  assert.ok([200, 201].includes(writeRes.status), 'writing start http');
+  const wbody = await writeRes.json();
+  assert.equal(wbody.content_id, NEWID, '写作复用新建空线，不另建 contentId');
+  log('✓ 10c. 新建空线停选题段+主推+成稿复用同一条线');
+
+  // ---- 10d. 选题「带入成稿改写 →」：complete-source 直接标选题段 done（同成稿保存定稿路径） ----
+  // 复用 10c 的空线：调接口写主表 → 不跑 reconcile，GET pipeline 即见 sources done、current=writing、1/7
+  const srcId = 'topic:e2e-rewrite-' + Date.now();
+  const csRes = await fetch(`${API}/workspaces/${WS}/pipeline/complete-source`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ threadId: NEWID, sourceId: srcId, title: 'E2E选题改写标题' }),
+  });
+  assert.ok([200, 201].includes(csRes.status), 'complete-source http');
+  const csBody = await csRes.json();
+  assert.equal(csBody.ok, true, 'complete-source ok');
+  assert.equal(csBody.threadId, NEWID, '复用当前线，不另建');
+  const dAfter = await pipeline(WS);
+  const afterItem = byId(dAfter, NEWID);
+  assert.ok(afterItem, 'complete-source 后线仍在');
+  assert.equal(afterItem.stages.sources.state, 'done', '选题段 done（无需 reconcile）');
+  assert.equal(afterItem.currentStage, 'writing', '下一段=成稿');
+  assert.equal(afterItem.stepProgress, '1/7', '进度 1/7');
+  assert.equal(dAfter.focusThreadId, NEWID, '设为主推');
+  const csRow = db.prepare('SELECT source_id, source_origin, title FROM content_threads WHERE id=?').get(NEWID);
+  assert.equal(csRow.source_id, srcId, 'source_id 写入');
+  assert.equal(csRow.source_origin, 'source', 'source_origin=source');
+  assert.equal(csRow.title, 'E2E选题改写标题', 'title 写入');
+  // 无 threadId 时按 sourceId 新建线并标 done
+  const csRes2 = await fetch(`${API}/workspaces/${WS}/pipeline/complete-source`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sourceId: srcId, title: 'E2E选题改写标题' }),
+  });
+  const csBody2 = await csRes2.json();
+  assert.equal(csBody2.threadId, NEWID, '按 sourceId 命中已有线，不重复建线');
+  log('✓ 10d. complete-source 标选题 done（同保存定稿路径）+ 按 sourceId 不重复建线');
+
   // ---- 11. 旧 7 表不存在 ----
   for (const t of ['contents','production_jobs','cover_projects','repurpose_outputs','review_posts','publish_jobs','publish_job_items']) {
     const c = db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name=?").get(t).n;
@@ -279,6 +350,98 @@ try {
   })).json();
   assert.equal(imp2.unlinked, 1, '不匹配标题 → unlinked=1（前端提示）');
   log('✓ 15. 复盘按标题自动挂线（review=done）+ 未关联计数供提示');
+
+  // ---- 16. 结果集按内容线隔离：成片/封面列表带 content_id、runs 历史、失败不降级、删除回落 ----
+  const TID_RES = TID + '_res';
+  const TID_RES2 = TID + '_res2';
+  insertThread(TID_RES, WS); created.push({ type: 'thread', id: TID_RES });
+  insertThread(TID_RES2, WS); created.push({ type: 'thread', id: TID_RES2 });
+  const resFileOk = TID_RES + '_ok.mp4';
+  const resFileOld = TID_RES + '_old.mp4';
+  const resPng = TID_RES + '_c1.png';
+  for (const [dir, name] of [[PROD_DIR, resFileOk], [PROD_DIR, resFileOld], [PUB_DIR, resPng]]) {
+    fs.mkdirSync(dir, { recursive: true });
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, Buffer.from('e2e-result-' + name)); created.push({ type: 'file', path: p });
+  }
+  // 线 A：当前生效=成功 v-ok，runs 里还有一条更早的成功 v-old、一条失败的 v-fail
+  patch(TID_RES, {
+    video: JSON.stringify({
+      id: 'v-ok-' + TID_RES, status: 'success', output_name: resFileOk, created_at: '2026-12-20T10:00:00.000Z',
+      runs: [
+        { id: 'v-fail-' + TID_RES, status: 'failed', error: '渲染超时', created_at: '2026-12-20T11:00:00.000Z' },
+        { id: 'v-old-' + TID_RES, status: 'success', output_name: resFileOld, created_at: '2026-12-20T09:00:00.000Z' },
+      ],
+    }),
+  });
+  // 封面：当前生效=成功批次，runs 里有更早批次
+  patch(TID_RES, {
+    cover: JSON.stringify({
+      id: 'c-run1-' + TID_RES, run_id: 'c-run1-' + TID_RES, status: 'success', created_at: '2026-12-20T10:00:00.000Z',
+      payload: { title: '线A封面标题' },
+      images: [{ index: 0, file: resPng, title: '线A封面', placeholder: false }],
+      runs: [{ id: 'c-run0-' + TID_RES, run_id: 'c-run0-' + TID_RES, status: 'success', created_at: '2026-12-20T09:00:00.000Z',
+        payload: { title: '线A旧封面' }, images: [{ index: 0, file: resPng, title: '线A旧封面', placeholder: false }] }],
+    }),
+  });
+  // 线 B：只有封面的另一条线，用于验证过滤隔离
+  patch(TID_RES2, {
+    cover: JSON.stringify({
+      id: 'c-runB-' + TID_RES2, run_id: 'c-runB-' + TID_RES2, status: 'success', created_at: '2026-12-20T10:10:00.000Z',
+      payload: { title: '线B封面标题' },
+      images: [{ index: 0, file: resPng, title: '线B封面', placeholder: false }],
+    }),
+  });
+  const vListA = await (await fetch(`${API}/workspaces/${WS}/production/jobs?content_id=${TID_RES}`)).json();
+  assert.ok(Array.isArray(vListA), 'jobs list with content_id returns array');
+  assert.ok(vListA.every((j) => j.content_id === TID_RES), '成片结果集只含该内容线');
+  assert.ok(vListA.some((j) => j.id === 'v-ok-' + TID_RES), '成片结果集含当前生效任务');
+  assert.ok(vListA.some((j) => j.id === 'v-old-' + TID_RES), '成片结果集展开 runs 里的历史成功版本');
+  assert.ok(vListA.some((j) => j.id === 'v-fail-' + TID_RES), '成片结果集含失败历史 run');
+  const vListB = await (await fetch(`${API}/workspaces/${WS}/production/jobs?content_id=${TID_RES2}`)).json();
+  assert.equal(vListB.length, 0, '线B无成片 → 列表为空，不串线');
+  const cListA = await (await fetch(`${API}/workspaces/${WS}/video-covers?content_id=${TID_RES}`)).json();
+  assert.ok(cListA.every((c) => c.content_id === TID_RES), '封面结果集只含该内容线');
+  assert.ok(cListA.some((c) => c.run_id === 'c-run1-' + TID_RES), '封面结果集含当前批次');
+  assert.ok(cListA.some((c) => c.run_id === 'c-run0-' + TID_RES), '封面结果集展开 runs 历史批次');
+  const cListB = await (await fetch(`${API}/workspaces/${WS}/video-covers?content_id=${TID_RES2}`)).json();
+  assert.ok(cListB.every((c) => c.content_id === TID_RES2), '线B封面结果集只含线B');
+  assert.ok(!cListB.some((c) => c.content_id === TID_RES), '线B封面结果集不串线A');
+  // 进度：当前 success → done；把当前换成失败 run（历史仍有成功）→ done+stale 不降级
+  await reconcile(WS);
+  item = byId(await pipeline(WS), TID_RES);
+  assert.equal(item.stages.production.state, 'done', '当前成片成功 → done');
+  assert.equal(item.stages.cover.state, 'done', '当前封面成功 → done');
+  patch(TID_RES, {
+    video: JSON.stringify({
+      id: 'v-fail-' + TID_RES, status: 'failed', error: '渲染超时', created_at: '2026-12-20T11:00:00.000Z',
+      runs: [
+        { id: 'v-ok-' + TID_RES, status: 'success', output_name: resFileOk, created_at: '2026-12-20T10:00:00.000Z' },
+        { id: 'v-old-' + TID_RES, status: 'success', output_name: resFileOld, created_at: '2026-12-20T09:00:00.000Z' },
+      ],
+    }),
+  });
+  patch(TID_RES, {
+    cover: JSON.stringify({
+      id: 'c-fail-' + TID_RES, run_id: 'c-fail-' + TID_RES, status: 'failed', error: '出图超时', created_at: '2026-12-20T11:00:00.000Z',
+      payload: {}, images: [],
+      runs: [{ id: 'c-run1-' + TID_RES, run_id: 'c-run1-' + TID_RES, status: 'success', created_at: '2026-12-20T10:00:00.000Z',
+        payload: { title: '线A封面标题' }, images: [{ index: 0, file: resPng, title: '线A封面', placeholder: false }] }],
+    }),
+  });
+  await reconcile(WS);
+  item = byId(await pipeline(WS), TID_RES);
+  assert.equal(item.stages.production.state, 'done', '重跑失败但历史有成功成片 → 仍 done');
+  assert.equal(item.stages.production.stale, true, '成片 stale 警告');
+  assert.equal(item.stages.cover.state, 'done', '重跑失败但历史有成功封面 → 仍 done');
+  assert.equal(item.stages.cover.stale, true, '封面 stale 警告');
+  // 删除历史成片 run：只移除该 run，顶层与其他 run 保留
+  const delRes = await fetch(`${API}/workspaces/${WS}/production/jobs/v-old-${TID_RES}`, { method: 'DELETE' });
+  assert.ok([200, 204].includes(delRes.status), '删除历史成片 run http');
+  const vAfterDel = await (await fetch(`${API}/workspaces/${WS}/production/jobs?content_id=${TID_RES}`)).json();
+  assert.ok(!vAfterDel.some((j) => j.id === 'v-old-' + TID_RES), '历史 run 已从结果集移除');
+  assert.ok(vAfterDel.some((j) => j.id === 'v-ok-' + TID_RES), '删除历史 run 不动其他 run');
+  log('✓ 16. 结果集：成片/封面按 content_id 隔离 + runs 历史展开 + 失败不降级(done+stale) + 删历史 run 不动其他');
 
   log('\n========== 全部 19 组断言通过 ==========');
 } catch (e) {

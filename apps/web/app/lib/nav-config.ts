@@ -23,6 +23,8 @@ export interface NavNode {
   action?: 'pluginCenter';
   /** /skills/xxx 也要高亮 /skills */
   matchPrefix?: boolean;
+  /** 置顶独立入口（侧栏最前，无分组标题） */
+  pinned?: boolean;
   /** 二级 */
   children?: NavNode[];
   /** 命令面板里的副标题 */
@@ -32,6 +34,15 @@ export interface NavNode {
 }
 
 export const NAV_TREE: NavNode[] = [
+  {
+    key: 'today',
+    label: '今天从哪开始',
+    path: '/today',
+    icon: 'star',
+    pinned: true,
+    subtitle: '每日总览，从选题开始或接着完成上次项目',
+    keywords: ['今天从哪开始', '最强编导', '首页', '总览', 'today', 'home'],
+  },
   {
     key: 'flow',
     label: '创作流程',

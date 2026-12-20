@@ -24,6 +24,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Ticket,
   UserRound,
 } from 'lucide-vue-next';
@@ -43,6 +44,7 @@ const NAV_ICONS: Record<string, Component> = {
   'audio-lines': AudioLines,
   'user-round': UserRound,
   library: Library,
+  star: Star,
   // 创作流程 01-07
   compass: Compass,
   'pen-tool': PenTool,

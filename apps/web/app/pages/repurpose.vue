@@ -7,7 +7,11 @@
       </template>
     </PageHeader>
 
-    <PipelineContextBar stage="repurpose" />
+    <div v-if="route.query.content" class="flex flex-wrap items-center gap-2 rounded-[10px] border border-accent/30 bg-selected/30 px-3 py-2 text-[11.5px]" data-repurpose-from-writing>
+      <span class="font-semibold text-accent">承接成稿</span>
+      <span class="text-muted">从成稿页带过来的内容线已锁定；生成时自动作为母稿，不必再选。</span>
+      <NuxtLink to="/writing" class="ml-auto text-accent hover:underline">返回成稿 →</NuxtLink>
+    </div>
     <StageNotice v-if="!stageOn" index="05" label="一稿多吃" />
 
     <div class="flex flex-wrap gap-2">
@@ -143,6 +147,7 @@ import {
 const formatLabel = (key: string) => platformLabel(normalizePlatform(key));
 
 const api = useApi();
+const route = useRoute();
 const { pollJob } = useJobPolling();
 const stageOn = computed(() => stageEnabled('repurpose'));
 const workspace = useWorkspace();
@@ -271,7 +276,11 @@ const loadContents = async () => {
   const id = ws?.id;
   if (!id) return;
   try { contents.value = await api.get(`/workspaces/${id}/contents`); } catch { contents.value = []; }
-  if (!pickedContent.value && contents.value.length) pickedContent.value = contents.value[0].id;
+  // 从成稿页带过来的 ?content= 优先锁定为母稿，避免跳过来又默认选第一条
+  const fromWriting = String(route.query.content ?? '');
+  const linked = fromWriting && contents.value.find((c) => c.id === fromWriting);
+  if (linked) pickedContent.value = fromWriting;
+  else if (!pickedContent.value && contents.value.length) pickedContent.value = contents.value[0].id;
 };
 
 const refreshQuote = async () => {

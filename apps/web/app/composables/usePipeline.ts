@@ -56,6 +56,25 @@ export function usePipeline(workspaceId: MaybeRef<string>) {
     if (pollRefs === 0 && sharedTimer) { clearInterval(sharedTimer); sharedTimer = null; }
   }
 
+  /** 新建一条空流水线（停在「选题」段）并设为主推，返回新线 id */
+  async function create(title = ''): Promise<string> {
+    const res = await api.post<{ ok: boolean; threadId: string }>(`${base.value}/create`, { title });
+    await refresh();
+    await refreshSummary();
+    return String(res?.threadId ?? '');
+  }
+
+  /** 选题页「带入成稿改写 →」：标记选题段完成（同成稿「保存定稿」的落库路径），返回线 id */
+  async function completeSource(dto: { threadId?: string; sourceId?: string; title?: string }): Promise<string> {
+    const res = await api.post<{ ok: boolean; threadId?: string; message?: string }>(
+      `${base.value}/complete-source`,
+      { threadId: dto.threadId || undefined, sourceId: dto.sourceId || undefined, title: dto.title || undefined },
+    );
+    await refresh();
+    await refreshSummary();
+    return String(res?.threadId ?? '');
+  }
+
   async function focus(threadId: string) {
     await api.post(`${base.value}/focus`, { threadId });
     await refresh();
@@ -76,6 +95,18 @@ export function usePipeline(workspaceId: MaybeRef<string>) {
 
   async function restore(threadId: string) {
     await api.post(`${base.value}/${encodeURIComponent(threadId)}/restore`);
+    await refresh();
+    await refreshSummary();
+  }
+
+  async function remove(threadId: string) {
+    await api.post(`${base.value}/${encodeURIComponent(threadId)}/delete`);
+    await refresh();
+    await refreshSummary();
+  }
+
+  async function batch(action: 'archive' | 'restore' | 'delete', threadIds: string[]) {
+    await api.post(`${base.value}/batch`, { action, threadIds });
     await refresh();
     await refreshSummary();
   }
@@ -109,6 +140,6 @@ export function usePipeline(workspaceId: MaybeRef<string>) {
 
   return {
     data, summary, loading, error,
-    refresh, refreshSummary, focus, skip, archive, restore, reconcile,
+    refresh, refreshSummary, create, completeSource, focus, skip, archive, restore, remove, batch, reconcile,
   };
 }

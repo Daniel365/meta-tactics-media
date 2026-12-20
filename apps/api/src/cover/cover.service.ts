@@ -63,8 +63,9 @@ export class CoverService {
     }
   }
 
-  list(workspaceId: string, origin?: string) {
-    const rows = this.content.listCovers(workspaceId, 30);
+  list(workspaceId: string, origin?: string, contentId?: string) {
+    // 带 contentId 时只返回这条内容线的封面（按生成批次 run 展开）；不带时沿用全工作台列表
+    const rows = this.content.listCovers(workspaceId, 30, contentId);
     const out: any[] = [];
     for (const r of rows) {
       const payload = JSON.parse(r.payload || '{}');
@@ -74,15 +75,19 @@ export class CoverService {
         const url = hasFile ? this.publishSvc.mediaUrl(workspaceId, img.file, origin) : (img.url ?? '');
         const rel = hasFile ? this.publishSvc.mediaPath(workspaceId, img.file) : '';
         out.push({
-          id: `${r.id}-${img.index}`,
+          id: `${r.run_id ?? r.id}-${img.index}`,
           project_id: r.id,
+          run_id: r.run_id ?? r.id,
+          content_id: r.content_id || undefined,
+          status: r.status || undefined,
+          error: r.error || undefined,
           title: img.title ?? payload.title ?? '封面标题',
           ratio: img.ratio ?? SCENE_CONFIG.cover.defaults.ratio,
           caption: img.caption ?? '',
           focus: payload.focus ?? '',
           portrait: payload.portrait ?? '',
-          resolution: img.resolution ?? '',
-          model: img.model ?? '',
+          resolution: img.resolution ?? payload.resolution ?? '',
+          model: img.model ?? payload.model ?? '',
           url,
           path: rel,
           placeholder: !url,

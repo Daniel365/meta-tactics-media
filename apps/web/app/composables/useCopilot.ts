@@ -32,7 +32,7 @@ export const SUGGESTIONS = [
 ];
 
 export const STAGE_TITLES: Record<string, string> = {
-  '/today': '最强编导',
+  '/today': '今天从哪开始',
   '/sources': '选题',
   '/writing': '成稿',
   '/library': '成稿 / 素材库',
@@ -67,7 +67,7 @@ function systemPrompt(routePath: string): string {
   return `你是「元造梦媒」工作台的系统副驾，服务创作团队。你必须用中文回答，语气简洁、具体、可执行；像一个熟悉本系统每个环节的人，主动帮助用户理解和操作。
 
 系统环节与定位：
-- 最强编导 /today：首页总览，快速进入常用工作。
+- 今天从哪开始 /today：首页总览，快速进入常用工作。
 - 选题 /sources：发现热点、采集素材线索、确定创作方向。
 - 成稿 /writing：把选题和素材写成口播稿/文稿，支持改写和续写。
 - 素材库 /library：集中管理图片、视频、音频和文稿素材；成稿环节可导入素材。

@@ -33,15 +33,6 @@
         </div>
         <Tabs :model-value="tab" :tabs="tabs" data-drawer-tabs @update:model-value="setTab($event)" />
       </div>
-      <button
-        type="button"
-        class="-mr-1 grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        aria-label="关闭"
-        data-drawer-close
-        @click="emit('update:open', false)"
-      >
-        <X class="h-4 w-4" aria-hidden="true" />
-      </button>
     </template>
 
     <div class="grid gap-3.5">
@@ -172,7 +163,8 @@
           </div>
         </div>
 
-        <template v-else>
+        <!-- busy 且还没有记录时两段都不渲染，只留上面的进度条；否则 v-else 会读到 null.angles -->
+        <template v-else-if="angles">
           <!-- 模型没回内容：如实说明，本次不计费 -->
           <p v-if="angles.model_note" class="rounded-md border border-amber-500/30 bg-amber-500/8 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-amber-700" data-angle-model-note>
             {{ angles.model_note }}
@@ -378,7 +370,7 @@
             可以关掉抽屉去做别的，完成后回到这里就能看到全文。
           </p>
           <div class="h-1 overflow-hidden rounded-full bg-secondary">
-            <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/60" />
+            <div class="indeterminate-bar h-full w-1/3 rounded-full bg-primary/60" />
           </div>
         </div>
 
@@ -449,7 +441,6 @@
 </template>
 
 <script setup lang="ts">
-import { X } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { fmtNum, platformText as catalogPlatformText } from '~/components/media/shared';
 

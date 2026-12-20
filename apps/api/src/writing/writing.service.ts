@@ -14,6 +14,8 @@ const now = () => new Date().toISOString();
 
 export interface WritingDto {
   mode: 'rewrite' | 'original' | 'continuation';
+  /** 从「新建流水线」入口进来时带上：复用空线，避免成稿再建一条重复线 */
+  content_id?: string;
   source_id?: string;
   text?: string;
   topic?: string;
@@ -189,7 +191,9 @@ export class WritingService {
 
     const label = dto.variants ? '三版口播' : dto.mode === 'original' ? '按主题原创' : dto.mode === 'continuation' ? '按原稿续写' : '单篇改写';
     const habitInput = this.withHabit(workspaceId, dto);
-    const contentId = uid();
+    // 从「新建流水线」空线进来时复用该线，成稿产物写回同一条线，不另建重复线
+    const existing = dto.content_id ? this.content.getContent(workspaceId, dto.content_id) : undefined;
+    const contentId = existing ? dto.content_id! : uid();
     const job = this.jobs.enqueue({
       workspaceId,
       type: dto.variants ? 'writing_variants' : 'writing',
@@ -220,12 +224,19 @@ export class WritingService {
           avoid: habitInput.avoid,
           skills: dto.skills,
         }, 'writing', workspaceId);
-        this.content.insertContent({
-          id: contentId, workspace_id: workspaceId,
-          title: out.title, body: out.body, mode: dto.mode,
-          status: 'draft', revision: '1', source_id: dto.source_id ?? '',
-          created_at: now(), updated_at: now(),
-        });
+        // 复用空线时不能再次 INSERT（主键冲突），改为 UPDATE 同一条线，进度随 patchThread 自动重算
+        if (existing) {
+          this.content.updateContent(contentId, {
+            title: out.title, body: out.body, status: 'draft', revision: '1',
+          });
+        } else {
+          this.content.insertContent({
+            id: contentId, workspace_id: workspaceId,
+            title: out.title, body: out.body, mode: dto.mode,
+            status: 'draft', revision: '1', source_id: dto.source_id ?? '',
+            created_at: now(), updated_at: now(),
+          });
+        }
         return { content_id: contentId, title: out.title, body: out.body, changelog: out.changelog, source_text: sourceText };
       },
     });

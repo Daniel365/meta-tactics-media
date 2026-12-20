@@ -9,13 +9,19 @@
           <a href="/help" class="ml-1 underline decoration-border underline-offset-4 transition-colors hover:text-foreground">查看行业创作者使用手册 ↗</a>
         </p>
       </div>
+      <!-- 新建流水线引导：从 /today「新建流水线」进来时，明确告诉用户这条线停在哪、下一步干嘛 -->
+      <div v-if="newPipelineId" class="flex flex-wrap items-center gap-2 rounded-[10px] border border-accent/40 bg-accent/5 px-3 py-2 text-[12px]" data-new-pipeline-hint>
+        <span class="font-semibold text-accent">新流水线已创建</span>
+        <span class="text-muted-foreground">这条线停在「选题」段，选一条素材，或直接写个标题立项。</span>
+        <Button size="sm" variant="outline" @click="navigateTo(toWriting('mode=original'))">写个标题立项</Button>
+        <span class="font-mono text-[10.5px] text-muted-foreground/70">线 ID {{ newPipelineId.slice(0, 8) }}</span>
+      </div>
       <!-- 素材库入口只在下方 SOURCE 卡里保留一个：标题区不再重复放「打开素材库」 -->
       <div v-if="searchQuery" class="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="ghost" @click="clearSearch">清除搜索</Button>
       </div>
     </div>
 
-    <PipelineContextBar stage="sources" />
 
     <!-- ② SOURCE · 选题来源 + 4 张等宽白卡（参考站形态：粗体标题 + 一行灰字，无图标） -->
     <div class="grid gap-1.5">
@@ -177,7 +183,7 @@
                 <strong class="text-[13.5px] font-semibold">{{ i + 1 }}. {{ t.title }}</strong>
                 <p class="text-[11.5px] leading-relaxed text-muted">{{ t.reason }}</p>
                 <div class="flex flex-wrap gap-1.5">
-                  <Button size="sm" @click="navigateTo(`/writing?topic=${encodeURIComponent(t.title)}`)">按此选题写稿</Button>
+                  <Button size="sm" @click="navigateTo(toWriting(`topic=${encodeURIComponent(t.title)}`))">按此选题写稿</Button>
                   <a v-if="t.url" :href="t.url" target="_blank" class="inline-flex items-center rounded-[8px] border border-border px-2 py-1 text-[11.5px] hover:border-accent">看原视频</a>
                 </div>
               </div>
@@ -360,6 +366,8 @@ import BenchmarkPanel from '~/components/sources/BenchmarkPanel.vue';
 const api = useApi();
 const workspace = useWorkspace();
 const route = useRoute();
+/** 流水线共享数据：抽屉点「带入成稿改写 →」时标记选题段完成，顶栏上下文条随之刷新 */
+const pipeline = usePipeline(computed(() => String(workspace.value?.id ?? '')));
 
 const tab = ref(String(route.query.tab ?? 'radar'));
 const view = ref(route.query.view === 'topics' ? 'topics' : 'board');
@@ -395,6 +403,21 @@ const topicQuote = ref<any>(null);
 const importOpen = ref(false);
 /** 右侧筛选抽屉开合（纯 UI 状态，关闭不清空筛选） */
 const filterDrawerOpen = ref(false);
+
+/** 从 /today「新建流水线」进来时带的空线 id：整页写稿出口都要把它带上，复用同一条线 */
+const newPipelineId = computed(() => String(route.query.content ?? ''));
+/** 所有「去成稿」出口统一走这里：新流水线场景下把 content= 带上，写回同一条空线 */
+const toWriting = (query = '') => {
+  const q = String(query ?? '').replace(/^\?/, '');
+  const parts = [q];
+  const hasContent = /(^|&)content=/.test(q);
+  if (newPipelineId.value && !hasContent) {
+    // 新流水线从「选题」起步：没显式带 mode 时默认按主题原创（写标题立项），别落到默认的单篇改写
+    if (!/(^|&)mode=/.test(q)) parts.push('mode=original');
+    parts.push(`content=${encodeURIComponent(newPipelineId.value)}`);
+  }
+  return `/writing?${parts.filter(Boolean).join('&')}`;
+};
 
 /** 全局搜索回显：来源为 URL ?q=，跳页与刷新都能还原 */
 const searchQuery = ref(String(route.query.q ?? ''));
@@ -434,9 +457,9 @@ const onRisingAction = ({ type, topic }: { type: string; topic: any }) => {
     growth: topic.growth,
   }));
   if (type === 'angles') {
-    navigateTo(`/writing?mode=angle&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`);
+    navigateTo(toWriting(`mode=angle&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`));
   } else if (type === 'rewrite') {
-    navigateTo(`/writing?mode=rewrite&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`);
+    navigateTo(toWriting(`mode=rewrite&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`));
   } else {
     // 直达 01 赛道地图：对标账号模块的第一屏就是赛道地图，不再是空壳
     tab.value = 'accounts';
@@ -796,13 +819,39 @@ const onCardAngle = ({ item, topic }: { item: any; topic: any }) => {
     evidence: topic?.evidence ?? '',
   }));
   actionDrawerOpen.value = false;
-  navigateTo(`/writing?mode=original&source=${item?.id ?? ''}&topic=${encodeURIComponent(title)}&pkg=${pkg}`);
+  navigateTo(toWriting(`mode=original&source=${item?.id ?? ''}&topic=${encodeURIComponent(title)}&pkg=${pkg}`));
 };
 
-/** 抽屉「文案分析 · 带入成稿改写」→ 带原文进成稿页改写 */
-const onCardRewrite = (item: any) => {
+/** 抽屉「文案分析 · 带入成稿改写」→ 带原文进成稿页改写。
+ *  点击同时标记流水线「选题」段完成（与成稿页「保存定稿」同一路径：写主表 → recomputeProgress）。*/
+const markSourceDone = async (item: any, titleOverride?: string): Promise<string> => {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id || !item?.id) return '';
+  try {
+    return await pipeline.completeSource({
+      threadId: newPipelineId.value || undefined,
+      sourceId: String(item.id),
+      title: titleOverride || String(item?.title ?? ''),
+    });
+  } catch (e: any) {
+    notify(e?.message ?? '标记选题完成失败');
+    return '';
+  }
+};
+
+const onCardRewrite = async (item: any) => {
   actionDrawerOpen.value = false;
-  navigateTo(`/writing?mode=rewrite&source=${item?.id ?? ''}&topic=${encodeURIComponent(item?.title ?? '')}`);
+  const sourceId = String(item?.id ?? '');
+  const title = String(item?.title ?? '');
+  const threadId = await markSourceDone(item, title);
+  if (!threadId && sourceId) {
+    // 极端情况：标记失败仍照常带入成稿，避免卡住用户
+    navigateTo(toWriting(`mode=rewrite&source=${encodeURIComponent(sourceId)}&topic=${encodeURIComponent(title)}`));
+    return;
+  }
+  const query = `mode=rewrite&source=${encodeURIComponent(sourceId)}&topic=${encodeURIComponent(title)}`
+    + (threadId ? `&content=${encodeURIComponent(threadId)}` : '');
+  navigateTo(toWriting(query));
 };
 
 const refreshTopics = async () => {
@@ -885,7 +934,7 @@ const viToInspiration = async (v: any) => {
   if (!id) return;
   try {
     const res = await api.post(`/workspaces/${id}/video-intel/videos/${v.id}/to-inspiration`, {});
-    if (res?.content_id) navigateTo(`/writing?source=${res.content_id}`);
+    if (res?.content_id) navigateTo(toWriting(`source=${encodeURIComponent(res.content_id)}`));
     else notify('已转为选题灵感');
   } catch (e: any) { notify(e.message ?? '转换失败'); }
 };

@@ -108,6 +108,11 @@
     </div>
   </header>
 
+  <!-- 全局创作流水线：顶栏下方居中的悬浮胶囊，展示全部配置环节，替代侧栏「创作流程」菜单 -->
+  <div class="pointer-events-none sticky top-14 z-[114] flex justify-center px-4 pt-2">
+    <PipelineContextBar />
+  </div>
+
   <!-- 搜索面板 -->
   <Dialog v-model="searchOpen" title="搜索素材与稿件" description="输入关键词，回车在素材库里检索。">
     <form class="grid gap-3" @submit.prevent="doSearch">

@@ -157,6 +157,19 @@ export class ContentRepository {
    * 找/建一条线：写入侧统一入口。
    * 优先按 sourceId（内容 id / 素材 id）挂到已有线；否则按显式 threadId；再否则按 workspace 最近线；最后新建。
    */
+  /**
+   * 新建一条空流水线线：无来源、无标题、source_origin 留空，calcSources 判未完成，停在「选题」段。
+   * 供 /pipeline/create 使用；后续成稿/成片写入时按 content_id 复用同一条线。
+   */
+  createBlankThread(workspaceId: string, title = ''): string {
+    const id = uid();
+    this.insertThread({
+      id, workspace_id: workspaceId,
+      source_id: '', source_origin: '', title,
+    });
+    return id;
+  }
+
   ensureThread(workspaceId: string, opts: { sourceId?: string; threadId?: string; title?: string; sourceOrigin?: string } = {}): string {
     const sourceId = String(opts.sourceId ?? '').trim();
     const threadId = String(opts.threadId ?? '').trim();
@@ -265,28 +278,104 @@ export class ContentRepository {
   // video JSON 直接存旧 JobRow 全字段，保证还原无损
   // ---------------------------------------------------------------------------
 
-  listProductionJobs(workspaceId: string, limit = 100): any[] {
+  /**
+   * 成片列表（兼容旧 production_jobs 读法）。
+   * 不带 contentId：全工作台扫描（进度中心、账号弹窗等全局场景沿用）。
+   * 带 contentId：只读该内容线的 video（含 runs 历史展开），供创作页「当前线产物区」使用。
+   */
+  listProductionJobs(workspaceId: string, limit = 100, contentId?: string): any[] {
+    const t = contentId ? this.getThreadIn(workspaceId, contentId) : undefined;
+    if (contentId) {
+      if (!t) return [];
+      const v = this.readJson<any>(t, 'video');
+      return this.expandVideoRuns(v, t.id).sort((a: any, b: any) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
+    }
     return this.listThreads(workspaceId, { limit })
-      .map((t) => this.readJson<any>(t, 'video'))
-      .filter((v: any) => v && v.id)
+      .filter((t) => !t.deleted_at)
+      .flatMap((t) => this.expandVideoRuns(this.readJson<any>(t, 'video'), t.id))
       .sort((a: any, b: any) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
       .slice(0, limit);
   }
 
+  /**
+   * video JSON → 展平任务列表。新形态：顶层=当前生效任务，runs[]=历史尝试（最近在前）；
+   * 旧数据（只有顶层、无 runs）：当成单条 [顶层] 处理；顶层与 runs 同 id 时只取一条（以 runs 里的最新状态为准）。
+   */
+  private expandVideoRuns(v: any, threadId: string): any[] {
+    if (!v || typeof v !== 'object') return [];
+    const runs: any[] = Array.isArray(v.runs) ? v.runs.filter((r: any) => r?.id) : [];
+    const id = String(v.id ?? '');
+    const hasTop = !!id && (v.status || v.output_name || runs.length === 0);
+    const { runs: _drop, ...top } = v;
+    const out: any[] = [];
+    // 顶层是完整 JobRow（含 avatar/script 等），runs 是精简历史：同 id 用「顶层 + run 最新状态」合并
+    for (const r of runs) {
+      if (hasTop && r.id === id) out.push({ ...top, ...r, content_id: threadId });
+      else out.push(this.runAsJob(r, threadId));
+    }
+    if (hasTop && !runs.some((r) => r.id === id)) out.push({ ...top, content_id: threadId });
+    return out.filter((x) => x && x.id);
+  }
+
+  /** runs[] 里的一条精简 run → 旧 JobRow 兼容形状（含 id/status/output_name/result 等） */
+  private runAsJob(r: any, threadId: string): any {
+    return {
+      ...r,
+      id: r.id,
+      workspace_id: r.workspace_id,
+      content_id: threadId,
+      status: r.status,
+      progress: Number(r.progress ?? (r.status === 'success' ? 100 : 0)),
+      error: r.error ?? '',
+      result: typeof r.result === 'string' ? r.result : JSON.stringify(r.result ?? null),
+      created_at: r.created_at ?? '',
+      updated_at: r.updated_at ?? r.created_at ?? '',
+    };
+  }
+
+  /** 顶层 video JSON 规整为带 runs 的形态（顶层字段优先，runs 追加/合并当前条） */
+  private withVideoRun(video: any, row: any): any {
+    const next = { ...video, ...row, updated_at: row.updated_at ?? row.created_at ?? now() };
+    delete next.runs;
+    const prevRuns: any[] = Array.isArray(video?.runs) ? video.runs : [];
+    const run = {
+      id: next.id, status: next.status, progress: next.progress, output_name: next.output_name,
+      srt_name: next.srt_name, error: next.error, result: next.result, ratio: next.ratio,
+      resolution: next.resolution, model: next.model, voice: next.voice, title: next.title,
+      duration: next.duration, created_at: next.created_at, updated_at: next.updated_at,
+    };
+    const idx = prevRuns.findIndex((r) => r.id === run.id);
+    const runs = idx >= 0
+      ? prevRuns.map((r, i) => (i === idx ? { ...r, ...run } : r))
+      : [...prevRuns, run];
+    runs.sort((a: any, b: any) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
+    next.runs = runs.slice(0, 20);
+    return next;
+  }
+
   getProductionJob(workspaceId: string, id: string): any | undefined {
-    // job id 可能等于 thread id，也可能存在 video JSON 里
+    // job id 可能等于 thread id，也可能存在 video JSON 顶层或其 runs[] 历史里
     const direct = this.getThreadIn(workspaceId, id);
     if (direct) {
       const v = this.readJson<any>(direct, 'video');
-      if (v?.id === id) return v;
+      if (v?.id === id) return { ...v, content_id: v.content_id || direct.id };
     }
     const row = this.db.get<ThreadRow>(
       'SELECT * FROM content_threads WHERE workspace_id = ? AND video LIKE ? LIMIT 1',
       workspaceId, `%"id":"${id}"%`,
     );
     if (!row) return undefined;
-    const v = this.readJson<any>(row, 'video');
-    return v?.id === id ? v : undefined;
+    return this.pickVideoJob(this.readJson<any>(row, 'video'), id, row.id);
+  }
+
+  /** 在一个 video JSON 里找指定任务：顶层匹配返回顶层，否则找 runs[] 里的历史 run（展开成兼容 JobRow） */
+  private pickVideoJob(v: any, id: string, threadId = ''): any | undefined {
+    if (!v || typeof v !== 'object') return undefined;
+    if (v.id === id) return { ...v, content_id: v.content_id || threadId };
+    const run = Array.isArray(v.runs) ? v.runs.find((r: any) => r?.id === id) : undefined;
+    if (!run) return undefined;
+    const base = v.id ? this.runAsJob(v, threadId) : {};
+    return { ...base, ...this.runAsJob(run, threadId) };
   }
 
   findProductionJob(id: string, workspaceId?: string): any | undefined {
@@ -297,19 +386,21 @@ export class ContentRepository {
     const direct = this.getThread(id);
     if (direct) {
       const v = this.readJson<any>(direct, 'video');
-      if (v?.id === id) return v;
+      if (v?.id === id) return { ...v, content_id: v.content_id || direct.id };
     }
     const row = this.db.get<ThreadRow>('SELECT * FROM content_threads WHERE video LIKE ? LIMIT 1', `%"id":"${id}"%`);
     if (!row) return undefined;
-    const v = this.readJson<any>(row, 'video');
-    return v?.id === id ? v : undefined;
+    return this.pickVideoJob(this.readJson<any>(row, 'video'), id, row.id);
   }
 
   insertProductionJob(row: any): void {
     const sourceId = String(row.source_id ?? '').trim();
     const threadId = this.ensureThread(row.workspace_id, { sourceId, threadId: row.id, title: row.title ?? '' });
     const t = this.getThread(threadId)!;
-    const video = { ...row, id: row.id, workspace_id: row.workspace_id };
+    const prev = this.readJson<any>(t, 'video');
+    const video = this.withVideoRun(prev, {
+      ...row, id: row.id, workspace_id: row.workspace_id, content_id: threadId,
+    });
     const patch: Partial<ThreadRow> = { video: JSON.stringify(video), updated_at: row.created_at || now() };
     if (row.script) patch.script = row.script;
     if (row.title && !t.title) patch.title = row.title;
@@ -321,8 +412,21 @@ export class ContentRepository {
     if (!row) return;
     const threadId = this.threadIdOfVideo(workspaceId, id);
     if (!threadId) return;
+    const t = this.getThread(threadId);
+    const cur = t ? this.readJson<any>(t, 'video') : {};
     const merged = { ...row, ...patch, updated_at: now() };
-    const tp: Partial<ThreadRow> = { video: JSON.stringify(merged) };
+    let video: any;
+    if (cur?.id === id) {
+      // 更新的是当前生效任务：顶层更新，runs[] 里同 id 同步
+      video = this.withVideoRun(cur, merged);
+    } else {
+      // 更新的是历史 run：只改 runs[] 里那一条，顶层不动（不把旧任务抬成当前）
+      const runs = (Array.isArray(cur?.runs) ? cur.runs : []).map((r: any) =>
+        r.id === id ? { ...r, ...patch, updated_at: merged.updated_at } : r,
+      );
+      video = { ...cur, runs };
+    }
+    const tp: Partial<ThreadRow> = { video: JSON.stringify(video) };
     if (merged.script !== undefined) tp.script = String(merged.script);
     this.patchThread(threadId, workspaceId, tp);
   }
@@ -340,7 +444,20 @@ export class ContentRepository {
   removeProductionJob(workspaceId: string, id: string): void {
     const threadId = this.threadIdOfVideo(workspaceId, id);
     if (!threadId) return;
-    this.patchThread(threadId, workspaceId, { video: '{}' });
+    const t = this.getThread(threadId);
+    const cur = t ? this.readJson<any>(t, 'video') : {};
+    const runs = (Array.isArray(cur?.runs) ? cur.runs : []).filter((r: any) => r.id !== id);
+    // 顶层不是被删的这条：保留顶层，只把 runs 里的对应历史去掉
+    if (cur?.id !== id) {
+      if (runs.length || cur?.id) {
+        this.patchThread(threadId, workspaceId, { video: JSON.stringify({ ...cur, runs }) });
+      }
+      return;
+    }
+    // 删的是当前生效任务：顶层回落到最近一条 success（没有则最近一条），无记录则清空
+    const next = runs.find((r: any) => r.status === 'success') ?? runs[0];
+    const video = next ? this.withVideoRun({ runs }, next) : {};
+    this.patchThread(threadId, workspaceId, { video: JSON.stringify(video) });
   }
 
   staleProductionJobs(): Array<{ id: string; workspace_id: string; output_name: string }> {
@@ -374,13 +491,64 @@ export class ContentRepository {
   // 兼容层：cover_projects（→ content_threads.cover）
   // ---------------------------------------------------------------------------
 
-  listCovers(workspaceId: string, limit = 30): any[] {
-    return this.listThreads(workspaceId, { limit })
-      .map((t) => ({ t, c: this.readJson<any>(t, 'cover') }))
-      .filter(({ c }) => c?.id || (c?.images && c.images.length))
-      .sort((a, b) => String(b.c.created_at ?? b.t.updated_at).localeCompare(String(a.c.created_at ?? a.t.updated_at)))
-      .slice(0, limit)
-      .map(({ t, c }) => ({ id: c.id || t.id, workspace_id: workspaceId, payload: JSON.stringify(c.payload ?? c.meta ?? {}), images: JSON.stringify(c.images ?? []), created_at: c.created_at ?? t.updated_at }));
+  /**
+   * 封面列表（兼容旧 cover_projects 读法，展平为按 run 的批次行）。
+   * - 不带 contentId：全工作台扫描（发布取候选等全局场景沿用）；
+   * - 带 contentId：只读该内容线的 cover（含 runs 历史，最多 20 次生成）。
+   * 每行：{ id(project_id), run_id, workspace_id, content_id, payload, images, status, created_at }
+   */
+  listCovers(workspaceId: string, limit = 30, contentId?: string): any[] {
+    if (contentId) {
+      const t = this.getThreadIn(workspaceId, contentId);
+      if (!t) return [];
+      return this.expandCoverRuns(this.readJson<any>(t, 'cover'), t.id);
+    }
+    const rows: any[] = [];
+    for (const t of this.listThreads(workspaceId, { limit: 200 })) {
+      const c = this.readJson<any>(t, 'cover');
+      if (!c || (!c.id && !(c.images && c.images.length) && !(c.runs && c.runs.length))) continue;
+      rows.push(...this.expandCoverRuns(c, t.id));
+    }
+    rows.sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
+    return rows.slice(0, limit);
+  }
+
+  /** cover JSON → 按 run 展平（新→旧）。旧数据（无 runs）把顶层对象当作单个 run。 */
+  private expandCoverRuns(c: any, threadId: string): any[] {
+    if (!c || typeof c !== 'object') return [];
+    const out: any[] = [];
+    const pushRun = (r: any, fallback: any = {}) => {
+      const payload = r?.payload ?? fallback.payload ?? {};
+      const images = Array.isArray(r?.images) ? r.images : (fallback.images ?? []);
+      const projectId = String(r?.project_id ?? r?.id ?? fallback.id ?? threadId);
+      const runId = String(r?.run_id ?? r?.id ?? projectId);
+      out.push({
+        id: projectId,
+        run_id: runId,
+        workspace_id: c.workspace_id ?? '',
+        content_id: threadId,
+        payload: JSON.stringify(payload),
+        images: JSON.stringify(images),
+        status: r?.status ?? fallback.status ?? '',
+        error: r?.error ?? fallback.error ?? '',
+        created_at: r?.created_at ?? fallback.created_at ?? '',
+      });
+    };
+    const runs: any[] = Array.isArray(c.runs) ? c.runs : [];
+    if (runs.length) {
+      // 顶层是当前生效批次：同 id 的 run 用顶层覆盖（顶层字段最全）
+      const topId = String(c.run_id ?? c.id ?? '');
+      for (const r of runs) {
+        const rid = String(r?.run_id ?? r?.id ?? '');
+        pushRun(rid && rid === topId ? { ...r, ...c, run_id: rid } : r, c);
+      }
+      if (topId && !runs.some((r: any) => String(r?.run_id ?? r?.id ?? '') === topId)) {
+        pushRun({ ...c, run_id: topId }, c);
+      }
+    } else if (c.id || (c.images && c.images.length)) {
+      pushRun({ ...c, run_id: String(c.run_id ?? c.id ?? threadId) }, c);
+    }
+    return out.sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))).slice(0, 20);
   }
 
   insertCover(row: any): void {
@@ -392,25 +560,52 @@ export class ContentRepository {
     let images: any[] = [];
     try { payload = JSON.parse(row.payload || '{}'); } catch { /* ignore */ }
     try { images = JSON.parse(row.images || '[]'); } catch { /* ignore */ }
+    const t = this.getThread(threadId)!;
+    const prev = this.readJson<any>(t, 'cover');
+    const nowTs = row.created_at || now();
     const cover: any = {
-      id: row.id, payload, images,
-      created_at: row.created_at || now(),
+      id: row.id, run_id: row.id, payload, images,
+      created_at: nowTs, updated_at: nowTs,
     };
     // running/queued/failed 中间态由 cover.service 显式写入，供 calcCover 判进度
     if (row.status) cover.status = row.status;
     if (row.job_id) cover.job_id = row.job_id;
     if (row.error) cover.error = row.error;
     if (sourceId) cover.source_id = sourceId;
+    cover.content_id = threadId;
+    // runs 历史：新批次插到最前，旧批次原样保留（不重排）
+    const prevRuns: any[] = Array.isArray(prev?.runs) ? prev.runs : [];
+    cover.runs = [this.coverRunOf(cover), ...prevRuns].slice(0, 20);
     this.writeJson(threadId, row.workspace_id, 'cover', cover);
   }
 
-  /** 就地更新一条封面记录的中间态（running/success/failed），保持挂线不变 */
+  private coverRunOf(cover: any): any {
+    return {
+      id: cover.id, run_id: cover.run_id ?? cover.id, status: cover.status ?? '',
+      payload: cover.payload ?? {}, images: Array.isArray(cover.images) ? cover.images : [],
+      job_id: cover.job_id, error: cover.error ?? '',
+      created_at: cover.created_at ?? '', updated_at: cover.updated_at ?? cover.created_at ?? '',
+    };
+  }
+
+  /** 就地更新一条封面记录（中间态/结果），同步更新顶层与 runs[] 里对应的 run */
   updateCover(workspaceId: string | null, coverId: string, patch: Record<string, any>): void {
     const threads = workspaceId ? this.listThreads(workspaceId, { limit: 500 }) : this.listAllThreadsRaw();
     for (const t of threads) {
       const cover = this.readJson<any>(t, 'cover');
-      if (cover?.id !== coverId) continue;
-      Object.assign(cover, patch, { updated_at: now() });
+      if (!cover || (cover?.id !== coverId && !(cover.runs ?? []).some((r: any) => r?.id === coverId))) continue;
+      const ts = now();
+      const prevRuns: any[] = Array.isArray(cover.runs) ? cover.runs : [];
+      if (cover.id === coverId) {
+        Object.assign(cover, patch, { updated_at: ts });
+        const cur = this.coverRunOf(cover);
+        const idx = prevRuns.findIndex((r) => r.id === coverId);
+        cover.runs = idx >= 0 ? prevRuns.map((r, i) => (i === idx ? { ...r, ...cur } : r)) : [cur, ...prevRuns];
+        cover.runs = cover.runs.slice(0, 20);
+      } else {
+        // 历史批次的回调（理论上不出现）：只更新 runs 里那条
+        cover.runs = prevRuns.map((r) => (r.id === coverId ? { ...r, ...patch, updated_at: ts } : r));
+      }
       this.writeJson(t.id, t.workspace_id ?? workspaceId, 'cover', cover);
       return;
     }
@@ -814,36 +1009,72 @@ export class ContentRepository {
   private calcProduction(t: ThreadRow): ProgressRow {
     const r = this.baseRow(t, 'production');
     const v = this.readJson<any>(t, 'video');
-    if (!v || !v.status) { r.blocker = '还没有成片渲染任务'; return r; }
-    r.job_id = String(v.job_id ?? v.id ?? '');
-    const fileOk = this.fileExistsIn(t.workspace_id, 'production', String(v.output_name ?? ''));
-    if (v.status === 'success' && fileOk) {
-      r.state = 'done'; r.evidence = `成片 ${v.output_name}`; return r;
+    if (!v || (!v.status && !v.id)) { r.blocker = '还没有成片渲染任务'; return r; }
+    const runs: any[] = [
+      ...(Array.isArray(v.runs) ? v.runs : []),
+      ...(v.id && !(v.runs ?? []).some((x: any) => x.id === v.id) ? [v] : []),
+    ];
+    const fileOk = (name: any) => this.fileExistsIn(t.workspace_id, 'production', String(name ?? ''));
+    const topId = String(v.id ?? '');
+    const success = runs.find((x: any) => x?.status === 'success' && fileOk(x.output_name));
+    // 1) 当前生效任务成功且有文件 → done
+    if (v.status === 'success' && fileOk(v.output_name)) {
+      r.state = 'done'; r.job_id = String(v.job_id ?? v.id ?? ''); r.evidence = `成片 ${v.output_name}`; return r;
     }
+    // 2) 当前任务仍在跑：running（不因旧成功误报；跑完再按成功/失败落判）
     if (v.status === 'running' || v.status === 'queued') {
-      r.state = 'running'; r.evidence = `渲染中 ${v.progress ?? 0}%`; return r;
+      r.state = 'running'; r.job_id = String(v.job_id ?? v.id ?? ''); r.evidence = `渲染中 ${v.progress ?? 0}%`; return r;
     }
-    if (v.last_failed?.output_name && this.fileExistsIn(t.workspace_id, 'production', v.last_failed.output_name)) {
-      r.state = 'done'; r.stale = 1; r.evidence = `已有成片 ${v.last_failed.output_name}；最近一次重跑失败（${v.error ?? ''}）`; return r;
+    // 3) 当前任务失败，但历史 / last_failed 里有成功产物 → done + stale（重跑不降级）
+    const legacyOk = v.last_failed?.output_name ? fileOk(v.last_failed.output_name) : false;
+    if (success) {
+      r.state = 'done'; r.stale = 1; r.job_id = String(success.id ?? '');
+      r.evidence = `已有成片 ${success.output_name}；最近一次重跑未成功${v.error ? `（${String(v.error).slice(0, 80)}）` : ''}`;
+      return r;
     }
+    if (legacyOk) {
+      r.state = 'done'; r.stale = 1;
+      r.evidence = `已有成片 ${v.last_failed.output_name}；最近一次重跑失败（${v.error ?? ''}）`;
+      return r;
+    }
+    // 4) 失败且无旧产物
+    r.job_id = String(v.job_id ?? v.id ?? '');
     r.state = 'failed'; r.blocker = v.error && String(v.error).trim() ? String(v.error).slice(0, 120) : '渲染产物未落盘';
     return r;
+  }
+
+  /** 封面批次里是否至少一张真实图（非占位且文件/URL 存在） */
+  private coverHasRealImage(workspaceId: string, c: any): number {
+    const images: any[] = Array.isArray(c?.images) ? c.images : [];
+    const real = images.filter((im) => im && im.placeholder !== true && (im.file || im.url));
+    const ok = real.filter((im) => im.file ? this.fileExistsIn(workspaceId, 'publish', im.file) : !!im.url);
+    return ok.length;
   }
 
   private calcCover(t: ThreadRow): ProgressRow {
     const r = this.baseRow(t, 'cover');
     const c = this.readJson<any>(t, 'cover');
     const images: any[] = c?.images ?? [];
+    const runs: any[] = Array.isArray(c?.runs) ? c.runs : [];
+    const realCount = this.coverHasRealImage(t.workspace_id, c);
+    const runOk = runs.find((x: any) => x?.status !== 'failed' && this.coverHasRealImage(t.workspace_id, x) > 0);
     const real = images.filter((im) => im && im.placeholder !== true && (im.file || im.url));
-    const fileOk = real.some((im) => im.file ? this.fileExistsIn(t.workspace_id, 'publish', im.file) : !!im.url);
     r.checks = JSON.stringify([
-      { label: '至少一张非占位图', ok: real.length > 0 },
-      { label: '封面文件存在', ok: fileOk },
+      { label: '至少一张非占位图', ok: real.length > 0 || !!runOk },
+      { label: '封面文件存在', ok: realCount > 0 },
     ]);
-    if (real.length && fileOk) { r.state = 'done'; r.evidence = `封面 ${real.length} 张`; }
-    else if (['running', 'queued'].includes(c?.status)) { r.state = 'running'; r.evidence = '封面生成中'; }
-    else if (c?.status === 'failed') { r.state = 'failed'; r.blocker = c.error || '封面生成失败'; }
-    else if (images.length && !real.length) r.blocker = '封面仍是占位图，未实际生成';
+    // 1) 当前批次已有真实图 → done
+    if (realCount > 0) { r.state = 'done'; r.evidence = `封面 ${realCount} 张`; return r; }
+    // 2) 当前批次在跑 → running
+    if (['running', 'queued'].includes(c?.status)) { r.state = 'running'; r.evidence = '封面生成中'; return r; }
+    // 3) 当前批次失败，但历史有成功批次 → done + stale（不降级）
+    if (runOk) {
+      r.state = 'done'; r.stale = 1;
+      r.evidence = `已有封面 ${this.coverHasRealImage(t.workspace_id, runOk)} 张；最近一次生成未成功${c?.error ? `（${String(c.error).slice(0, 80)}）` : ''}`;
+      return r;
+    }
+    if (c?.status === 'failed') { r.state = 'failed'; r.blocker = c.error || '封面生成失败'; return r; }
+    if (images.length && !real.length) r.blocker = '封面仍是占位图，未实际生成';
     else r.blocker = '还差：封面';
     return r;
   }

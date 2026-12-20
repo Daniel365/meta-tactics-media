@@ -18,7 +18,6 @@
       <span class="text-muted">已带入口播稿与标题，可直接改后生成。</span>
     </div>
 
-    <PipelineContextBar stage="production" />
     <StageNotice v-if="!stageOn" index="03" label="成片" />
 
     <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -95,8 +94,16 @@
         </Panel>
       </div>
 
-      <Panel title="成片任务" description="生成在后台异步进行，进行中任务会自动刷新状态与进度。">
+      <Panel
+        :title="sourceQuery.content ? '这条线的成片' : '未挂线成片'"
+        :description="sourceQuery.content ? '只显示当前内容线的成片任务，生成在后台异步进行，进行中会自动刷新。' : '当前没有锁定内容线：下面是整个工作台的成片任务。从流水线进入可只看某条线的成片。'"
+      >
         <template #actions><Badge tone="muted">{{ jobs.length }} 个任务</Badge></template>
+
+        <div v-if="!sourceQuery.content" class="mb-3 rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted" data-result-scope>
+          正在查看全工作台的成片任务（未按内容线过滤）。
+          <NuxtLink to="/today" class="font-medium text-primary underline-offset-2 hover:underline">去流水线选一条内容线 →</NuxtLink>
+        </div>
 
         <SkeletonRows v-if="showListSkeleton" :count="4" />
         <template v-else>
@@ -145,7 +152,12 @@
               </div>
             </article>
           </div>
-          <Empty v-else mark="片" title="还没有成片任务" description="左侧填入口播稿，选择画幅与音色，点击「生成成片」即可开始。" />
+          <Empty
+            v-else
+            mark="片"
+            :title="sourceQuery.content ? '这条线还没有成片' : '还没有成片任务'"
+            :description="sourceQuery.content ? '左侧已带入当前内容线的口播稿，选择画幅与音色后点击「生成成片」即可开始。' : '左侧填入口播稿，选择画幅与音色，点击「生成成片」即可开始。'"
+          />
         </template>
       </Panel>
     </div>
@@ -254,6 +266,7 @@ interface Job {
   avatar_name?: string;
   driver?: string;
   source_id?: string;
+  content_id?: string;
   output_name?: string;
   srt_name?: string;
   output_url?: string;
@@ -374,7 +387,9 @@ async function reload(force = false) {
   if (!id) return;
   if (force) listLoading.value = true;
   try {
-    jobs.value = await api.get<Job[]>(`/workspaces/${id}/production/jobs`);
+    const tid = sourceQuery.value.content;
+    const qs = tid ? `?content_id=${encodeURIComponent(tid)}` : '';
+    jobs.value = await api.get<Job[]>(`/workspaces/${id}/production/jobs${qs}`);
     error.value = '';
   } catch (e) {
     error.value = e instanceof Error ? e.message : '任务列表加载失败';
@@ -442,7 +457,7 @@ async function prefillFromRoute() {
   try {
     const detail: any = await api.get(`/workspaces/${wsId}/contents/${encodeURIComponent(id)}`);
     form.title = String(detail?.title ?? form.title ?? '').slice(0, 80);
-    form.script = String(detail?.body ?? detail?.script ?? '');
+    form.script = String(detail?.script || detail?.body || '');
   } catch {
     // 带参但详情取不到时，保留 URL 上的标题，稿件由用户手动粘贴
   }

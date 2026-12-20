@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { randomUUID } from 'node:crypto';
@@ -17,12 +17,49 @@ export type JobType =
   | 'review';
 
 @Injectable()
-export class JobsService {
+export class JobsService implements OnModuleInit {
   private readonly logger = new Logger(JobsService.name);
   constructor(
     private readonly db: StorageService,
     private readonly billing: BillingService,
   ) {}
+
+  /**
+   * 启动恢复：任务执行器存在内存 registry 里，进程一重启就没了。
+   * 写进 jobs 表但没在本次进程跑完的任务会永远停在 queued/running —— 用户看到的就是
+   * 「一直在进行中，点进去也不动」。启动时把这些残留任务统一标成失败并退分，
+   * 让进度中心能把它归到「刚刚结束/失败」，而不是无限挂着。
+   * （对齐 ProductionService.onModuleInit 的成片恢复策略。）
+   */
+  onModuleInit() {
+    try {
+      const stale = this.db.all<any>(
+        "SELECT id, payload, credits, refunded, workspace_id FROM jobs WHERE status IN ('queued','running')",
+      );
+      let marked = 0;
+      for (const job of stale) {
+        let label = '任务';
+        try { label = (JSON.parse(job.payload || '{}').__label as string) || '任务'; } catch { /* 保留默认 */ }
+        const shouldRefund = Number(job.credits) > 0 && !job.refunded;
+        this.db.tx(() => {
+          this.db.run(
+            "UPDATE jobs SET status='failed', error=?, refunded=?, finished_at=? WHERE id=? AND status IN ('queued','running')",
+            '服务重启时任务中断，请重新发起。',
+            shouldRefund ? 1 : Number(job.refunded || 0),
+            now(),
+            job.id,
+          );
+          if (shouldRefund) {
+            this.billing.refund('refund', `${label} 服务重启中断自动退分`, job.credits, job.id, job.workspace_id);
+          }
+        });
+        marked += 1;
+      }
+      if (marked) this.logger.warn(`启动恢复：处理了 ${marked} 条残留任务（标失败并退分）`);
+    } catch (err) {
+      this.logger.error(`启动恢复残留任务失败：${String(err)}`);
+    }
+  }
 
   /**
    * 建任务并异步执行。执行前已扣分；失败/取消自动退分。

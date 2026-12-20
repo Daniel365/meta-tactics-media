@@ -1,20 +1,40 @@
 <script setup lang="ts">
 /**
- * 创作页顶部上下文条（docs/PIPELINE_REDESIGN.md §5.4）。
- * 显示「当前内容《×》· 选题 ✓ › 成稿 ✓ › 成片 ●」，让人一眼知道自己在流水线哪一步。
- * 有 ?content= 就锁定那条线；没有就用主推 focus。数据来自全局共享的 usePipeline（不另起轮询）。
+ * 全局流水线导航条（docs/PIPELINE_REDESIGN.md §5.4）。
+ * 顶栏下方居中的悬浮胶囊：把工作台配置的创作环节全部展示，替代左侧「创作流程」菜单。
+ * 有 ?content= 锁定该线；否则用主推 focus。数据来自共享 usePipeline（不另起轮询）。
  */
-import { STAGE_LABEL, STATE_ICON, STATE_COLOR } from '~/types/pipeline';
-import type { StageKey } from '~/types/pipeline';
+import {
+  AlertCircle, ArrowRight, ChartNoAxesCombined, Check, Circle, Clapperboard, Compass, Images,
+  Loader2, Minus, PenTool, Repeat2, Send, Star,
+} from 'lucide-vue-next';
+import type { Component } from 'vue';
+import { STAGE_LABEL, STAGE_HREF } from '~/types/pipeline';
+import type { StageKey, StageState } from '~/types/pipeline';
 
-const props = defineProps<{ stage: StageKey }>();
+const FALLBACK_STAGES: StageKey[] = ['sources', 'writing', 'production', 'cover', 'repurpose', 'distribute', 'review'];
+const PATH_STAGE: Record<string, StageKey> = {
+  '/sources': 'sources', '/writing': 'writing', '/production': 'production', '/cover': 'cover',
+  '/repurpose': 'repurpose', '/distribute': 'distribute', '/publish': 'review',
+};
+
+// 每个环节自己的图标：和侧栏/命令面板的创作流程图标一一对应。
+const STAGE_ICON: Record<StageKey, Component> = {
+  sources: Compass,
+  writing: PenTool,
+  production: Clapperboard,
+  cover: Images,
+  repurpose: Repeat2,
+  distribute: Send,
+  review: ChartNoAxesCombined,
+};
 
 const route = useRoute();
 const workspace = useWorkspace();
 const wsId = computed(() => String(workspace.value?.id ?? ''));
 const pipeline = usePipeline(wsId);
-
 const contentId = computed(() => String(route.query.content ?? ''));
+const currentStage = computed<StageKey | null>(() => PATH_STAGE[route.path] ?? null);
 
 const thread = computed(() => {
   const data = pipeline.data.value;
@@ -24,28 +44,110 @@ const thread = computed(() => {
   return data.active.find((t) => t.threadId === data.focusThreadId) ?? null;
 });
 
+/** 工作台配置的环节全部展示（不再截断到当前环节）；配置未加载时回退到全部 7 段。 */
 const cells = computed(() => {
-  const enabled = pipeline.data.value?.enabledStages ?? [];
-  const idx = enabled.indexOf(props.stage);
-  const keys = idx >= 0 ? enabled.slice(0, idx + 1) : [props.stage];
-  return keys.map((k) => ({
-    key: k,
-    label: STAGE_LABEL[k],
-    state: thread.value?.stages[k]?.state ?? 'todo',
-  }));
+  const data = pipeline.data.value;
+  const keys = data?.enabledStages?.length ? data.enabledStages : FALLBACK_STAGES;
+  return keys.map((k, i) => {
+    const cell = thread.value?.stages[k];
+    const base = cell?.href || STAGE_HREF[k];
+    const [path, query = ''] = base.split('?');
+    const params = new URLSearchParams(query);
+    const id = thread.value?.contentId || thread.value?.threadId || contentId.value;
+    if (id && !params.has('content')) params.set('content', id);
+    params.set('from', 'pipeline');
+    return {
+      key: k,
+      index: i + 1,
+      label: STAGE_LABEL[k],
+      state: (cell?.state ?? 'todo') as StageState,
+      href: `${path}?${params.toString()}`,
+    };
+  });
 });
+
+// 状态 → lucide 图标：统一线性笔画。
+const stateIcon: Record<StageState, Component> = {
+  done: Check,
+  running: Loader2,
+  failed: AlertCircle,
+  todo: Circle,
+  skipped: Minus,
+};
+
+// 状态 → 语义色 token：明暗主题自适应。
+const stateTone: Record<StageState, string> = {
+  done: 'text-success',
+  running: 'text-primary',
+  failed: 'text-destructive',
+  todo: 'text-muted',
+  skipped: 'text-muted/60',
+};
 </script>
 
 <template>
-  <div v-if="thread" class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] border border-border bg-selected/30 px-3 py-2 text-[11.5px]" data-pipeline-context>
-    <span class="font-semibold">当前内容《{{ thread.title }}》</span>
-    <span class="text-muted">·</span>
-    <template v-for="(c, i) in cells" :key="c.key">
-      <span class="inline-flex items-center gap-1" :class="STATE_COLOR[c.state]">
-        <span>{{ STATE_ICON[c.state] }}</span>{{ c.label }}
+  <nav
+    aria-label="创作流程"
+    data-pipeline-context
+    class="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-border bg-card/95 py-1.5 pl-3 pr-2 shadow-lg shadow-black/[0.06] backdrop-blur-md dark:border-border/80 dark:shadow-black/30"
+  >
+    <!-- 左：当前内容 / 总览入口 -->
+    <NuxtLink
+      to="/today"
+      class="flex min-w-0 shrink-0 items-center gap-1.5 rounded-full px-1 py-0.5 transition-colors hover:text-primary"
+      title="今天从哪开始 · 总览"
+    >
+      <Star class="h-3.5 w-3.5 shrink-0 fill-primary text-primary" aria-hidden="true" />
+      <span class="hidden shrink-0 text-[11px] text-muted-foreground md:inline">当前内容</span>
+      <span class="max-w-[10ch] truncate text-[12px] font-semibold text-foreground sm:max-w-[22ch]">
+        {{ thread ? `《${thread.title}》` : '开始第一条创作' }}
       </span>
-      <span v-if="i < cells.length - 1" class="text-muted">›</span>
-    </template>
-    <NuxtLink to="/today" class="ml-auto text-accent hover:underline">查看流水线 →</NuxtLink>
-  </div>
+    </NuxtLink>
+
+    <span class="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+
+    <!-- 中：工作台配置的全部环节，图标 + 文字胶囊；窄屏可横向滚动 -->
+    <div class="flex min-w-0 flex-1 items-center overflow-x-auto scrollbar-none">
+      <ol class="flex items-center gap-1">
+        <li v-for="c in cells" :key="c.key">
+          <NuxtLink
+            :to="c.href"
+            :aria-current="c.key === currentStage ? 'step' : undefined"
+            class="group inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[12px] transition-colors"
+            :class="c.key === currentStage
+              ? 'bg-primary font-semibold text-primary-foreground shadow-sm'
+              : 'text-foreground/75 hover:bg-secondary hover:text-foreground'"
+            :title="`前往${c.label}${c.key === currentStage ? '（当前环节）' : '，查看或重新编辑'}`"
+          >
+            <component
+              :is="STAGE_ICON[c.key]"
+              class="h-3.5 w-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span class="whitespace-nowrap">{{ c.label }}</span>
+            <component
+              :is="stateIcon[c.state]"
+              class="h-3 w-3 shrink-0"
+              :class="[
+                c.key === currentStage ? 'text-primary-foreground/85' : stateTone[c.state],
+                c.state === 'running' ? 'animate-spin' : '',
+              ]"
+              aria-hidden="true"
+            />
+          </NuxtLink>
+        </li>
+      </ol>
+    </div>
+
+    <span class="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+
+    <!-- 右：查看流水线 -->
+    <NuxtLink
+      to="/today"
+      class="hidden shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11.5px] font-medium text-primary transition-colors hover:bg-primary/10 sm:inline-flex"
+    >
+      流水线
+      <ArrowRight class="h-3 w-3" aria-hidden="true" />
+    </NuxtLink>
+  </nav>
 </template>

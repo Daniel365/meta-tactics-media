@@ -1,7 +1,6 @@
 <template>
-  <div ref="rootRef" class="relative inline-flex">
+  <div class="relative inline-flex">
     <button
-      ref="triggerRef"
       type="button"
       class="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-[12px] text-muted-foreground transition-colors hover:border-ring/50 hover:text-foreground"
       :class="hasFailed ? 'border-destructive/60 text-destructive' : ''"
@@ -17,30 +16,22 @@
         class="inline-flex min-w-[17px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] leading-[17px] text-primary-foreground"
         :class="hasFailed ? 'bg-destructive text-destructive-foreground' : ''"
       >{{ runningCount }}</span>
-      <span v-else-if="focusLabel" class="h-1.5 w-1.5 rounded-full" :class="dotClass" />
+      <span v-else-if="focus" class="h-1.5 w-1.5 rounded-full" :class="dotClass" />
     </button>
 
-    <Transition
-      enter-active-class="transition duration-150 ease-out"
-      enter-from-class="translate-y-1 opacity-0"
-      leave-active-class="transition duration-100 ease-in"
-      leave-to-class="translate-y-1 opacity-0"
+    <SideDrawer
+      v-model="open"
+      size="lg"
+      storage-key="progress-center"
+      title="任务进度"
+      :description="`${runningCount} 个进行中 · ${focus?.stepProgress ?? '—'}`"
+      :padded="false"
     >
-      <div
-        v-if="open"
-        class="absolute right-0 top-[calc(100%+8px)] z-[80] w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
-      >
-        <header class="flex items-center justify-between border-b border-border px-3.5 py-2.5">
-          <div class="grid gap-0.5">
-            <strong class="text-[13px] font-semibold">任务进度</strong>
-            <span class="text-[11px] text-muted-foreground">{{ runningCount }} 个进行中 · {{ focus?.stepProgress ?? '—' }}</span>
-          </div>
-          <div class="flex items-center gap-1">
-            <button type="button" class="rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground" @click="refreshAll">刷新</button>
-            <button type="button" class="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground" aria-label="关闭" @click="close"><X class="h-3.5 w-3.5" /></button>
-          </div>
-        </header>
+      <template #header-extra>
+        <button type="button" class="rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground" data-progress-refresh @click="refreshAll">刷新</button>
+      </template>
 
+      <div data-progress-center-drawer>
         <!-- ① 当前位置卡：进面板先看这条，不用在任务列表里翻 -->
         <section class="border-b border-border px-3.5 py-3">
           <template v-if="focus">
@@ -84,12 +75,22 @@
             <div v-for="task in runningTasks" :key="task.key" class="grid gap-1 rounded-lg border border-border/70 px-2 py-1.5">
               <div class="flex items-center gap-2">
                 <component :is="kindConfig(task.type).icon" class="h-3.5 w-3.5 shrink-0" :class="kindConfig(task.type).color" />
-                <p class="min-w-0 flex-1 truncate text-[12px]">{{ task.name }}</p>
+                <button
+                  v-if="taskHref(task)"
+                  type="button"
+                  class="min-w-0 flex-1 truncate text-left text-[12px] hover:text-primary hover:underline"
+                  :title="taskHref(task)"
+                  @click="goTask(task)"
+                >{{ task.name }}</button>
+                <p v-else class="min-w-0 flex-1 truncate text-[12px]">{{ task.name }}</p>
+                <span class="shrink-0 font-mono text-[10px] text-muted-foreground">{{ statusLabel(task.status) }}</span>
                 <button v-if="isRunning(task.status) && task.cancellable" type="button" class="rounded p-0.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :aria-label="`取消 ${task.name}`" @click="cancel(task)"><X class="h-3 w-3" /></button>
               </div>
               <div class="flex items-center gap-2">
                 <div class="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
-                  <div class="h-full rounded-full transition-all" :class="[barColor(task.status, task.type), task.progress == null && 'animate-pulse']" :style="{ width: `${task.progress == null ? 100 : task.progress}%` }" />
+                  <!-- 没有真实百分比时用不确定进度条（来回滑动），不要画成误导性的满格 -->
+                  <div v-if="task.progress == null" class="indeterminate-bar h-full w-1/3 rounded-full" :class="barColor(task.status, task.type)" />
+                  <div v-else class="h-full rounded-full transition-all" :class="barColor(task.status, task.type)" :style="{ width: `${task.progress}%` }" />
                 </div>
                 <span class="w-8 shrink-0 text-right font-mono text-[10px] text-muted-foreground">{{ task.progress == null ? '…' : `${Math.round(task.progress)}%` }}</span>
               </div>
@@ -125,7 +126,7 @@
           <Empty mark="务" title="暂时没有任务" description="导入素材、成稿分析或成片渲染时，进度会在这里汇总。" />
         </div>
       </div>
-    </Transition>
+    </SideDrawer>
   </div>
 </template>
 
@@ -167,8 +168,6 @@ const { pending } = useProgressCenter();
 const pipeline = usePipeline(wsId);
 
 const open = ref(false);
-const rootRef = ref<HTMLElement | null>(null);
-const triggerRef = ref<HTMLButtonElement | null>(null);
 const tasks = ref<UnifiedTask[]>([]);
 const prodJobs = ref<any[]>([]);
 const jobs = ref<any[]>([]);
@@ -342,21 +341,27 @@ const close = () => { open.value = false; pending.value = false; };
 const toggle = () => { open.value ? close() : (open.value = true, pending.value = false, void refresh()); };
 const goNext = () => { const href = focus.value?.nextHref; open.value = false; if (href) navigateTo(href); };
 const doSkip = async () => { if (focus.value) { await pipeline.skip(focus.value.threadId, 'repurpose'); await refreshAll(); } };
-const taskHref = (task: UnifiedTask) => task.threadId && task.stage ? `${STAGE_HREF[task.stage]}?content=${task.threadId}&from=progress` : '';
+const taskHref = (task: UnifiedTask) => {
+  if (task.threadId && task.stage) return `${STAGE_HREF[task.stage]}?content=${task.threadId}&from=progress`;
+  // 没有 contentId 的孤儿 job（如按主题原创）：至少回到对应创作环节，不让整条变成死路
+  return task.stage ? STAGE_HREF[task.stage] : '';
+};
 const goTask = (task: UnifiedTask) => { const href = taskHref(task); open.value = false; if (href) navigateTo(href); };
 
-const onPointer = (e: MouseEvent) => { if (open.value && rootRef.value && !rootRef.value.contains(e.target as Node)) close(); };
+/**
+ * 抽屉由 SideDrawer 的遮罩/Esc 负责关闭，这里不再做「点外面关闭」。
+ * 旧下拉窗时期的 document.mousedown 监听在 Teleport 到 body 后会把抽屉内所有点击
+ * 误判为「点外面」（抽屉不在 rootRef 内），导致点一下就收起、任务名点不动。
+ */
 const onOpenEvent = () => { open.value = true; pending.value = false; void refresh(); };
 
 let timer: ReturnType<typeof setInterval> | null = null;
 onMounted(() => {
-  document.addEventListener('mousedown', onPointer);
   window.addEventListener(PROGRESS_CENTER_OPEN_EVENT, onOpenEvent);
   void refresh();
   timer = setInterval(() => { if (typeof document !== 'undefined' && document.hidden) return; void refresh(); }, 3000);
 });
 onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', onPointer);
   window.removeEventListener(PROGRESS_CENTER_OPEN_EVENT, onOpenEvent);
   if (timer) clearInterval(timer);
 });

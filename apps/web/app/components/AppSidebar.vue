@@ -31,6 +31,25 @@
 
     <!-- 导航：数据驱动，菜单树单一真源在 ~/lib/nav-config.ts -->
     <nav class="flex-1 overflow-y-auto overflow-x-hidden px-1.5 py-2.5 scrollbar-none" aria-label="主导航">
+      <!-- 置顶独立入口：今天从哪开始（首页总览），始终排在所有分组之上 -->
+      <button
+        v-for="item in pinnedNav"
+        :key="item.key"
+        type="button"
+        :title="collapsed ? item.label : undefined"
+        :class="navClass(item)"
+        :aria-current="isActive(item) ? 'page' : undefined"
+        @click="go(item)"
+      >
+        <component
+          v-if="navIcon(item.icon)"
+          :is="navIcon(item.icon)!"
+          class="h-4 w-4 shrink-0"
+          :class="isActive(item) ? 'opacity-100' : 'opacity-65'"
+          :style="!collapsed && item.icon === 'star' ? { transform: 'translateY(-1.5px)' } : undefined"
+        />
+        <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
+      </button>
       <template v-for="group in navSections" :key="group.key">
         <!-- 组标题：点标题折叠 / 展开；收起态没有组标题，折叠状态不可见也不可操作 -->
         <button
@@ -209,8 +228,11 @@ const stageOn = (key: string) => {
 const nav = useNavState();
 onMounted(() => nav.load());
 
-const navSections = computed(() => NAV_TREE.filter((n) => n.children?.length));
-const navFooter = computed(() => NAV_TREE.filter((n) => n.path && !n.children?.length));
+/** 置顶独立入口：今天从哪开始（首页总览），始终排在所有分组之上 */
+const pinnedNav = computed(() => NAV_TREE.filter((n) => n.pinned));
+/** 创作流程已提升为顶栏常驻居中条，侧栏不再重复一条「创作流程」菜单 */
+const navSections = computed(() => NAV_TREE.filter((n) => n.children?.length && n.key !== 'flow' && !n.pinned));
+const navFooter = computed(() => NAV_TREE.filter((n) => n.path && !n.children?.length && !n.pinned));
 
 /** 阶段开关过滤：关掉的阶段整条不出现 */
 const visibleChildren = (group: NavNode) => (group.children ?? []).filter((item) => !item.stage || stageOn(item.stage));

@@ -153,7 +153,10 @@ export class PipelineService {
   getThreads(workspaceId: string, opts: { includeReview?: boolean; archived?: boolean; limit?: number } = {}) {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const active = this.content.listThreads(workspaceId, { includeArchived: false, includeTrash: false, limit });
-    const trash = this.content.listThreads(workspaceId, { includeArchived: true, includeTrash: true, limit });
+    // listThreads 的 include* 是「不过滤」而非「只取」：includeArchived/Trash:true 会返回全部线。
+    // 回收区必须只显示真正归档或软删的线，否则恢复后 archived_at/deleted_at 清空仍留在回收区。
+    const trash = this.content.listThreads(workspaceId, { includeArchived: true, includeTrash: true, limit })
+      .filter((t) => !!t.archived_at || !!t.deleted_at);
     const activeItems = this.itemsOf(workspaceId, active);
     const trashItems = this.itemsOf(workspaceId, trash);
 
@@ -225,11 +228,15 @@ export class PipelineService {
     return m ? Number(m[1]) : 0;
   }
 
-  /** 主推：用户钉住的优先 → 有失败/断链的排前（P2 error 汇总）→ 最靠后推进的一条 */
+  /** 主推：用户钉住的优先 → 有失败/断链的排前（P2 error 汇总）→ 最靠后推进的一条
+   *  自动选择时跳过已完成线（currentStage===null）：一条线走完即让位给下一条进行中的线；
+   *  全完成时才回落到最新完成的一条，供顶栏显示「全部完成」汇总态。 */
   private pickFocus(items: ThreadItem[]): string | null {
     if (!items.length) return null;
+    const incomplete = items.filter((i) => i.currentStage !== null);
+    const pool = incomplete.length ? incomplete : items;
     const needsAttention = (i: ThreadItem) => i.status === 'error' || i.currentState === 'failed';
-    const sorted = [...items].sort((a, b) => {
+    const sorted = [...pool].sort((a, b) => {
       const ea = needsAttention(a) ? 1 : 0;
       const eb = needsAttention(b) ? 1 : 0;
       if (eb !== ea) return eb - ea;
@@ -239,6 +246,58 @@ export class PipelineService {
       return b.updatedAt.localeCompare(a.updatedAt);
     });
     return sorted[0].threadId;
+  }
+
+  /**
+   * 标记「选题」段完成（与成稿页「保存定稿」同一条判据路径：只改主表字段，进度由 recomputeProgress 推）。
+   * 入口：选题页抽屉点「带入成稿改写 →」。
+   *
+   * - 有 threadId 且线存在 → 复用该线（/today 新建的空线场景），不新建；
+   * - 没有 threadId → 按 sourceId 找已有线，找不到再建一条；
+   * - 把 source_id / source_origin / title 写进主表，calcSources 即判 done；
+   * - 设为主推，顶栏上下文条随即停在「成稿」。
+   */
+  completeSource(
+    workspaceId: string,
+    dto: { threadId?: string; sourceId?: string; title?: string },
+  ): { ok: true; threadId: string; title: string } | { ok: false; message: string } {
+    const sourceId = String(dto?.sourceId ?? '').trim();
+    const title = String(dto?.title ?? '').trim();
+    const threadId = String(dto?.threadId ?? '').trim();
+
+    // 只复用「还是空线」或「本来就是这条素材」的线：不覆盖一条已有稿件/别的来源的线
+    let t = threadId ? this.content.getThreadIn(workspaceId, threadId) : undefined;
+    if (t && t.source_id && sourceId && t.source_id !== sourceId) t = undefined;
+    if (t && String(t.body ?? '').trim()) t = undefined;
+    if (!t && sourceId) {
+      t = this.content.listThreads(workspaceId, { limit: 200 })
+        .find((x) => x.source_id === sourceId);
+    }
+    if (!t) {
+      if (!sourceId && !title) return { ok: false, message: '缺少素材信息' };
+      const id = this.content.ensureThread(workspaceId, {
+        sourceId, title, sourceOrigin: sourceId ? 'source' : 'manual',
+      });
+      t = this.content.getThreadIn(workspaceId, id);
+    }
+    if (!t) return { ok: false, message: '内容线不存在' };
+
+    const origin = String(t.source_origin ?? '') || (sourceId ? 'source' : 'manual');
+    this.content.patchThread(t.id, workspaceId, {
+      source_id: sourceId || t.source_id,
+      source_origin: origin,
+      title: title || t.title,
+    });
+    this.setFocus(workspaceId, t.id);
+    const after = this.content.getThreadIn(workspaceId, t.id);
+    return { ok: true, threadId: t.id, title: after?.title ?? title };
+  }
+
+  /** 新建一条空流水线并设为主推：停在「选题」段，供 /today「新建流水线」入口调用。 */
+  create(workspaceId: string, title = ''): { ok: true; threadId: string } {
+    const threadId = this.content.createBlankThread(workspaceId, String(title ?? '').trim());
+    this.setFocus(workspaceId, threadId);
+    return { ok: true, threadId };
   }
 
   setFocus(workspaceId: string, threadId: string) {
@@ -275,6 +334,31 @@ export class PipelineService {
     if (!t) return { ok: false, message: '内容线不存在' };
     this.content.setThreadFlags(threadId, workspaceId, { archivedAt: '', deletedAt: '' });
     return { ok: true };
+  }
+
+  /** 硬删除（回收区彻底删除）：连带清掉 progress，不碰其它表 */
+  remove(workspaceId: string, threadId: string) {
+    const t = this.content.getThreadIn(workspaceId, threadId);
+    if (!t) return { ok: false, message: '内容线不存在' };
+    this.content.removeThread(threadId, workspaceId);
+    if (this.focusId(workspaceId) === threadId) this.setFocus(workspaceId, '');
+    return { ok: true };
+  }
+
+  /** 批量操作：逐条走与单条相同的校验/副作用，返回成功与失败清单 */
+  batch(workspaceId: string, action: 'archive' | 'restore' | 'delete', threadIds: string[]) {
+    const ids = Array.from(new Set((threadIds ?? []).map((x) => String(x ?? '')).filter(Boolean)));
+    const done: string[] = [];
+    const failed: { threadId: string; message: string }[] = [];
+    const fn = action === 'archive' ? this.archive.bind(this)
+      : action === 'restore' ? this.restore.bind(this)
+      : this.remove.bind(this);
+    for (const threadId of ids) {
+      const r = fn(workspaceId, threadId);
+      if (r?.ok === false) failed.push({ threadId, message: r.message ?? '操作失败' });
+      else done.push(threadId);
+    }
+    return { ok: true, action, done, failed, total: ids.length };
   }
 
   /** 启动/接口触发：按主表重算一遍进度表，返回真正修复的漂移条数（P2-②） */

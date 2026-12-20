@@ -215,8 +215,9 @@ export class ProductionService implements OnModuleInit {
     return this.detail(workspaceId, id);
   }
 
-  list(workspaceId: string) {
-    const rows = this.content.listProductionJobs(workspaceId, 100) as JobRow[];
+  list(workspaceId: string, contentId?: string) {
+    // 带 contentId 时只列这条内容线的成片（含 runs 历史）；不带时沿用全工作台列表
+    const rows = this.content.listProductionJobs(workspaceId, 100, contentId) as JobRow[];
     return rows.map((r) => this.serialize(r));
   }
 
@@ -240,6 +241,7 @@ export class ProductionService implements OnModuleInit {
       avatar_name: r.avatar_name || undefined,
       driver: r.driver || undefined,
       source_id: r.source_id || undefined,
+      content_id: (r as any).content_id || undefined,
       output_name: r.output_name || undefined,
       srt_name: r.srt_name || undefined,
       output_url: r.status === 'success' ? `/api/workspaces/${r.workspace_id}/production/output/${r.output_name}` : undefined,

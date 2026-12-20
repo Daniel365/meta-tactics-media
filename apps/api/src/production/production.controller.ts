@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, Param, Post, Req, Res,
+  Body, Controller, Delete, Get, Param, Post, Query, Req, Res,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import * as fs from 'node:fs';
@@ -15,8 +15,8 @@ export class ProductionController {
   }
 
   @Get('jobs')
-  list(@Param('id') id: string) {
-    return this.svc.list(id);
+  list(@Param('id') id: string, @Query('content_id') contentId?: string, @Query('thread_id') threadId?: string) {
+    return this.svc.list(id, contentId || threadId || undefined);
   }
 
   @Get('jobs/:jobId')

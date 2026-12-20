@@ -128,7 +128,7 @@ const toggleCollapse = () => {
 };
 
 const STAGE_MAP: Record<string, string> = {
-  '/today': '最强编导',
+  '/today': '今天从哪开始',
   '/sources': '选题',
   '/writing': '成稿',
   '/library': '成稿',
@@ -143,7 +143,7 @@ const STAGE_MAP: Record<string, string> = {
   '/styles': 'IP 风格',
   '/production': '成片',
 };
-const title = computed(() => STAGE_MAP[route.path] ?? '最强编导');
+const title = computed(() => STAGE_MAP[route.path] ?? '今天从哪开始');
 
 const scrollTop = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 const onScroll = () => {

@@ -1,8 +1,8 @@
 <template>
   <div class="page-stack">
-    <PageHeader :eyebrow="todayLabel" title="最强编导" description="从选题开始，或接着完成上次的项目。" size="lg">
+    <PageHeader :eyebrow="todayLabel" title="今天从哪开始" description="从选题开始，或接着完成上次的项目。" size="lg">
       <template #actions>
-        <Button variant="primary" size="lg" @click="navigateTo('/writing')"><Plus class="h-4 w-4" />开始新创作</Button>
+        <Button variant="primary" size="lg" :disabled="creating" @click="startNewPipeline"><Plus class="h-4 w-4" />{{ creating ? '新建中…' : '新建流水线' }}</Button>
       </template>
     </PageHeader>
 
@@ -45,6 +45,8 @@
       @skip="pipeline.skip"
       @archive="pipeline.archive"
       @restore="pipeline.restore"
+      @remove="pipeline.remove"
+      @batch="(p) => pipeline.batch(p.action, p.threadIds)"
     />
     <Panel v-else title="工作台" description="加载流水线中…">
       <SkeletonRows :count="3" />
@@ -92,6 +94,26 @@ const pick = computed(() => (sources.value.length ? sources.value[pickIndex.valu
 
 const rotatePick = () => { if (sources.value.length) pickIndex.value += 1; };
 const doSearch = () => { if (keyword.value.trim()) navigateTo(`/sources?q=${encodeURIComponent(keyword.value.trim())}`); };
+
+/** 新建流水线：建一条停在「选题」段的空线并设为主推，跳选题页从第一步开始 */
+const creating = ref(false);
+const startNewPipeline = async () => {
+  if (creating.value) return;
+  creating.value = true;
+  try {
+    const threadId = await pipeline.create();
+    if (threadId) {
+      notify('已新建流水线，从选题开始');
+      await navigateTo(`/sources?content=${encodeURIComponent(threadId)}&from=pipeline`);
+    } else {
+      notify('新建流水线失败，请重试');
+    }
+  } catch (e: any) {
+    notify(e?.message ?? '新建流水线失败');
+  } finally {
+    creating.value = false;
+  }
+};
 
 const load = async () => {
   const ws = await ensureWorkspace();

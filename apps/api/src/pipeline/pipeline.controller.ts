@@ -21,6 +21,25 @@ export class PipelineController {
     return this.svc.getSummary(id);
   }
 
+  /** 新建一条空流水线（停在「选题」段）并设为主推 */
+  @Post('create')
+  create(@Param('id') id: string, @Body() body: { title?: string }) {
+    return this.svc.create(id, String(body?.title ?? ''));
+  }
+
+  /** 选题页「带入成稿改写 →」：把这条素材/选题立项写进主表并设为主推，选题段据此判 done */
+  @Post('complete-source')
+  completeSource(
+    @Param('id') id: string,
+    @Body() body: { threadId?: string; sourceId?: string; title?: string },
+  ) {
+    return this.svc.completeSource(id, {
+      threadId: body?.threadId,
+      sourceId: body?.sourceId,
+      title: body?.title,
+    });
+  }
+
   /** 钉住主推线 */
   @Post('focus')
   focus(@Param('id') id: string, @Body() body: { threadId?: string }) {
@@ -41,6 +60,22 @@ export class PipelineController {
   @Post(':threadId/restore')
   restore(@Param('id') id: string, @Param('threadId') threadId: string) {
     return this.svc.restore(id, threadId);
+  }
+
+  /** 硬删除单条（回收区用） */
+  @Post(':threadId/delete')
+  remove(@Param('id') id: string, @Param('threadId') threadId: string) {
+    return this.svc.remove(id, threadId);
+  }
+
+  /** 批量归档 / 恢复 / 删除 */
+  @Post('batch')
+  batch(@Param('id') id: string, @Body() body: { action?: string; threadIds?: string[] }) {
+    const action = String(body?.action ?? '') as 'archive' | 'restore' | 'delete';
+    if (!['archive', 'restore', 'delete'].includes(action)) {
+      return { ok: false, message: '无效的批量操作' };
+    }
+    return this.svc.batch(id, action, Array.isArray(body?.threadIds) ? body.threadIds : []);
   }
 
   /** 按主表重算进度表，修正漂移 */

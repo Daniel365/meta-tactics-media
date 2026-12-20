@@ -228,6 +228,17 @@
   }
 }
 
+/* 不确定进度条：没有真实百分比时来回滑动，避免画成误导性的满格/静止条。
+   ProgressCenter 的 job 类任务（提取全文/成稿等）与素材抽屉的全文提取共用。 */
+@keyframes indeterminate-slide {
+  0%   { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+.indeterminate-bar {
+  animation: indeterminate-slide 1.4s ease-in-out infinite;
+  will-change: transform;
+}
+
 /* 页面纵向节奏 */
 @utility page-stack {
   display: grid;

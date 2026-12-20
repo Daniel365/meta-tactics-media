@@ -16,7 +16,6 @@
     <SkillQuickPicker v-model="skillPickerOpen" surface="writing" size="sm" @manage="skillManagerOpen = true" />
     <SkillManagerDrawer v-model="skillManagerOpen" focus-surface="writing" />
 
-    <PipelineContextBar stage="writing" />
     <StageNotice v-if="!stageOn" index="02" label="成稿" />
 
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border bg-selected/40 px-3.5 py-2.5">
@@ -157,12 +156,12 @@
 
           <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
             <Button variant="primary" :disabled="!result || !canFinal" @click="saveFinal">保存定稿</Button>
-            <Button :disabled="!result?.content_id" data-inline-publish @click="openPublish"><Send class="h-3.5 w-3.5" />一键发布</Button>
-            <Button :disabled="!result" @click="navigateTo('/repurpose')">进入一稿多吃 →</Button>
+            <Button :disabled="!result?.content_id || !canFinal" data-inline-publish @click="continueFlow('publish')"><Send class="h-3.5 w-3.5" />一键发布</Button>
+            <Button :disabled="!result || !canFinal" @click="continueFlow('repurpose')">进入一稿多吃 →</Button>
             <Button
               variant="outline"
-              :disabled="!result?.content_id"
-              @click="navigateTo(`/production?content=${encodeURIComponent(result.content_id)}&source=writing&title=${encodeURIComponent(String(result.title ?? displayTitle))}`)"
+              :disabled="!result?.content_id || !canFinal"
+              @click="continueFlow('production')"
             >去成片 →</Button>
             <span v-if="result && !canFinal" class="text-[11.5px] text-danger" data-final-blocked>有必拦项，先按建议改完再定稿</span>
             <span v-else-if="!result" class="text-[11.5px] text-muted">生成结果后可定稿</span>
@@ -345,6 +344,8 @@ const modeLabelOf = (m: string) => (m === 'rewrite' ? '单篇改写' : m === 'or
  */
 const payload = (variants = false) => ({
   mode: mode.value,
+  // 从 /today「新建流水线」进来时带 content=：把新生成的成稿写回这条空线，避免重复建线
+  content_id: String(route.query.content ?? '') || undefined,
   source_id: sourceMode.value === 'existing' ? pickedContent.value : undefined,
   text: draftText.value,
   topic: topic.value,
@@ -490,14 +491,35 @@ const applyReplace = async ({ index, length, replacement }: { index: number; len
   await compliancePanel.value?.run();
 };
 
-const saveFinal = async () => {
-  if (!result.value?.content_id) return notify('定稿已保存');
+/**
+ * 定稿落库：写一条 revisions 把 status 置为 final，流水线的「成稿」段据此判 done。
+ * 以前只有点「保存定稿」才落库；点「一键发布 / 进入一稿多吃 / 去成片」同样是往下走，
+ * 这条稿子已经被后续环节消费了，理应一并标记为完成。所以三个出口都先静默定稿。
+ * silent=true 时不弹「已保存定稿版本」，避免往下走时被提示打断。
+ */
+const finalize = async (silent = false): Promise<boolean> => {
+  if (!result.value?.content_id) return false;
+  if (result.value.status === 'final') return true;
+  if (!canFinal.value) return false; // 有必拦项时不绕过违禁词门禁
   try {
     await api.post(`/workspaces/${workspace.value.id}/contents/${result.value.content_id}/revisions`, { body: result.value.body, label: '定稿' });
-    notify('已保存定稿版本');
+    result.value.status = 'final';
+    if (!silent) notify('已保存定稿版本');
+    return true;
   } catch (e: any) {
-    notify(e.message ?? '保存失败');
+    if (!silent) notify(e.message ?? '保存失败');
+    return false;
   }
+};
+const saveFinal = () => finalize();
+
+/** 往下走的三个出口：先静默定稿，再执行各自动作 */
+const continueFlow = async (target: 'publish' | 'repurpose' | 'production') => {
+  if (!result.value) return;
+  await finalize(true);
+  if (target === 'publish') return openPublish();
+  if (target === 'repurpose') return navigateTo(`/repurpose?content=${encodeURIComponent(result.value.content_id)}&from=writing`);
+  return navigateTo(`/production?content=${encodeURIComponent(result.value.content_id)}&source=writing&title=${encodeURIComponent(String(result.value.title ?? displayTitle))}`);
 };
 
 /**
@@ -564,6 +586,25 @@ const loadRouteSource = async () => {
       draftText.value = text;
       sourceHint.value = '已按选题包带入开场钩子与分镜，可直接改写。';
     }
+  }
+
+  // 从流水线上下文条点回成稿：按 content 把那条稿子载入结果区，直接可重新编辑
+  const contentId = String(route.query.content ?? '');
+  if (contentId) {
+    try {
+      const full = await api.get(`/workspaces/${id}/contents/${encodeURIComponent(contentId)}`);
+      // 空线（新建流水线停在选题段，尚无稿件）不载入结果区，按空稿开始写。
+      // 判据只看正文是否非空：有标题但没正文（选题立项后的线）不能伪装成已有稿件。
+      if (String(full?.body ?? '').trim()) {
+        result.value = { title: full.title, body: full.body, content_id: full.id ?? full.content_id ?? contentId };
+        draftText.value = full.source_text ?? '';
+        sourceHint.value = `已从流水线载入稿件《${full.title}》，可直接编辑定稿。`;
+        resultView.value = 'edit';
+      } else {
+        topic.value = String(full?.title ?? '').trim();
+        sourceHint.value = '新流水线已创建，从选题开始写稿。';
+      }
+    } catch { /* 稿件不存在时按空稿处理，不阻塞页面 */ }
   }
 
   const sid = String(route.query.source ?? '');

@@ -2,7 +2,6 @@
   <div class="page-stack">
     <PageHeader title="视频封面" description="从口播文稿或 MP4 提炼标题，选人物和画幅，生成后可修改或下载。" />
 
-    <PipelineContextBar stage="cover" />
     <StageNotice v-if="!stageOn" index="04" label="视频封面" />
 
     <form class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,460px)]" novalidate @submit.prevent="generate">
@@ -12,14 +11,17 @@
           <p class="text-[11.5px] leading-relaxed text-muted">选已保存的稿件，或直接粘贴本期文稿；MP4 可选，只上传视频时读取开头最多 90 秒口播。</p>
 
           <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
-            <label for="cover-content">母稿</label>
+            <label for="cover-content">
+              母稿
+              <span v-if="fromContentId" class="ml-1 text-[11px] font-normal text-accent">· 已按当前内容线带入</span>
+            </label>
             <Select v-model="pickedContent">
               <option value="">不导入，使用下方粘贴文稿</option>
               <option v-for="c in contents" :key="c.id" :value="c.id">{{ c.title }}</option>
             </Select>
           </div>
           <p v-if="pickedContent" class="rounded-[8px] bg-selected/40 px-2.5 py-1.5 text-[11.5px] text-muted" data-script-source>
-            已带入「{{ contents.find((c) => c.id === pickedContent)?.title ?? '母稿' }}」正文，生成标题与封面都以这份文稿为准。
+            已带入「{{ contents.find((c) => c.id === pickedContent)?.title ?? '母稿' }}」正文，生成标题与封面都以这份文稿为准；画幅 / 清晰度 / 模型走工作台默认，无需另配。
           </p>
 
           <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
@@ -113,30 +115,54 @@
 
       <section aria-label="封面结果" class="grid content-start gap-3 rounded-[12px] border border-border bg-card px-4 py-4 sm:px-5">
         <div class="grid gap-0.5">
-          <h2 class="text-[14px] font-semibold">封面结果</h2>
-          <p class="text-[11.5px] text-muted">生成后的封面在此预览与下载。</p>
+          <h2 class="text-[14px] font-semibold">{{ activeContentId ? '这条线的封面' : '未挂线封面' }}</h2>
+          <p class="text-[11.5px] text-muted">{{ activeContentId ? '只显示当前内容线的封面生成批次，按批次预览与下载。' : '当前没有锁定内容线：下面是整个工作台的封面生成批次。选一份母稿或从流水线进入可只看某条线。' }}</p>
+        </div>
+        <div v-if="!activeContentId" class="rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted" data-result-scope>
+          正在查看全工作台的封面（未按内容线过滤）。
+          <NuxtLink to="/today" class="font-medium text-primary underline-offset-2 hover:underline">去流水线选一条内容线 →</NuxtLink>
         </div>
         <SkeletonCards v-if="showCoversSkeleton" :count="2" :ratio="ratio" />
         <template v-else>
-          <div v-if="covers.length" class="grid gap-3">
-            <article v-for="c in covers" :key="c.id" class="grid gap-2 rounded-[12px] border border-border p-3">
-              <div class="mx-auto w-full max-w-[240px] overflow-hidden rounded-[10px] border border-border bg-gradient-to-br from-accent/15 to-selected" :class="aspectClass(normalizeRatio(String(c.ratio ?? '')))">
-                <img v-if="coverSrc(c)" :src="coverSrc(c)" :alt="c.title || '封面'" class="block h-full w-full object-cover" data-cover-image />
-                <div v-else class="grid h-full place-items-center">
-                  <div class="grid gap-1 px-4 text-center">
-                    <strong class="font-serif text-[15px] font-bold leading-snug">{{ c.title }}</strong>
-                    <small class="text-[11px] text-muted">{{ c.focus || '早期占位记录，重新生成可得图片' }}</small>
+          <div v-if="coverRuns.length" class="grid gap-3">
+            <article v-for="run in coverRuns" :key="run.run_id || run.id" class="grid gap-2.5 rounded-[12px] border border-border p-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="grid min-w-0 gap-0.5">
+                  <strong class="truncate text-[13px] font-semibold">{{ run.title || '封面批次' }}</strong>
+                  <small class="text-[11px] text-muted">
+                    <template v-if="run.created_at">{{ fmtCoverTime(run.created_at) }} · </template>{{ run.images.length }} 张
+                    <template v-if="run.model"> · {{ run.model }}</template>
+                  </small>
+                </div>
+                <Badge v-if="run.content_id" tone="muted">线 {{ run.content_id.slice(0, 8) }}</Badge>
+              </div>
+              <div v-if="run.status === 'failed'" class="rounded-[8px] border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-[11.5px] text-destructive">{{ run.error || '封面生成失败' }}</div>
+              <div class="grid gap-3 sm:grid-cols-2">
+                <div v-for="c in run.images" :key="c.id" class="grid gap-2">
+                  <div class="mx-auto w-full max-w-[240px] overflow-hidden rounded-[10px] border border-border bg-gradient-to-br from-accent/15 to-selected" :class="aspectClass(normalizeRatio(String(c.ratio ?? '')))">
+                    <img v-if="coverSrc(c)" :src="coverSrc(c)" :alt="c.title || '封面'" class="block h-full w-full object-cover" data-cover-image />
+                    <div v-else class="grid h-full place-items-center">
+                      <div class="grid gap-1 px-4 text-center">
+                        <strong class="font-serif text-[15px] font-bold leading-snug">{{ c.title }}</strong>
+                        <small class="text-[11px] text-muted">{{ c.focus || '早期占位记录，重新生成可得图片' }}</small>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <Badge tone="muted">{{ c.ratio }} · {{ ratioPixels(c.ratio) }}<template v-if="c.resolution"> · {{ c.resolution }}</template><template v-if="c.model"> · {{ c.model }}</template></Badge>
+                    <Badge v-if="c.caption" tone="muted">{{ c.caption }}</Badge>
+                    <Button size="sm" :data-cover-download="c.id" @click="downloadCover(c)">{{ coverSrc(c) ? '下载' : '下载（无图片）' }}</Button>
                   </div>
                 </div>
               </div>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Badge tone="muted">{{ c.ratio }} · {{ ratioPixels(c.ratio) }}<template v-if="c.resolution"> · {{ c.resolution }}</template><template v-if="c.model"> · {{ c.model }}</template></Badge>
-                <Badge v-if="c.caption" tone="muted">{{ c.caption }}</Badge>
-                <Button size="sm" :data-cover-download="c.id" @click="downloadCover(c)">{{ coverSrc(c) ? '下载' : '下载（无图片）' }}</Button>
-              </div>
             </article>
           </div>
-          <Empty v-else mark="封" title="还没有生成封面" description="左侧选好内容参考、标题、人物与画幅后，点击「生成封面」。" />
+          <Empty
+            v-else
+            mark="封"
+            :title="activeContentId ? '这条线还没有封面' : '还没有生成封面'"
+            :description="activeContentId ? '左侧已带入当前内容线的文稿，选好标题、人物与画幅后点击「生成封面」即可。' : '左侧选好内容参考、标题、人物与画幅后，点击「生成封面」。'"
+          />
         </template>
       </section>
     </form>
@@ -214,6 +240,8 @@ const videoInput = ref<HTMLInputElement>();
 const portraitInput = ref<HTMLInputElement>();
 const scriptText = ref('');
 const pickedContent = ref('');
+/** 结果区跟随的内容线：URL 带的 ?content= 优先，其次是用户在母稿下拉里选中的那份稿件 */
+const activeContentId = computed(() => fromContentId.value || pickedContent.value);
 const titleMode = ref('ai');
 const titles = ref<string[]>([]);
 const coverTitle = ref('');
@@ -266,10 +294,22 @@ const titleCount = computed(() => {
   const n = Number(coverRules.value?.title_count ?? 5);
   return Math.max(1, Math.min(10, Number.isFinite(n) ? n : 5));
 });
-/** 内容参考与标题生成共用同一份文稿：选了母稿就以母稿正文为准 */
+/** 内容参考与标题生成共用同一份文稿：选母稿后按详情接口拉回正文（列表只有 excerpt，没有 body） */
+const pickedBody = ref('');
+watch(pickedContent, async (id) => {
+  pickedBody.value = '';
+  if (!id) return;
+  try {
+    const full = await api.get(`/workspaces/${workspace.value?.id}/contents/${id}`);
+    pickedBody.value = String(full?.body ?? '');
+  } catch { /* 详情拉不到时回落 excerpt，不阻塞手填 */ }
+}, { immediate: true });
 const resolvedScript = computed(() => {
   const pasted = String(scriptText.value ?? '').trim();
-  return pasted || String((contents.value.find((c) => c.id === pickedContent.value) as any)?.body ?? '').trim();
+  if (pasted) return pasted;
+  if (pickedBody.value.trim()) return pickedBody.value.trim();
+  const c = contents.value.find((x) => x.id === pickedContent.value) as any;
+  return String(c?.body ?? c?.excerpt ?? '').trim();
 });
 
 const ratioPixels = (key: string) => {
@@ -281,11 +321,48 @@ const pickPortrait = ref('');
 const portraits = ref<any[]>([]);
 const covers = ref<any[]>([]);
 const contents = ref<any[]>([]);
+/** 结果按「生成批次(run_id)」分组：一次生成的多比例图放在同一批里 */
+const coverRuns = computed(() => {
+  const groups: any[] = [];
+  const byKey = new Map<string, any>();
+  for (const c of covers.value) {
+    const key = String(c.run_id || c.project_id || c.id || '');
+    let g = byKey.get(key);
+    if (!g) {
+      g = { run_id: c.run_id, id: c.project_id || key, content_id: c.content_id || '', title: c.title || '封面批次', status: c.status || 'success', error: c.error || '', model: c.model || '', created_at: c.created_at || '', images: [] };
+      byKey.set(key, g);
+      groups.push(g);
+    }
+    g.images.push(c);
+  }
+  return groups;
+});
+const fmtCoverTime = (s?: string) => (s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '');
+/** 这个 query id 对应的母稿：加载后自动预选，让「随便进来」也带着上下文 */
+const fromContent = computed(() => contents.value.find((c) => c.id === fromContentId.value) ?? null);
+/**
+ * 选了母稿＝内容线绑定完成，其余字段都从这条线继承：
+ * - 文稿用 fromContent.body（resolvedScript 已按母稿取）；
+ * - 标题：AI 出标题按钮已有文稿即可用；自己写则默认带出母稿标题，改不改随用户；
+ * - 画面重点 / 人物 / 画幅 / 清晰度 / 出图模型：走工作台默认与规则，无需手配。
+ * 只做「带入」，程序带入不算用户手改，之后工作台默认 watch 仍可覆盖未手改字段。
+ */
+watch(fromContent, (c) => {
+  if (!c) return;
+  if (!pickedContent.value) pickedContent.value = String(c.id);
+  if (!String(coverTitle.value ?? '').trim()) coverTitle.value = String(c.title ?? '').slice(0, 40);
+}, { immediate: true });
 const coversLoading = ref(false);
 const showCoversSkeleton = useDeferredLoading(coversLoading);
 const quote = ref<any>(null);
 const busy = ref(false);
 const titleBusy = ref(false);
+
+async function loadCovers(id: string) {
+  const tid = activeContentId.value;
+  const qs = tid ? `?content_id=${encodeURIComponent(tid)}` : '';
+  return api.get<any[]>(`/workspaces/${id}/video-covers${qs}`);
+}
 
 const load = async () => {
   const ws = await ensureWorkspace();
@@ -294,7 +371,7 @@ const load = async () => {
   coversLoading.value = true;
   try {
     try { contents.value = await api.get(`/workspaces/${id}/contents`); } catch { contents.value = []; }
-    try { covers.value = await api.get(`/workspaces/${id}/video-covers`); } catch { covers.value = []; }
+    try { covers.value = await loadCovers(id); } catch { covers.value = []; }
     try { portraits.value = await api.get(`/workspaces/${id}/visual-studio/cover-portraits`); } catch { portraits.value = []; }
     try { quote.value = await api.post(`/workspaces/${id}/video-covers/quote`, {}); } catch { quote.value = { credits: 4 }; }
     try { await loadWorkspaceSettings(id); } catch { /* 规则加载失败时回落目录全集 */ }
@@ -390,7 +467,7 @@ const generate = async () => {
       content_id: fromContentId.value || pickedContent.value || undefined,
     });
     const ok = res.job_id ? await waitJob(id, res.job_id) : true;
-    covers.value = await api.get(`/workspaces/${id}/video-covers`);
+    covers.value = await loadCovers(id);
     if (ok) notify(`封面已生成 · 消耗 ${res.credits ?? 4} 积分`);
   } catch (e: any) {
     notify(e.message ?? '生成失败');
@@ -400,5 +477,12 @@ const generate = async () => {
 };
 
 watch(() => workspace.value?.id, load);
+/** 结果区跟随内容线变化（URL 带参进入 / 用户在下拉里选了母稿）重新拉该线封面 */
+watch(activeContentId, async (tid, old) => {
+  if (tid === old) return;
+  const id = workspace.value?.id;
+  if (!id) return;
+  try { covers.value = await loadCovers(id); } catch { covers.value = []; }
+});
 onMounted(load);
 </script>

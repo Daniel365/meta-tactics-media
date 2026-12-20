@@ -7,7 +7,6 @@
       </template>
     </PageHeader>
 
-    <PipelineContextBar stage="review" />
     <StageNotice v-if="!stageOn" index="07" label="复盘" />
 
     <Panel title="复盘账号" description="添加账号后可导入作品快照并生成 AI 复盘报告。">
