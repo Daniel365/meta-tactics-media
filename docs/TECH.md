@@ -1,6 +1,6 @@
-# 元造梦媒复刻 —— 技术设计文档（Tech Spec）
+# 元弈梦媒复刻 —— 技术设计文档（Tech Spec）
 
-> 目标：用 **NestJS + Nuxt** 实现「元造梦媒 MetaDream」工作台；最初参照 `https://gxai.sscps.cn/workbench` 的功能与布局。
+> 目标：用 **NestJS + Nuxt** 实现「元弈梦媒 MetaDream」工作台；最初参照 `https://gxai.sscps.cn/workbench` 的功能与布局。
 > 线上实现为 Vite + React SPA（hash 路由），本复刻改为 **NestJS REST + Nuxt 3 应用**，路由改为 Nuxt 文件路由 + `#` 兼容层。
 > 需求源：`docs/PRD.md`。
 
@@ -124,7 +124,7 @@ metadream-media/
   <div class="main-column">
     <Topbar/>            <!-- breadcrumb + steps + search + 新建任务 + 公告 -->
     <main><slot/></main>
-    <footer>元造梦媒 · 内容工作室 <span>本机存储 · 手工创作随时可用</span></footer>
+    <footer>元弈梦媒 · 内容工作室 <span>本机存储 · 手工创作随时可用</span></footer>
   </div>
   <SupportBubble/><AnnouncementDock/>
 </div>
@@ -583,7 +583,7 @@ pnpm dev                               # api(3101) + web(3100) 同时起，两�
 | 侧栏 | 248px 展开 / 60px 折叠；分组：品牌 → 工作台切换 → 创作流程 6 项 → 工作室 4 项 → 资源 2 项 → 账户卡 + 主题切换；折叠态只留图标并对齐居中，账户菜单绝对定位弹出 |
 | 顶栏 | 56px 吸顶 `bg-background/80 backdrop-blur-md`；移动端汉堡 + 面包屑 + 搜索图标；桌面 PanelLeft 折叠按钮 + 面包屑 + ⌘K 搜索 + 主题切换 + 新建 |
 | 内容区 | `max-w-[1120px]` 居中，`px-4 sm:px-6 lg:px-8`，`pb-20` |
-| 页脚 | 两行小字：`元造梦媒 · 内容工作室` / `本机存储 · 手工创作随时可用` |
+| 页脚 | 两行小字：`元弈梦媒 · 内容工作室` / `本机存储 · 手工创作随时可用` |
 | 浮动层 | 右下角「创作助手」（Sparkles）+「系统公告」（Megaphone，带未读绿点）+ 回到顶部（滚动 420px 后出现） |
 
 断点策略：`lg`(1024px) 为唯一结构断点——以上是固定侧栏，以下是抽屉；卡片网格用 `sm`/`xl` 做增量列数，不做专门的「平板版」。

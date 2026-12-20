@@ -6,7 +6,7 @@
  * 结束（含断言失败）一律 finally 复位 hotkey，避免前序用例污染后续。
  */
 import assert from 'node:assert/strict';
-import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from 'file:///Applications/MyWork/meta-tactics/meta-tactics-media/e2e/ego-harness.mjs';
 
 const { run, done, shot } = makeRunner('voice-siri');
 const { browser, page } = await launch('voice-siri');

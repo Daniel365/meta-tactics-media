@@ -264,7 +264,7 @@ export const vSmartInput = {
 
 ### 6.1 探查结论
 
-- `apps/api/src/common/ai.controller.ts`：`POST /api/copilot/chat`，`CopilotChatDto { message?, history?, system?, route?, title?, workspace_id? }`，默认 system 是「元造梦媒系统副驾」，prompt 尾句固定要求输出「建议操作/建议导航」——**不适合直接做文案优化**（会污染输出）。
+- `apps/api/src/common/ai.controller.ts`：`POST /api/copilot/chat`，`CopilotChatDto { message?, history?, system?, route?, title?, workspace_id? }`，默认 system 是「元弈梦媒系统副驾」，prompt 尾句固定要求输出「建议操作/建议导航」——**不适合直接做文案优化**（会污染输出）。
 - `apps/api/src/common/ai.service.ts`：`chat(prompt, system?, surface?)` 是通用模型通道（支持 `OPENAI_*` 与 `AI_LOCAL_AGENT=codex`）；`write(opts: GenerateOptions)` 输出 `{title, body, changelog}`，prompt 强制「第一行标题、空行分段」——**也不适合**任意输入框短文本优化。
 - `apps/agent/app/api/routes.py`：只有 `/ai/chat`（完整 AgentLoop + HMAC 双鉴权）、`/ai/confirm`、`/ai/harness/decide`、`/retrieval/*`，**无轻量 polish 接口**。
 - 现有技能 `builtin-script-polish`（口播稿润色）已在 `SkillService.context()` 注入链路中，可被新接口复用。
@@ -309,7 +309,7 @@ async polish(@Body() body: PolishDto) {
     fix: '纠正语音识别常见的同音字、断句与标点错误，保持口语原意',
   };
   const system = [
-    '你是「元造梦媒」的文案编辑器。只输出处理后的文本本身。',
+    '你是「元弈梦媒」的文案编辑器。只输出处理后的文本本身。',
     '禁止输出解释、标题、编号、Markdown 代码块、建议操作或建议导航。',
     '保持原语言、事实、数字、专有名词和原有分段结构不变。',
     body.fieldHint ? `当前字段：${String(body.fieldHint).slice(0, 40)}。` : '',

@@ -10,9 +10,9 @@
  * 用法：ego-browser nodejs < e2e/hmr-spec.mjs
  */
 import { readFileSync, writeFileSync } from 'node:fs';
-import { ensureLogin, gotoApp, BASE } from 'file:///Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
+import { ensureLogin, gotoApp, BASE } from 'file:///Applications/MyWork/meta-tactics/meta-tactics-media/e2e/ego-harness.mjs';
 
-const TARGET = '/Applications/MyMedia/project/genesis-metadream/apps/web/app/components/AppSidebar.vue';
+const TARGET = '/Applications/MyWork/meta-tactics/meta-tactics-media/apps/web/app/components/AppSidebar.vue';
 const BACKUP = '/tmp/AppSidebar.vue.hmr-bak';
 
 const task = await taskSpace(`md-hmr-${Date.now()}`);

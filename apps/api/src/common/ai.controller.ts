@@ -40,7 +40,7 @@ export class AiController {
     const title = String(body?.title ?? '').trim();
     const history = Array.isArray(body?.history) ? body.history.slice(-12) : [];
     const system = String(body?.system ?? '').trim() ||
-      '你是「元造梦媒」系统副驾，熟悉选题、成稿、成片、封面、一稿多吃、复盘全链路；用中文简洁回答，并在适合时给出可执行建议。';
+      '你是「元弈梦媒」系统副驾，熟悉选题、成稿、成片、封面、一稿多吃、复盘全链路；用中文简洁回答，并在适合时给出可执行建议。';
 
     const historyText = history
       .filter((item) => item && (item.role === 'user' || item.role === 'assistant') && typeof item.content === 'string')
@@ -99,6 +99,6 @@ export class AiController {
     if (/带我去|跳转|打开/.test(q)) {
       return '我可以带你去任意环节。常用入口：选题、成稿、成片、封面、一稿多吃、复盘；也可以用「命令」Tab 搜索具体页面。\n建议操作：[nav.sources]\n建议操作：[nav.writing]';
     }
-    return `当前在「${route || '工作台'}」。我是元造梦媒系统副驾，了解选题、成稿、成片、封面、一稿多吃、复盘全链路，也能帮你跳转和执行命令。你可以问「素材库怎么用」「如何采集热点」「带我去成稿环节」。\n建议操作：[nav.sources]\n建议操作：[nav.writing]`;
+    return `当前在「${route || '工作台'}」。我是元弈梦媒系统副驾，了解选题、成稿、成片、封面、一稿多吃、复盘全链路，也能帮你跳转和执行命令。你可以问「素材库怎么用」「如何采集热点」「带我去成稿环节」。\n建议操作：[nav.sources]\n建议操作：[nav.writing]`;
   }
 }

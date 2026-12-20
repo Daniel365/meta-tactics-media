@@ -228,7 +228,7 @@
 # gateway 通道
 curl -s -X POST "$GATEWAY_URL/v1/collect/hot" -H "X-API-KEY: $GATEWAY_KEY" -H 'content-type: application/json' -d '{"platform":"douyin","max":5}'
 # metadream
-cd /Applications/MyMedia/project/genesis-metadream && npx tsc -p apps/api/tsconfig.json --noEmit
+cd /Applications/MyWork/meta-tactics/meta-tactics-media && npx tsc -p apps/api/tsconfig.json --noEmit
 ```
 
 ---
@@ -266,7 +266,7 @@ cd /Applications/MyMedia/project/genesis-metadream && npx tsc -p apps/api/tsconf
 
 ### M1 · metadream：切 gateway-only
 
-- 仓库：`/Applications/MyMedia/project/genesis-metadream`
+- 仓库：`/Applications/MyWork/meta-tactics/meta-tactics-media`
 - 读：本文件 §2.2、§5 + 对应文件
 - 做：按 §5 改 `video-intel.service.ts`、`sources.service.ts`、`resources.service.ts`、`system.controller.ts`、两个 module、`config.registry.ts`；加 `COLLECT_ONLY_GATEWAY` 开关；清理 shunchi 形状依赖。
 - 不做：不删 `seed_fixture`；不改 UI 页面；不动本文件 §2.2 之外的文件；不 commit。

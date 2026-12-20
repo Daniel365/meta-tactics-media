@@ -568,7 +568,7 @@ flowchart LR
 
 > 设计取舍：**降噪只在轻度噪音时自动处理，重噪直接提示重录**，避免降噪把音色特征洗掉。质检用 Python（`apps/agent` 或 `apps/api/scripts/voice_qc.py`）异步执行 + 结果回写，Nest 只做编排。
 
-**口令验证**：`voice_clone_jobs.verify_phrase` 生成随机 8–12 字中文口令（如「欢迎来到元造梦媒，今天天气不错」），要求授权人本人朗读；ASR（复用现有 `/api/transcribe` 或 cron）比对文本（归一化后 WER ≤0.1），声纹相似度（与训练样本 embedding 余弦 ≥0.75），并做「挑战新鲜度/liveness」检查（随机口令无法预录，可选 P2 活体检测）。验证记录写 `verify_result_json`。
+**口令验证**：`voice_clone_jobs.verify_phrase` 生成随机 8–12 字中文口令（如「欢迎来到元弈梦媒，今天天气不错」），要求授权人本人朗读；ASR（复用现有 `/api/transcribe` 或 cron）比对文本（归一化后 WER ≤0.1），声纹相似度（与训练样本 embedding 余弦 ≥0.75），并做「挑战新鲜度/liveness」检查（随机口令无法预录，可选 P2 活体检测）。验证记录写 `verify_result_json`。
 
 **提交训练**：`POST /api/voices/:id/clone` 校验：至少 1 条 `enroll` 样本通过质检 + 1 条 `verify` 通过 + `consent_record` active。扣费 `quote('voice_clone')`；成功后写 `voice_versions` + 更新 `voices.active_version_id/status=ready`；失败写 `voice_clone_jobs.status=failed/error_code` 并 `billing.refund`。
 

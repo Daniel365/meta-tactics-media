@@ -98,8 +98,16 @@ export class CoverService {
     return out;
   }
 
-  async titles(body: { text?: string }) {
-    const titles = await this.ai.coverTitles(body.text ?? '');
+  async titles(body: { text?: string; skills?: string[]; workspace_id?: string; count?: number }) {
+    const picked = Array.isArray(body.skills)
+      ? body.skills.map((s) => String(s).trim()).filter(Boolean).slice(0, 5)
+      : [];
+    const titles = await this.ai.coverTitles(
+      body.text ?? '',
+      picked,
+      String(body.workspace_id ?? ''),
+      Number(body.count) || 5,
+    );
     return { titles };
   }
 

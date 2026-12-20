@@ -2,16 +2,11 @@
   <div class="page-stack">
     <PageHeader eyebrow="STAGE 03 · 成片" title="成片" :description="`把定稿口播稿交给本机流水线，自动配音、打轴、按段落拼画面，输出 ${videoRatioKeys.join('、')} 共 ${videoRatioKeys.length} 种画幅成片。`">
       <template #actions>
-        <Button size="sm" variant="outline" @click="skillPickerOpen = true">
-          <Sparkles class="h-3.5 w-3.5" />
-          技能
-          <span class="font-mono text-[10.5px] opacity-70">{{ mountedSkillCount }}</span>
-        </Button>
+        <SkillSelector v-model:skills="activeSkills" surface="production" label="技能" @manage="openSkillManager" />
         <ScopeBadge scope="workspace" /><Button size="sm" @click="reload(true)">刷新列表</Button>
       </template>
     </PageHeader>
-
-    <SkillQuickPicker v-model="skillPickerOpen" surface="production" />
+    <SkillManagerDrawer v-model="skillManagerOpen" focus-surface="production" />
 
     <div v-if="sourceBadge" class="flex flex-wrap items-center gap-2 rounded-[10px] border border-accent/30 bg-accent/8 px-3 py-2 text-[12px]" data-source-badge>
       <Badge tone="accent">来源 · {{ sourceBadge }}</Badge>
@@ -73,6 +68,7 @@
               </Select>
             </Label>
             <p class="text-[11px] leading-relaxed text-muted">本机 macOS say 合成语音；声音不可用时自动降级为静音并在结果里标注。</p>
+            <SkillSelector v-model:skills="activeSkills" surface="production" variant="inline" label="成片技能" @manage="openSkillManager" />
             <Button
               variant="primary"
               size="lg"
@@ -167,7 +163,7 @@
 </template>
 
 <script setup lang="ts">
-import { Download, Send, Sparkles, Trash2 } from 'lucide-vue-next';
+import { Download, Send, Trash2 } from 'lucide-vue-next';
 import {
   SCENE_CONFIG,
   configForScene,
@@ -239,18 +235,12 @@ const sourceType = computed(() => {
   return '';
 });
 
-/* 环节技能入口：只读当前环节已挂载且已启用的技能数 */
-const skillApi = useSkills();
-const skillPickerOpen = ref(false);
-const mountedSkillCount = ref(0);
-const loadSkillCount = async () => {
-  try {
-    mountedSkillCount.value = ((await skillApi.list('production')).skills ?? []).filter((s) => s.enabled).length;
-  } catch {
-    mountedSkillCount.value = 0;
-  }
-};
-onMounted(loadSkillCount);
+/* 环节技能：SkillSelector 管理勾选态，勾选的技能随成片请求注入断句模型 */
+const activeSkills = ref<string[]>([]);
+const skillManagerOpen = ref(false);
+function openSkillManager() {
+  skillManagerOpen.value = true;
+}
 const stageOn = computed(() => stageEnabled('production'));
 
 interface Job {
@@ -418,6 +408,7 @@ async function submit() {
       source_type: sourceType.value || undefined,
       content_id: sourceQuery.value.content || undefined,
       topic_id: sourceQuery.value.topic || undefined,
+      skills: activeSkills.value,
     });
     jobs.value = [job, ...jobs.value];
     form.script = '';

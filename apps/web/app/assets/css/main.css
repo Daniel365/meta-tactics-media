@@ -242,6 +242,8 @@
 /* 页面纵向节奏 */
 @utility page-stack {
   display: grid;
+  /* 单列纵向堆叠：锁定为容器宽，避免内部超长内容（如流水线标题）把自动列撑破、整页横向溢出 */
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
   @media (width >= 40rem) {
     gap: 1.5rem;

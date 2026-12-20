@@ -190,22 +190,26 @@ export class ResourcesService {
     const p = await this.gateway.profile(platform, id);
     if (!p) throw new Error('gateway 未返回账号资料');
     const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    // gateway 的 profile 契约字段是 fans / works / avatar / signature，
+    // 不是 video-intel 那套 follower_count / work_count / avatar_url / bio。
+    // 之前只按后者读，结果粉丝/作品/头像/简介全变成 0 和空，看起来像「采集失败」。
     return {
-      url: String(p.profile_url ?? link),
+      url: String(p.profile_url ?? p.url ?? link),
       platform: this.resolvePlatformName(platform),
       sec_uid: String(p.id ?? ''),
       unique_id: String(p.id ?? ''),
       nickname: String(p.nickname ?? ''),
-      signature: String(p.bio ?? ''),
-      avatar_url: String(p.avatar_url ?? ''),
-      follower_count: num(p.follower_count),
-      following_count: num(p.following_count),
-      aweme_count: num(p.work_count),
-      total_favorited: num(p.total_like),
+      signature: String(p.signature ?? p.bio ?? ''),
+      avatar_url: String(p.avatar_url ?? p.avatar ?? ''),
+      follower_count: num(p.follower_count ?? p.fans),
+      following_count: num(p.following_count ?? p.following),
+      aweme_count: num(p.work_count ?? p.works ?? p.aweme_count),
+      total_favorited: num(p.total_like ?? p.total_favorited),
       works_available: false,
-      works_note: '主页作品请在选题雷达/对标账号里按账号采集。',
+      works_note: '账号资料已采集；作品列表请到「对标账号 · 已监控账号」按账号采集。',
       works: [],
       resolver: 'genesis_gateway',
+      kind: 'profile',
     };
   }
 
@@ -323,12 +327,42 @@ export class ResourcesService {
     const rows = (ws
       ? this.db.all('SELECT * FROM resource_resolves WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?', ws, limit)
       : this.db.all('SELECT * FROM resource_resolves ORDER BY created_at DESC LIMIT ?', limit)) as any[];
-    return rows.map((r) => {
+    // 同一作品/主页可能被解析多次，历史里只留最新一条，避免「已下载」合并后重复铺满。
+    // 作品按 aweme_id / url 去重，主页按 sec_uid / url 去重。
+    const seen = new Set<string>();
+    const deduped = rows.filter((r) => {
+      let data: any = null;
+      try { data = r.payload ? JSON.parse(r.payload) : null; } catch { /* payload 损坏当普通记录 */ }
+      // 同一作品/主页不管被哪个 resolver 解析过，都按 platform+业务 id 合成一条。
+      // rows 已按 created_at DESC 排，保留的是最新那条（gateway 资料最全）。
+      const bizId = data?.aweme_id || data?.sec_uid || data?.id;
+      const key = bizId ? `${r.platform}:${bizId}` : r.url;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    // 已下载记录：按 url / aweme_id 匹配，让解析历史能标出「已下载」并直接在线预览。
+    // 一个作品可能下载过多档，优先取最近一次成功的，没有成功记录就取最近一条。
+    const dl = (ws
+      ? this.db.all('SELECT id,url,aweme_id,status,quality,bytes,created_at FROM resource_downloads WHERE workspace_id=?', ws)
+      : this.db.all('SELECT id,url,aweme_id,status,quality,bytes,created_at FROM resource_downloads')) as any[];
+    const byUrl = new Map<string, any>();
+    const byAweme = new Map<string, any>();
+    for (const d of dl) {
+      const rank = (x: any) => (x.status === 'done' ? 1 : 0) * 1e13 + new Date(x.created_at).getTime();
+      for (const [map, key] of [[byUrl, d.url], [byAweme, d.aweme_id]] as [Map<string, any>, string][]) {
+        if (!key) continue;
+        const prev = map.get(key);
+        if (!prev || rank(d) > rank(prev)) map.set(key, d);
+      }
+    }
+    return deduped.map((r) => {
       const data = r.payload ? JSON.parse(r.payload) : null;
+      const isProfile = data?.kind === 'profile' || data?.resolver === 'douyin_user_info';
+      const download = byAweme.get(data?.aweme_id) ?? byUrl.get(r.url) ?? null;
       return {
         id: r.id,
-        // 解析历史里两类记录混在一起：作品（video）/ 主页（profile）
-        kind: data?.resolver === 'douyin_user_info' ? 'profile' : 'video',
+        kind: isProfile ? 'profile' : 'video',
         url: r.url,
         platform: r.platform,
         title: r.title,
@@ -337,7 +371,7 @@ export class ResourcesService {
         duration: r.duration,
         created_at: r.created_at,
         // 主页记录给资料摘要，作品记录给可下载的清晰度档位
-        profile: data?.resolver === 'douyin_user_info'
+        profile: isProfile
           ? {
             nickname: data.nickname,
             unique_id: data.unique_id,
@@ -350,6 +384,8 @@ export class ResourcesService {
           }
           : null,
         formats: data?.formats ?? [],
+        // 合并「已下载」：前端据此打「已下载」标 + 在线预览入口
+        download,
         data,
       };
     });
@@ -566,11 +602,29 @@ export class ResourcesService {
     return { ok: true, id };
   }
 
+  /** 只删解析历史这一条记录，不动已下载文件和监控账号 */
+  removeResolve(id: string) {
+    this.db.run('DELETE FROM resource_resolves WHERE id=?', id);
+    return { ok: true, id };
+  }
+
   private fileOf(id: string): { row: ResourceTask; file: string } {
     const row = this.getTask(id);
     if (row.status !== 'done' || !row.file_path) throw new NotFoundException('该任务还没有可用的文件');
-    if (!fs.existsSync(row.file_path)) throw new NotFoundException('本地文件已被清理，请重新下载');
-    return { row, file: row.file_path };
+    let file = row.file_path;
+    if (!fs.existsSync(file)) {
+      // 项目从旧目录迁移过来后，库里 file_path 还指向老 absolute path（如
+      // /Applications/MyMedia/project/...），文件本身已跟仓库搬到新目录。
+      // 用 basename 在现 data/resources 下找一次，找到就地回写，避免每条记录都重扫。
+      const moved = path.join(this.dir, path.basename(file));
+      if (fs.existsSync(moved)) {
+        file = moved;
+        try { this.db.run('UPDATE resource_downloads SET file_path=? WHERE id=?', file, id); } catch { /* 回写失败不影响本次播放 */ }
+      } else {
+        throw new NotFoundException('本地文件已被清理，请重新下载');
+      }
+    }
+    return { row, file };
   }
 
   /**

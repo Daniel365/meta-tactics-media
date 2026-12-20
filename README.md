@@ -1,8 +1,8 @@
-# 元造梦媒 MetaDream
+# 元弈梦媒 MetaDream
 
 AI 自媒体内容工作台：NestJS 后端 + Nuxt 前端，Tailwind + shadcn 风格原子组件，PC / 手机自适应。
 
-> 本项目最初一对一复刻 `https://gxai.sscps.cn/workbench#referral` 的交互与设计，现已独立品牌化为「元造梦媒 MetaDream」；原站点仅作历史参考，不再作为品牌标识。
+> 本项目最初一对一复刻 `https://gxai.sscps.cn/workbench#referral` 的交互与设计，现已独立品牌化为「元弈梦媒 MetaDream」；原站点仅作历史参考，不再作为品牌标识。
 
 - 需求文档：[docs/PRD.md](docs/PRD.md)
 - 技术文档：[docs/TECH.md](docs/TECH.md)

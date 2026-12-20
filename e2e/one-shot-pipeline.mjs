@@ -4,7 +4,7 @@
  * 断言以用户可见行为为主（turn/步骤/草稿卡/消息操作条），避免绑死内部字段。
  */
 import assert from 'node:assert/strict';
-import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from 'file:///Applications/MyWork/meta-tactics/meta-tactics-media/e2e/ego-harness.mjs';
 
 const { run, done, shot } = makeRunner('one-shot-pipeline');
 const { browser, page } = await launch('one-shot-pipeline');

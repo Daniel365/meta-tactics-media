@@ -5,7 +5,7 @@
       <section class="showcase">
         <div class="brand">
           <div class="logo" aria-hidden="true">元</div>
-          <b>元造梦媒 MetaDream</b>
+          <b>元弈梦媒 MetaDream</b>
         </div>
         <p class="kicker">Creator Workspace</p>
         <h2>把想法，<br>写成明天的内容。</h2>
@@ -19,7 +19,7 @@
       </section>
 
       <section class="form-side">
-        <h1>欢迎来到元造梦媒</h1>
+        <h1>欢迎来到元弈梦媒</h1>
         <p class="sub">登录或注册，一次完成。没有账号？填邮箱即可自动创建。</p>
 
         <div class="tabs" role="tablist" aria-label="登录方式">

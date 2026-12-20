@@ -33,6 +33,9 @@ export class ResourcesController {
     return { items: this.svc.listResolves(ws, Math.min(100, Number(limit) || 30)) };
   }
 
+  @Delete('resolves/:id')
+  removeResolve(@Param('id') id: string) { return this.svc.removeResolve(id); }
+
   @Post('download')
   download(@Body() body: any) { return this.svc.startDownload(body, body?.workspace_id); }
 

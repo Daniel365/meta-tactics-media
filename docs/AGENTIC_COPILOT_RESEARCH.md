@@ -1,4 +1,4 @@
-# Agentic Copilot 调研与落地方案（元造梦媒）
+# Agentic Copilot 调研与落地方案（元弈梦媒）
 
 > 调研日期：2026-12-13
 > 面向读者：下一个负责实现「全局 AI 副驾」的工程师 / Agent
@@ -116,7 +116,7 @@
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-**为什么"操控网页上所有功能"用应用内 Action Registry，而不是真实点击屏幕（Operator/Computer Use 那套）**：元造梦媒是自有 Web 应用，页面状态（筛选条件、草稿、任务）都在组件和 API 里；DOM 点击方案对布局变化极脆弱、无法读取内部状态、速度和可审计性差、还会绕过业务校验导致数据不一致。Action Registry 直接调用现有 `CommandBridge.run` / sources API / writing API，稳定、可测、可加确认和补偿，并能用服务端白名单防提示注入。**结论**：Web 应用内部一律走 action registry；只有确需操作第三方/外部页面时才考虑 browser-use 类方案（本项目 P0-P2 不需要）。
+**为什么"操控网页上所有功能"用应用内 Action Registry，而不是真实点击屏幕（Operator/Computer Use 那套）**：元弈梦媒是自有 Web 应用，页面状态（筛选条件、草稿、任务）都在组件和 API 里；DOM 点击方案对布局变化极脆弱、无法读取内部状态、速度和可审计性差、还会绕过业务校验导致数据不一致。Action Registry 直接调用现有 `CommandBridge.run` / sources API / writing API，稳定、可测、可加确认和补偿，并能用服务端白名单防提示注入。**结论**：Web 应用内部一律走 action registry；只有确需操作第三方/外部页面时才考虑 browser-use 类方案（本项目 P0-P2 不需要）。
 
 ---
 

@@ -6,7 +6,7 @@
  *       抽屉 polish（无横向溢出/卡片单双列/去嵌套卡/标题层级/Escape 逐层）
  * 原则：锁 key 集合与归一契约，不锁中文文案字面值。
  */
-import { launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from '/Applications/MyWork/meta-tactics/meta-tactics-media/e2e/ego-harness.mjs';
 import { readFileSync } from 'node:fs';
 
 const { browser, page } = await launch('round2-verify');
@@ -33,8 +33,8 @@ const jpost = async (p, body) => {
 
 // ---------- 契约镜像：从源码读取两端 catalog（纯文本锁 key 集合，不依赖 UI） ----------
 await run('R2-C1', '两端 catalog 比例 key 集合一致且含即梦新增 9:21（11 项）', async () => {
-  const web = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/web/app/constants/catalog.ts', 'utf8');
-  const api = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/api/src/common/catalog/catalog.ts', 'utf8');
+  const web = readFileSync('/Applications/MyWork/meta-tactics/meta-tactics-media/apps/web/app/constants/catalog.ts', 'utf8');
+  const api = readFileSync('/Applications/MyWork/meta-tactics/meta-tactics-media/apps/api/src/common/catalog/catalog.ts', 'utf8');
   // RATIO_KEYS 已从 RATIOS 目录派生，直接抓 RATIOS 块内的比例 key 字面量
   const grabKeys = (src) => {
     const block = src.match(/export const RATIOS[\s\S]*?\n\];/)?.[0];
@@ -51,8 +51,8 @@ await run('R2-C1', '两端 catalog 比例 key 集合一致且含即梦新增 9:2
 });
 
 await run('R2-C2', 'video 用途比例严格 6 项（成片 enum 锁定场景集合）', async () => {
-  const web = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/web/app/constants/catalog.ts', 'utf8');
-  const api = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/api/src/common/catalog/catalog.ts', 'utf8');
+  const web = readFileSync('/Applications/MyWork/meta-tactics/meta-tactics-media/apps/web/app/constants/catalog.ts', 'utf8');
+  const api = readFileSync('/Applications/MyWork/meta-tactics/meta-tactics-media/apps/api/src/common/catalog/catalog.ts', 'utf8');
   const expect = ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'];
   for (const [name, src] of [['web', web], ['api', api]]) {
     // 只在 RATIOS 块内数含 'video' 的 usage，避免把 RESOLUTIONS 的 video 档算进来
@@ -124,7 +124,7 @@ await run('R2-P3', '一稿多吃 xiaohongshu 归一：quote 接受 xiaohongshu �
 // ---------- 前端：封面比例选项来自目录（含新增比例） ----------
 await run('R2-U1', '封面页比例选项随目录派生（cover 用途全集）', async () => {
   // 目录里 usage 含 cover 的 key（第三轮新增 21:9）：9:16/3:4/4:5/1:1/4:3/16:9/21:9
-  const web = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/web/app/constants/catalog.ts', 'utf8');
+  const web = readFileSync('/Applications/MyWork/meta-tactics/meta-tactics-media/apps/web/app/constants/catalog.ts', 'utf8');
   const block = web.match(/export const RATIOS[\s\S]*?\n\];/)?.[0] || '';
   const coverKeys = [...block.matchAll(/key:\s*'([^']+)'[\s\S]*?usage:\s*\[([^\]]*)\]/g)]
     .filter((m) => /'cover'/.test(m[2])).map((m) => m[1]);

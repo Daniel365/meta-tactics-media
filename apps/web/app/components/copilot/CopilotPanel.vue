@@ -27,7 +27,7 @@
               <Sparkles class="h-[18px] w-[18px]" aria-hidden="true" />
             </div>
             <div class="grid min-w-0 flex-1 gap-0.5">
-              <h2 class="truncate text-[14px] font-semibold leading-tight">元造梦媒 · Agentic Copilot</h2>
+              <h2 class="truncate text-[14px] font-semibold leading-tight">元弈梦媒 · Agentic Copilot</h2>
               <div class="flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
                 <span class="truncate">当前：{{ currentTitle || currentPath }}</span>
                 <span v-if="copilot.planId.value" class="font-mono">· {{ copilot.planId.value.slice(-8) }}</span>

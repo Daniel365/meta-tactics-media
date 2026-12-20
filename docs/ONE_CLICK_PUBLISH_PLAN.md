@@ -74,7 +74,7 @@
   "name": "浏览器一键发布",
   "version": "1.0.0",
   "description": "通过浏览器扩展把成片 / 长文 / 图文发布到已绑定的平台账号。登录态留在浏览器，本系统不保存任何平台凭据。",
-  "author": "元造梦媒内置",
+  "author": "元弈梦媒内置",
   "capabilities": ["publish.browser-extension", "publish.video", "publish.article", "publish.dynamic"],
   "uiSlots": [{ "section": "flow", "label": "一键发布", "path": "/distribute", "order": 60, "badge": "插件" }],
   "page": { "title": "浏览器一键发布", "description": "账号绑定 + 发布工作台，走浏览器扩展通道。" },
@@ -96,7 +96,7 @@
 ### 3.1 概念：绑定 = 路由记录，不是凭据
 
 ```
-浏览器（用户自己的）                          元造梦媒
+浏览器（用户自己的）                          元弈梦媒
 ┌─────────────────────────────┐      ┌──────────────────────────┐
 │ 平台 A 的登录 cookie（不动）   │      │ publish_accounts 表        │
 │ MultiPost 扩展探测到的账号信息 │─读取→│ platform + account_id     │

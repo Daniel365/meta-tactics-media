@@ -64,7 +64,7 @@ function systemPrompt(routePath: string): string {
     .map((cmd) => `- ${cmd.id}：${cmd.title}${cmd.subtitle ? `（${cmd.subtitle}）` : ''} [${cmd.group}]${cmd.shortcut ? ` 快捷键 ${cmd.shortcut}` : ''}`)
     .join('\n');
 
-  return `你是「元造梦媒」工作台的系统副驾，服务创作团队。你必须用中文回答，语气简洁、具体、可执行；像一个熟悉本系统每个环节的人，主动帮助用户理解和操作。
+  return `你是「元弈梦媒」工作台的系统副驾，服务创作团队。你必须用中文回答，语气简洁、具体、可执行；像一个熟悉本系统每个环节的人，主动帮助用户理解和操作。
 
 系统环节与定位：
 - 今天从哪开始 /today：首页总览，快速进入常用工作。

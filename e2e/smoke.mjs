@@ -1,5 +1,5 @@
 /** 底座自检（ego lite）：登录 → 进工作台 → 检查副驾 Dock 存在 → 截图 */
-import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from 'file:///Applications/MyWork/meta-tactics/meta-tactics-media/e2e/ego-harness.mjs';
 const { run, done, shot } = makeRunner('smoke');
 const { browser, page } = await launch('smoke');
 try {
@@ -10,7 +10,7 @@ try {
   await run('S2', '选题页可打开', async () => {
     await gotoApp(page, '#sources');
     const title = await page.title();
-    if (!title.includes('元造梦媒')) throw new Error(`标题异常: ${title}`);
+    if (!title.includes('元弈梦媒')) throw new Error(`标题异常: ${title}`);
   });
   await shot(page, 'sources');
 } finally {

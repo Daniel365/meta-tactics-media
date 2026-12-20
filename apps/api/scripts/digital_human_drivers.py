@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""元造梦媒 · 数字人驱动层（Python 侧实现）
+"""元弈梦媒 · 数字人驱动层（Python 侧实现）
 
 由 production_render.py 以子进程方式调用，每个驱动一段：
 

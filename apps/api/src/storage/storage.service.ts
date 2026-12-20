@@ -913,7 +913,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     this.run(
       'INSERT INTO announcements (id,title,body,level,created_at) VALUES (?,?,?,?,?)',
       uid(),
-      '元造梦媒 1.4 上线：一稿多吃支持 1～12 张图卡',
+      '元弈梦媒 1.4 上线：一稿多吃支持 1～12 张图卡',
       '小红书图文现在可在确认后继续补生成剩余图卡；失败或中断会按实际消耗退分。',
       'info',
       now(),

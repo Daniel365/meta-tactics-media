@@ -4,7 +4,7 @@
  * 覆盖 AC-1..AC-8：目录镜像/比例口径/清晰度/模型/场景矩阵/工作台统一/后端校验/UI 真实渲染
  * 原则：锁 key 集合与契约，不锁中文文案字面值；断言前先证明取到了数据（防假绿）。
  */
-import { launch, gotoApp, makeRunner } from '/Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from '/Applications/MyWork/meta-tactics/meta-tactics-media/e2e/ego-harness.mjs';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
@@ -32,14 +32,14 @@ const jreq = async (method, p, body) => {
   return { ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) };
 };
 
-const webSrc = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/web/app/constants/catalog.ts', 'utf8');
-const apiSrc = readFileSync('/Applications/MyMedia/project/genesis-metadream/apps/api/src/common/catalog/catalog.ts', 'utf8');
+const webSrc = readFileSync('/Applications/MyWork/meta-tactics/meta-tactics-media/apps/web/app/constants/catalog.ts', 'utf8');
+const apiSrc = readFileSync('/Applications/MyWork/meta-tactics/meta-tactics-media/apps/api/src/common/catalog/catalog.ts', 'utf8');
 const grabKeyBlock = (src, name) => {
   const block = src.match(new RegExp(`export const ${name}[\\s\\S]*?\\n\\] (?:as const )?(?:satisfies[^;]*)?;`))?.[0];
   if (!block) return null;
   return [...block.matchAll(/\bkey:\s*'([^']+)'/g)].map((x) => x[1]);
 };
-const apiCatalog = require('/Applications/MyMedia/project/genesis-metadream/apps/api/dist/common/catalog/catalog.js');
+const apiCatalog = require('/Applications/MyWork/meta-tactics/meta-tactics-media/apps/api/dist/common/catalog/catalog.js');
 // 模型选项数从目录派生：cover 场景含图片+视频两档模型（10 项），image 场景仅图片模型（5 项）
 const SCENE_MODEL_COUNT = {
   cover: apiCatalog.SCENE_CONFIG.cover.models.length,

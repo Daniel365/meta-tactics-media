@@ -1,6 +1,11 @@
 <template>
   <div class="page-stack">
-    <PageHeader title="视频封面" description="从口播文稿或 MP4 提炼标题，选人物和画幅，生成后可修改或下载。" />
+    <PageHeader title="视频封面" description="从口播文稿或 MP4 提炼标题，选人物和画幅，生成后可修改或下载。">
+      <template #actions>
+        <SkillSelector v-model:skills="activeSkills" surface="cover" label="技能" @manage="skillManagerOpen = true" />
+      </template>
+    </PageHeader>
+    <SkillManagerDrawer v-model="skillManagerOpen" focus-surface="cover" />
 
     <StageNotice v-if="!stageOn" index="04" label="视频封面" />
 
@@ -56,6 +61,7 @@
               <Button type="button" size="sm" :disabled="titleBusy || !resolvedScript.trim()" @click="genTitles">{{ titleBusy ? '生成中…' : '生成标题方案' }}</Button>
               <span v-if="!resolvedScript.trim()" class="text-[11px] text-muted">先在上方填入文稿，才能生成标题。</span>
             </div>
+            <SkillSelector v-if="titleMode === 'ai'" v-model:skills="activeSkills" surface="cover" variant="inline" label="出标题技能" @manage="skillManagerOpen = true" />
           </div>
 
           <div v-if="titles.length" class="grid gap-1.5">
@@ -92,19 +98,20 @@
             <p class="text-[11px] font-normal text-muted">从工作台统一比例目录派生，规则里的旧值自动归一。</p>
           </div>
 
-          <div class="grid gap-3 sm:grid-cols-2">
+          <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
+            <span>出图模型</span>
+            <Select :model-value="model" @update:model-value="pickModel($event as ModelKey)">
+              <optgroup v-for="g in modelGroups" :key="g.label" :label="g.label">
+                <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}{{ o.hint ? `（${o.hint}）` : '' }}</option>
+              </optgroup>
+            </Select>
+          </div>
+
+          <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
             <Label label="清晰度">
               <Segmented :model-value="resolution" :options="resolutionOptions" @update:model-value="pickResolution($event as string)" />
             </Label>
-            <Label label="出图模型">
-              <Select :model-value="model" @update:model-value="pickModel($event as ModelKey)">
-                <optgroup v-for="g in modelGroups" :key="g.label" :label="g.label">
-                  <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}{{ o.hint ? `（${o.hint}）` : '' }}</option>
-                </optgroup>
-              </Select>
-            </Label>
           </div>
-          <p class="text-[11px] font-normal text-muted">选视频模型时用视频清晰度档（智能/480P/720P/1080P），选图片模型时用图片清晰度档（智能/1.5K/2K/3K）。</p>
         </fieldset>
 
         <div class="flex flex-wrap items-center gap-3 rounded-[12px] border border-border bg-card px-4 py-3">
@@ -190,6 +197,8 @@ import {
 } from '~/constants/catalog';
 
 const api = useApi();
+const activeSkills = ref<string[]>([]);
+const skillManagerOpen = ref(false);
 const route = useRoute();
 /** 从进度中心/成片页带过来的内容线 id，提交封面时回写，便于挂线 */
 const fromContentId = computed(() => String(route.query.content ?? ''));
@@ -394,7 +403,7 @@ const genTitles = async () => {
   scriptError.value = '';
   titleBusy.value = true;
   try {
-    const res = await api.post(`/workspaces/${id}/video-covers/titles`, { text, count: titleCount.value });
+    const res = await api.post(`/workspaces/${id}/video-covers/titles`, { text, count: titleCount.value, skills: activeSkills.value, workspace_id: id });
     titles.value = (res.titles ?? []).map((t: any) => (typeof t === 'string' ? t : t.title));
     coverTitle.value = titles.value[0] ?? '';
     titleError.value = '';

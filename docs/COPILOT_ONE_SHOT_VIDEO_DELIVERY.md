@@ -76,7 +76,7 @@ AGENT_MODEL_TIMEOUT_MS=20000                       # 新增，见下
 配好通道后，`POST /api/copilot/agent/run` 输入「deepseek flash 4.1 1214 它来了…做成视频」，返回的仍是：
 
 ```json
-{ "intent": "general", "tool_calls": [], "assistantText": "这里是「元造梦媒」——一个把「找选题 → 写稿 → 成片」串成一条链的内容工作台…" }
+{ "intent": "general", "tool_calls": [], "assistantText": "这里是「元弈梦媒」——一个把「找选题 → 写稿 → 成片」串成一条链的内容工作台…" }
 ```
 
 也就是说：模型把「一句话内容主张」误判成「你在问我能做什么」，回了一段产品介绍。

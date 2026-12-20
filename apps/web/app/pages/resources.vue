@@ -46,7 +46,8 @@
           <div
             v-for="r in resolves"
             :key="r.id"
-            class="grid items-center gap-2 rounded-lg border border-border px-2.5 py-2 sm:grid-cols-[40px_minmax(0,1fr)_auto]"
+            class="grid items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors"
+            :class="r.download?.status === 'done' ? 'border-emerald-500/30 bg-emerald-500/[0.035]' : 'border-border'"
           >
             <img
               v-if="r.cover_url"
@@ -63,104 +64,66 @@
                   class="rounded px-1.5 py-0.5 text-[10px] font-medium"
                   :class="r.kind === 'profile' ? 'bg-primary/10 text-primary' : 'bg-secondary text-secondary-foreground'"
                 >{{ r.kind === 'profile' ? '主页' : '作品' }}</span>
+                <span
+                  v-if="r.download?.status === 'done'"
+                  class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                >已下载</span>
                 <strong class="truncate text-[12.5px]">{{ r.title || r.url }}</strong>
                 <span v-if="r.kind === 'profile' && r.profile?.unique_id" class="font-mono text-[10.5px] text-muted-foreground">{{ r.profile.unique_id }}</span>
               </div>
               <p class="truncate text-[11px] text-muted-foreground">
                 <template v-if="r.kind === 'profile'">
                   粉丝 {{ fmtNum(r.profile?.follower_count) }} · 获赞 {{ fmtNum(r.profile?.total_favorited) }} · 作品 {{ fmtNum(r.profile?.aweme_count) }}
-                  · <span :class="r.profile?.works_available ? 'text-emerald-600' : 'text-amber-600'">{{ r.profile?.works_available ? '作品可取' : '作品需签名通道' }}</span>
                 </template>
                 <template v-else>
                   {{ platformText(r.platform) }}<template v-if="r.author"> · {{ r.author }}</template>
-                  <template v-if="r.formats?.length"> · {{ r.formats.length }} 档清晰度</template>
+                  <template v-if="r.download?.status === 'done'"> · {{ r.download.quality }} · {{ (r.download.bytes / 1024 / 1024).toFixed(1) }}MB</template>
+                  <template v-else-if="r.formats?.length"> · {{ r.formats.length }} 档清晰度</template>
                 </template>
                 · {{ formatTime(r.created_at) }}
               </p>
             </div>
 
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div class="flex flex-wrap items-center justify-end gap-1.5">
               <button
-                v-if="r.kind === 'video'"
+                v-if="r.kind === 'video' && r.download?.status === 'done'"
+                type="button"
+                class="rounded-md bg-foreground px-2 py-1 text-[11.5px] font-medium text-background hover:opacity-90"
+                @click="openPreview(r.download)"
+              >在线预览</button>
+              <a
+                v-if="r.kind === 'video' && r.download?.status === 'done'"
+                :href="`/api/resources/downloads/${r.download.id}/file`"
+                class="rounded-md border border-border px-2 py-1 text-[11.5px] hover:border-ring/60"
+              >下载</a>
+              <button
+                v-if="r.kind === 'video' && !r.download"
                 type="button"
                 class="rounded-md border border-border px-2 py-1 text-[11.5px] hover:border-ring/60"
                 @click="reuse(r)"
-              >重新解析</button>
+              >去下载</button>
               <a
-                v-else-if="r.url"
+                v-if="r.url"
                 :href="r.url"
                 target="_blank"
                 rel="noopener"
                 class="rounded-md border border-border px-2 py-1 text-[11.5px] hover:border-ring/60"
-              >打开主页 ↗</a>
-              <a
-                v-if="r.kind === 'video'"
-                :href="r.url"
-                target="_blank"
-                rel="noopener"
-                class="rounded-md px-2 py-1 text-[11.5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
-              >原作品 ↗</a>
+              >{{ r.kind === 'profile' ? '打开主页 ↗' : '原作品 ↗' }}</a>
+              <button
+                type="button"
+                class="rounded-md p-1 text-[11.5px] text-muted-foreground hover:bg-secondary hover:text-destructive"
+                :aria-label="`删除${r.kind === 'profile' ? '主页' : '作品'}记录`"
+                :title="r.download?.status === 'done' ? '仅删除解析记录，已下载文件保留；如需删文件请到对标账号清理' : '删除解析记录'"
+                @click="removeResolve(r)"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
         </div>
         <Empty v-else mark="史" title="还没有解析记录" description="在「解析视频」或「主页采集」里解析一次，这里就会留下记录。" />
       </Panel>
     </template>
-
-    <!-- 已下载原片：三个 tab 下都看得到 -->
-    <Panel title="已下载原片" :description="`共 ${downloads.length} 条，文件保存在本机 data/resources/，删除记录会同时删文件。`">
-      <template #actions>
-        <Button size="sm" variant="ghost" :disabled="loading" @click="load">刷新</Button>
-      </template>
-
-      <SkeletonCards v-if="loading && !downloads.length" :count="4" cols-class="grid-cols-2 md:grid-cols-3" />
-      <div v-else-if="downloads.length" class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-resource-list>
-        <BaseMediaItem
-          v-for="d in downloads"
-          :key="d.id"
-          :item="toMedia(d)"
-          :platform-label="platformText(d.platform)"
-          :still-label="d.status === 'done' ? '' : STATUS_LABEL[d.status]"
-          :clickable="false"
-          @open="openPreview(d)"
-        >
-          <template #badges>
-            <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">{{ platformText(d.platform) }}</span>
-            <span
-              class="rounded px-1.5 py-0.5 text-[10px] font-medium text-white"
-              :class="d.status === 'done' ? 'bg-emerald-500/90' : d.status === 'error' ? 'bg-destructive/90' : 'bg-black/60'"
-            >{{ STATUS_LABEL[d.status] }}</span>
-          </template>
-          <template #metrics>
-            <span>{{ d.quality }}<template v-if="d.bytes"> · {{ (d.bytes / 1024 / 1024).toFixed(1) }}MB</template></span>
-          </template>
-          <template #actions>
-            <a
-              v-if="d.status === 'done'"
-              :href="`/api/resources/downloads/${d.id}/file`"
-              class="rounded-md bg-foreground px-2 py-1 text-[11.5px] font-medium text-background hover:opacity-90"
-            >下载</a>
-            <button
-              v-else-if="d.status === 'error'"
-              type="button"
-              class="rounded-md px-2 py-1 text-[11.5px] text-destructive hover:bg-secondary"
-              :title="d.error"
-              @click="notify(d.error || '下载失败')"
-            >查看原因</button>
-            <span v-else class="px-1 text-[11.5px] text-muted-foreground">{{ d.progress }}%</span>
-            <button
-              type="button"
-              class="ml-auto grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
-              aria-label="删除"
-              @click.stop="remove(d)"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-            </button>
-          </template>
-        </BaseMediaItem>
-      </div>
-      <Empty v-else mark="源" title="还没有下载过原片" description="把作品链接粘到「解析视频」，解析后选一档清晰度即可去水印下载。" />
-    </Panel>
 
     <!-- 本页预览 -->
     <Teleport to="body">
@@ -172,7 +135,13 @@
           </button>
         </header>
         <div class="grid min-h-0 flex-1 place-items-center bg-black p-3">
-          <video :src="`/api/resources/downloads/${preview.id}/stream`" controls autoplay playsinline class="max-h-full max-w-full rounded-lg" />
+          <video
+            :key="preview.id"
+            :src="`/api/resources/downloads/${preview.id}/stream`"
+            controls autoplay playsinline preload="metadata"
+            class="max-h-full max-w-full rounded-lg"
+            @error="onPreviewError"
+          />
         </div>
       </div>
     </Teleport>
@@ -181,10 +150,9 @@
 
 <script setup lang="ts">
 import { Trash2, X } from 'lucide-vue-next';
-import BaseMediaItem from '~/components/media/BaseMediaItem.vue';
 import VideoResolver from '~/components/resources/VideoResolver.vue';
 import ProfileCollector from '~/components/resources/ProfileCollector.vue';
-import { fmtNum, formatTime, platformText, type MediaItem } from '~/components/media/shared';
+import { fmtNum, formatTime, platformText } from '~/components/media/shared';
 import { cn } from '~/lib/utils';
 
 const api = useApi();
@@ -212,37 +180,9 @@ const setTab = (key: 'video' | 'profile' | 'history') => {
   navigateTo({ path: route.path, query: { ...route.query, tab: key } }, { replace: true });
 };
 
-const downloads = ref<any[]>([]);
 const resolves = ref<any[]>([]);
-const loading = ref(false);
 const historyLoading = ref(false);
 const preview = ref<any>(null);
-
-/** 下载记录 → 基础作品卡的数据形状 */
-const toMedia = (d: any): MediaItem => ({
-  id: d.id,
-  title: d.title || d.aweme_id || '未命名原片',
-  author: d.author,
-  platform: d.platform,
-  cover: d.cover_url,
-  url: d.url,
-  createdAt: d.created_at,
-  // 预览入口在这里单独处理，卡片本身不把「可播」当默认值
-  videoReady: false,
-  raw: d,
-});
-
-const load = async () => {
-  loading.value = true;
-  try {
-    const res = await api.get<{ items: any[] }>(`/resources/downloads?workspace_id=${encodeURIComponent(workspace.value?.id ?? '')}`);
-    downloads.value = Array.isArray(res?.items) ? res.items : [];
-  } catch (e: any) {
-    notify(e.message ?? '加载失败');
-  } finally {
-    loading.value = false;
-  }
-};
 
 const loadResolves = async () => {
   historyLoading.value = true;
@@ -274,17 +214,20 @@ const openPreview = (d: any) => {
   preview.value = d;
 };
 
-const remove = async (d: any) => {
+const onPreviewError = () => {
+  notify('视频加载失败，可能文件已被清理或格式不受支持，可重新下载后再预览');
+};
+
+const removeResolve = async (r: any) => {
   try {
-    await api.del(`/resources/downloads/${d.id}`);
-    downloads.value = downloads.value.filter((x) => x.id !== d.id);
-    if (preview.value?.id === d.id) preview.value = null;
-    notify('已删除，本地文件一并清理');
+    await api.del(`/resources/resolves/${r.id}`);
+    resolves.value = resolves.value.filter((x) => x.id !== r.id);
+    notify('记录已删除');
   } catch (e: any) {
     notify(e.message ?? '删除失败');
   }
 };
 
-watch(() => workspace.value?.id, () => { void load(); void loadResolves(); });
-onMounted(() => { void load(); void loadResolves(); });
+watch(() => workspace.value?.id, () => { void loadResolves(); });
+onMounted(() => { void loadResolves(); });
 </script>

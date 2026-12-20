@@ -1,6 +1,6 @@
 # MetaDream AI Agent（FastAPI）
 
-元造梦媒的无状态 AI 推理微服务。职责边界见 `/Applications/MyMedia/project/media-work/docs/AI_AGENT_LANDING_PLAN.md`。
+元弈梦媒的无状态 AI 推理微服务。职责边界见 `/Applications/MyMedia/project/media-work/docs/AI_AGENT_LANDING_PLAN.md`。
 
 ## 铁律
 

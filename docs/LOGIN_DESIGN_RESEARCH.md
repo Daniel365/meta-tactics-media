@@ -1,4 +1,4 @@
-# 元造梦媒 MetaDream · 登录页设计调研报告
+# 元弈梦媒 MetaDream · 登录页设计调研报告
 
 - 调研日期：2026-12-13
 - 调研范围：2025–2026 主流 AI / 开发者平台登录页 + 本项目现有技术栈
@@ -73,7 +73,7 @@
 | 主题 | `useTheme()`：light/dark/system 三态，写 `<html class="dark">`；`usePalette()`：plum/blue/green/amber 四套工作台配色，写 `data-project-theme`；与深浅色正交 | 多套设计需验证 dark 态；但默认 plum 紫与 taste 禁紫冲突，登录页建议默认走 blue/green/amber 主题令牌 |
 | 色彩令牌 | shadcn neutral 中性底：背景/前景/card/popover/muted/border/input/ring/success/destructive 齐全；`--radius: 0.75rem`（12px） | 圆角基调 12px；设计稿可用 9–14px 保持一致 |
 | 字体 | `--font-sans`（Inter / Noto Sans SC / PingFang SC…）、`--font-serif`（Noto Serif SC / Source Han Serif SC / Songti SC…）、`--font-mono`（JetBrains Mono…）；标题 h1–h4 走 Serif | **标题衬线是品牌资产**，5 套方案均保留 Serif 标题以延续识别度 |
-| 品牌 | `BRAND_ZH=元造梦媒`、`BRAND_EN=MetaDream`、`BRAND_NAME=元造梦媒 MetaDream`、tagline 强调"从选题到成稿、封面、一稿多吃与复盘的一体化创作工作台" | 登录页须出现品牌名与 tagline 精神；左侧展示区可复用创作流程六阶段 |
+| 品牌 | `BRAND_ZH=元弈梦媒`、`BRAND_EN=MetaDream`、`BRAND_NAME=元弈梦媒 MetaDream`、tagline 强调"从选题到成稿、封面、一稿多吃与复盘的一体化创作工作台" | 登录页须出现品牌名与 tagline 精神；左侧展示区可复用创作流程六阶段 |
 | 图标 | `lucide-vue-next` | 设计稿中图标对应 lucide，落地零新增依赖 |
 | 动效 | 已有 `animate-pulse`、`transition-colors duration-200`、Dialog `opacity/translate/scale` 过渡；`prefers-reduced-motion` 全局降级 | 动效需提供 reduced-motion 降级，方向 4 的 Canvas 粒子尤其要注意 |
 | 无障碍 | `*:focus-visible { outline: 2px solid var(--ring) }` | 设计稿聚焦态统一用 ring 逻辑，不裸奔 |

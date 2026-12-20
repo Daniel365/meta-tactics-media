@@ -7,7 +7,7 @@ import { PublishService } from './publish.service';
  * 匿名媒体直链：/api/publish/media/:token
  *
  * 为什么单独开公开路由：MultiPost 的平台 inject 函数在创作者平台页面上下文里 fetch(file.url)，
- * 不携带元造梦媒的 sid cookie；全局 CORS 只放行 localhost，平台页来源也过不了。
+ * 不携带元弈梦媒的 sid cookie；全局 CORS 只放行 localhost，平台页来源也过不了。
  * 因此这里用 HMAC 签名 + 30 分钟有效期做访问控制，并手动设置 `Access-Control-Allow-Origin: *`。
  * WorkspaceGuard 只匹配 /api/workspaces/*，本路由天然绕过成员校验（也不需要）。
  */

@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises';
 const API = 'http://127.0.0.1:3101';
 const WEB = 'http://127.0.0.1:3100/sources';
 const WAV = '/Applications/MyMedia/project/auto-media/production/antigravity-3chap-20261211/media/edit/audio_tmp/e1-1.8_u1.wav';
-const SHOTS = '/Applications/MyMedia/project/genesis-metadream/e2e/shots';
+const SHOTS = '/Applications/MyWork/meta-tactics/meta-tactics-media/e2e/shots';
 const SPACE_ID = 211;
 
 const list = await listTaskSpaces();

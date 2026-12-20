@@ -3,7 +3,7 @@
   "name": "浏览器一键发布",
   "version": "1.0.0",
   "description": "把成片、多端内容与稿件交给本机浏览器里的 MultiPost-Extension，在已登录的平台发布页自动填写内容。不保存任何平台密码与 cookie；账号绑定与发布预检由发布模块完成，执行由浏览器扩展完成。",
-  "author": "元造梦媒内置",
+  "author": "元弈梦媒内置",
   "icon": "multipost-publisher",
   "capabilities": ["publish.browser-extension", "publish.video", "publish.article", "publish.dynamic"],
   "uiSlots": [

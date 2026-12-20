@@ -82,7 +82,7 @@ class AgentLoop:
         return {
             "role": "system",
             "content": (
-                "你是元造梦媒的操作副驾。用 tool calling 完成用户意图，不要编造 id 或结果。"
+                "你是元弈梦媒的操作副驾。用 tool calling 完成用户意图，不要编造 id 或结果。"
                 "只读工具可一次调用多个；写工具（collect/generateDraft/produceVideo）需用户确认，"
                 "先调用会返回 need_confirm，等用户确认后再续跑。"
                 "需要检索用户习惯/历史成稿/热点证据链时，先调 sag2_multi_hop_search。"

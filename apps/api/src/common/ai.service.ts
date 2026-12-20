@@ -134,7 +134,7 @@ export class AiService {
       fix: '纠正语音识别常见的同音字、断句与标点错误，保持口语原意',
     };
     const system = [
-      '你是「元造梦媒」的输入框文案编辑器。只输出处理后的文本本身。',
+      '你是「元弈梦媒」的输入框文案编辑器。只输出处理后的文本本身。',
       '禁止输出解释、标题、编号、Markdown 代码块、建议操作或建议导航。',
       '严格保持原语言、事实、数字、专有名词和原有分段结构；不新增内容、不编造事实、不改变结论。',
       '删除口头禅与重复词（嗯、啊、呃、那个、就是说、然后），补齐标点，纠正明显同音错词。',
@@ -349,20 +349,65 @@ export class AiService {
     return md;
   }
 
-  async coverTitles(text: string) {
+  /**
+   * 封面标题建议。走 cover 路由键（文本模型），把用户勾选的封面技能正文注入 system，
+   * 让技能真正影响标题写法；模型不可用 / 输出不合格时回落到确定性模板，前端永不空手。
+   */
+  async coverTitles(text: string, picked: string[] = [], workspaceId = '', count = 5) {
     const seed = (text || '内容创作').replace(/\s+/g, '').slice(0, 12);
+    const hooks = ['数字钩子', '反常识', '否定式', '时间承诺', '复盘视角', '悬念', '利益点', '对比', '人群锁定', '痛点', '清单体', '进阶'];
     const tpl = [
       `我用 3 步把${seed}做成了流水线`,
       `${seed}最大的坑，99% 的人第一步就踩了`,
       `别再瞎忙了：${seed}只需要一句话`,
       `从 0 到第一条爆款，我花了 21 天`,
       `如果重来一次，${seed}我会这么做`,
+      `${seed}的隐藏玩法，90% 的人不知道`,
+      `花了 3 个月，我终于搞懂${seed}`,
+      `关于${seed}，我想劝你三件事`,
+      `新手做${seed}，先避开这 5 个坑`,
+      `一条视频讲透${seed}`,
+      `为什么高手做${seed}这么快`,
+      `我把${seed}拆成了可复制的步骤`,
     ];
-    return tpl.map((t, i) => ({
+    const fallback = () => tpl.slice(0, Math.max(1, Math.min(12, count))).map((t, i) => ({
       id: i + 1,
       title: t.slice(0, 18),
-      hook: ['数字钩子', '反常识', '否定式', '时间承诺', '复盘视角'][i],
+      hook: hooks[i % hooks.length],
     }));
+    const input = String(text ?? '').trim();
+    if (!input) return fallback();
+    try {
+      const n = Math.max(1, Math.min(12, count));
+      const out = await this.chat(
+        [
+          `根据下面的文稿，产出 ${n} 个短视频封面标题。`,
+          '每行一个标题，格式严格为：标题文字|钩子类型',
+          '标题不超过 18 个字，钩子类型用一个短语；只输出这些行，不要编号、解释或 Markdown。',
+          '',
+          input.slice(0, 1200),
+        ].join('\n'),
+        '你是短视频封面标题编辑，标题要具体、有钩子、不说空话。',
+        'cover',
+        picked,
+        workspaceId,
+      );
+      const lines = String(out ?? '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, n);
+      const parsed = lines
+        .map((line, i) => {
+          const [titlePart, hookPart] = line.split('|');
+          const title = String(titlePart ?? '').trim().replace(/^\d+[.、)]\s*/, '').slice(0, 18);
+          return title ? { id: i + 1, title, hook: String(hookPart ?? '').trim().slice(0, 12) || hooks[i % hooks.length] } : null;
+        })
+        .filter(Boolean) as Array<{ id: number; title: string; hook: string }>;
+      return parsed.length ? parsed : fallback();
+    } catch {
+      return fallback();
+    }
   }
 
   async xhsCards(title: string, body: string, count: number) {

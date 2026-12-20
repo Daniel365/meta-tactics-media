@@ -2,18 +2,13 @@
   <div class="page-stack">
     <PageHeader :title="`成稿 · ${modeLabel}`" description="选择或粘贴原稿，说明怎么改，核对结果后定稿并进入一稿多吃。">
       <template #actions>
-        <Button size="sm" variant="outline" data-skill-quick-open @click="skillPickerOpen = true">
-          <Sparkles class="h-3.5 w-3.5" />
-          技能
-          <span class="font-mono text-[10.5px] opacity-70">{{ mountedSkillCount }}</span>
-        </Button>
+        <SkillSelector v-model:skills="activeSkills" surface="writing" label="技能" :no-default="true" @manage="skillManagerOpen = true" />
         <Segmented v-model="mode" :options="modeOptions" aria-label="写稿模式" />
         <Button size="sm" @click="notify('按选题发起研究：先在选题页选中素材')">按选题发起研究</Button>
         <Button size="sm" @click="historyOpen = true">历史稿件</Button>
       </template>
     </PageHeader>
 
-    <SkillQuickPicker v-model="skillPickerOpen" surface="writing" size="sm" @manage="skillManagerOpen = true" />
     <SkillManagerDrawer v-model="skillManagerOpen" focus-surface="writing" />
 
     <StageNotice v-if="!stageOn" index="02" label="成稿" />
@@ -77,7 +72,7 @@
                   <div class="flex flex-wrap items-center gap-2 text-[12px] text-muted">
                     改稿技能
                     <span class="font-mono text-[10.5px] opacity-70">{{ activeSkills.length }}/{{ writingSkills.length }}</span>
-                    <button type="button" class="ml-auto text-[11.5px] text-accent hover:underline" @click="skillPickerOpen = true">管理技能 →</button>
+                    <button type="button" class="ml-auto text-[11.5px] text-accent hover:underline" @click="skillManagerOpen = true">管理技能 →</button>
                   </div>
                   <ChipGroup
                     v-if="writingSkills.length"
@@ -207,7 +202,7 @@
 </template>
 
 <script setup lang="ts">
-import { Send, Sparkles } from 'lucide-vue-next';
+import { Send } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import type { SkillItem } from '~/composables/useSkills';
 import { readComplianceJob, saveComplianceJob, clearComplianceJob, highlightSegments, type ComplianceHit, type ComplianceReport } from '~/composables/useCompliance';
@@ -217,12 +212,10 @@ const { pollJob } = useJobPolling();
 
 /* 环节技能：这里不只是「显示几个」，而是真的能勾选并让 AI 按技能正文改稿 */
 const skillApi = useSkills();
-const skillPickerOpen = ref(false);
 const skillManagerOpen = ref(false);
 const writingSkills = ref<SkillItem[]>([]);
-/** 勾选的技能 id，随请求以 skills[] 传给后端注入 SKILL.md 正文 */
+/** 勾选的技能 id，随请求以 skills[] 传给后端注入 SKILL.md 正文；页头 SkillSelector 与正文 ChipGroup 共用这一份状态 */
 const activeSkills = ref<string[]>([]);
-const mountedSkillCount = computed(() => writingSkills.value.length);
 const loadSkills = async () => {
   try {
     writingSkills.value = ((await skillApi.list('writing')).skills ?? []).filter((s) => s.enabled);

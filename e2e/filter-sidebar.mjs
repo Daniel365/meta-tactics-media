@@ -3,7 +3,7 @@
  * 核心红线：共享 useSourcesFilter 单一状态源 + 副驾 setFilter 回显/副作用不回退。
  */
 import assert from 'node:assert/strict';
-import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/genesis-metadream/e2e/ego-harness.mjs';
+import { launch, gotoApp, makeRunner } from 'file:///Applications/MyWork/meta-tactics/meta-tactics-media/e2e/ego-harness.mjs';
 
 const { run, done, shot } = makeRunner('filter-sidebar');
 const { browser, page } = await launch('filter-sidebar');

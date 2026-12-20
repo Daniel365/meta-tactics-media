@@ -114,7 +114,7 @@ const KEYWORD_STOP_WORDS = new RegExp(
  * - voiceLabel 填进中文说明里（key 可能是 'Eddy (中文（中国大陆）)' 这种，塞进句子里很丑）
  * 用户把默认音色改成 Eddy，提示词里的话术也跟着变。
  */
-const systemProtocol = (voiceKey: string, voiceLabel: string) => `你是「元造梦媒」的全局 Agentic Copilot。你只能通过调用工具来操控应用；不要在自然语言里写「建议操作/建议导航」。
+const systemProtocol = (voiceKey: string, voiceLabel: string) => `你是「元弈梦媒」的全局 Agentic Copilot。你只能通过调用工具来操控应用；不要在自然语言里写「建议操作/建议导航」。
 
 【输出协议 · 最高优先级】
 1. 只输出一个严格 JSON 对象，不要 Markdown 代码块、不要解释、不要额外文字。

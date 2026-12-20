@@ -8,6 +8,7 @@ import {
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import { TtsService } from '../tts/tts.service';
 import { DigitalHumanService } from '../digital-human/digital-human.service';
+import { AiService } from '../common/ai.service';
 import { ModelRegistry } from '../models/registry.service';
 import { parseKinds } from '../common/catalog/model-kinds';
 import { spawn } from 'node:child_process';
@@ -36,6 +37,8 @@ export interface CreateProductionDto {
   content_id?: string;
   /** 选题 ID（与 source_type=topic 搭配） */
   topic_id?: string;
+  /** 成片环节勾选的技能 id；注入到断句模型的 system，并透传给渲染层 */
+  skills?: string[];
 }
 
 interface JobRow {
@@ -72,6 +75,7 @@ export class ProductionService implements OnModuleInit {
     private readonly tts: TtsService,
     private readonly digitalHumans: DigitalHumanService,
     private readonly registry: ModelRegistry,
+    private readonly ai: AiService,
   ) {}
 
   onModuleInit() {
@@ -203,6 +207,10 @@ export class ProductionService implements OnModuleInit {
       source_type: body.source_type || undefined,
       content_id: body.content_id || undefined,
       topic_id: body.topic_id || undefined,
+      // 成片技能：不落表，随任务内存态传给断句模型与渲染层；列表最多 5 个，防止 prompt 膨胀
+      skills: Array.isArray(body.skills)
+        ? body.skills.map((s) => String(s).trim()).filter(Boolean).slice(0, 5)
+        : [],
     };
     setImmediate(() => {
       // runJob 现在是 async（文本模型断句要走 await）：未捕获的 rejection 不能把进程带走
@@ -329,7 +337,7 @@ export class ProductionService implements OnModuleInit {
   private async runJob(
     workspaceId: string,
     jobId: string,
-    sourceMeta: { source_type?: string; content_id?: string; topic_id?: string } = {},
+    sourceMeta: { source_type?: string; content_id?: string; topic_id?: string; skills?: string[] } = {},
   ): Promise<void> {
     const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
     if (!row) return;
@@ -360,7 +368,7 @@ export class ProductionService implements OnModuleInit {
      * 模型读不到 / 调用失败 / 改动了原文 → 退回 python 的 split_script，并在结果里记 warning。
      * 内置视频模型（Seedance…）不走这一步，保持本地断句。
      */
-    const seg = await this.segmentByModel(row, workspaceId);
+    const seg = await this.segmentByModel(row, workspaceId, sourceMeta.skills ?? []);
     let segments: string[] | undefined;
     let modelUse: { key: string; label: string; latencyMs: number; segments: number } | undefined;
     let segWarning = '';
@@ -391,6 +399,8 @@ export class ProductionService implements OnModuleInit {
       source_type: sourceMeta.source_type || undefined,
       content_id: sourceMeta.content_id || undefined,
       topic_id: sourceMeta.topic_id || undefined,
+      // 成片环节勾选的技能（渲染层/未来 openfilm 编排层可读，当前 python 脚本忽略）
+      skills: sourceMeta.skills ?? [],
       output: path.join(outDir, `${jobId}.mp4`),
       srt: path.join(outDir, `${jobId}.srt`),
       workdir: workDir,
@@ -457,6 +467,7 @@ export class ProductionService implements OnModuleInit {
   private async segmentByModel(
     row: JobRow,
     workspaceId: string,
+    picked: string[] = [],
   ): Promise<{
     ok: boolean;
     segments?: string[];
@@ -480,7 +491,9 @@ export class ProductionService implements OnModuleInit {
     const started = Date.now();
     try {
       const res = await resolved.adapter.chat(resolved.row, {
-        system: '你是视频字幕编辑，只做断句，不改写原文。',
+        // 成片技能的正文注入到这里：断句模型按用户勾选的 SKILL.md 方法拆句。
+        // 仍然受「只断句不改字」的硬校验约束——技能只能影响断句策略，不能改稿。
+        system: '你是视频字幕编辑，只做断句，不改写原文。' + this.ai.skillSystem('production', picked),
         prompt,
         temperature: 0.2,
         timeoutMs: Number(process.env.AI_PRODUCTION_SEGMENT_TIMEOUT || 90_000),

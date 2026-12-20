@@ -1,4 +1,4 @@
-# MultiPost-Extension × 元造梦媒：一键发布可行性方案
+# MultiPost-Extension × 元弈梦媒：一键发布可行性方案
 
 > 调研日期：2026-12-16 ｜ 对象：https://github.com/leaperone/MultiPost-Extension （v1.5.1，Apache-2.0，3999 star，最后推送 2026-12-13）
 > 取证方式：浅克隆源码通读 `src/background`、`src/contents`、`src/sync/*`、`src/tabs/publish.tsx`，对照本仓库 `apps/api/src/plugins`、`apps/api/src/production`、`apps/web/app/pages/publish.vue`、`docs/PLUGIN_CENTER_V2.md`。未安装扩展实测，标注「待实测」的为推断。

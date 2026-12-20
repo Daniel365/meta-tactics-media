@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""元造梦媒 · 成片合成流水线（本地 fixture）
+"""元弈梦媒 · 成片合成流水线（本地 fixture）
 
 由 NestJS ProductionService spawn 调用，全部逻辑只依赖本机：
   - macOS say / afconvert 做中文 TTS
@@ -196,7 +196,7 @@ def make_frame(index, total, title, text, ratio, out_png, font_path):
         body_font = ImageFont.load_default()
         small_font = ImageFont.load_default()
 
-    title = (title or "元造梦媒 · 成片").strip()
+    title = (title or "元弈梦媒 · 成片").strip()
     title_lines = wrap_text(d, title, title_font, w - pad * 2)[:2]
     y = int(h * 0.12)
     for line in title_lines:

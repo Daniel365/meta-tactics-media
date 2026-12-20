@@ -1,4 +1,4 @@
-# 元造梦媒 MetaDream 自媒体工作台全平台公共数据采集与 AI 接入实现方案
+# 元弈梦媒 MetaDream 自媒体工作台全平台公共数据采集与 AI 接入实现方案
 
 **调研日期：2026-12-12**  
 **目标项目：`/Applications/MyMedia/project/media-work/metadream-media`**  
