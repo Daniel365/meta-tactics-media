@@ -505,7 +505,7 @@ pnpm dev                               # api(3101) + web(3100) 同时起，两�
 2. **无真实支付**：`POST /billing/orders/:id/pay` 直接置为已支付并加积分，`payment_ready: true` 仅为对齐线上响应结构。
 3. **素材/复盘为演示数据**：素材是 15 条惰性种子；复盘作品由「导入作品数据」粘贴 CSV 写入，评分按 12–97 分线性映射（线上是 min-max + 中位数对数比值）。
 4. **未实现管理端**：线上还有 `/admin/accounts`、`/admin/billing`、`/admin/invites`、`/admin/wechat`、`/admin/writing-service`，PRD 已列为 P1，不在本次范围。
-5. **03 成片**：与线上一致，保留入口但标注「待开发」不可进入。
+5. **03 成片**：入口早已可用，真机已跑通一句话成片（口播稿→MP4+SRT，见 `docs/COPILOT_ONE_SHOT_VIDEO_DELIVERY.md`）。旧口径「待开发不可进入」已过时。当前画面层是渐变+烧字幕+ffmpeg zoompan；方案 A 正接入 OpenFilm 可编辑时间线（详见 `docs/VIDEO_GENERATION_LEVERAGE_PLAN.md`）。
 
 ## 7. 主题系统与布局（第二轮改造）
 

@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { renderWithOpenFilm, probeOpenFilm } from './openfilm/renderer';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
@@ -39,6 +40,8 @@ export interface CreateProductionDto {
   topic_id?: string;
   /** 成片环节勾选的技能 id；注入到断句模型的 system，并透传给渲染层 */
   skills?: string[];
+  /** 渲染路线：'openfilm' = 可编辑 film 工程 + MP4 + timeline.json；缺省走 legacy */
+  render_mode?: 'legacy' | 'openfilm';
 }
 
 interface JobRow {
@@ -211,6 +214,8 @@ export class ProductionService implements OnModuleInit {
       skills: Array.isArray(body.skills)
         ? body.skills.map((s) => String(s).trim()).filter(Boolean).slice(0, 5)
         : [],
+      // 渲染路线：显式 openfilm 才走可编辑工程链路（缺 CLI 时自动降级 legacy）
+      render_mode: (body.render_mode === 'openfilm' ? 'openfilm' : 'legacy') as 'legacy' | 'openfilm',
     };
     setImmediate(() => {
       // runJob 现在是 async（文本模型断句要走 await）：未捕获的 rejection 不能把进程带走
@@ -337,7 +342,10 @@ export class ProductionService implements OnModuleInit {
   private async runJob(
     workspaceId: string,
     jobId: string,
-    sourceMeta: { source_type?: string; content_id?: string; topic_id?: string; skills?: string[] } = {},
+    sourceMeta: {
+      source_type?: string; content_id?: string; topic_id?: string;
+      skills?: string[]; render_mode?: 'legacy' | 'openfilm';
+    } = {},
   ): Promise<void> {
     const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
     if (!row) return;
@@ -381,6 +389,52 @@ export class ProductionService implements OnModuleInit {
       }
     }
 
+    /**
+     * 方案 A：显式选 openfilm 且非数字人 → 走可编辑 film 工程链路（film/ + MP4 + timeline.json）。
+     * CLI 不可用 / 渲染失败时降级下面的 legacy python 链路，用户无感。
+     */
+    if (sourceMeta.render_mode === 'openfilm' && !avatar) {
+      const probe = await probeOpenFilm();
+      if (probe.ok) {
+        try {
+          this.patch(workspaceId, jobId, { status: 'running', progress: 5 });
+          const ofResult = await renderWithOpenFilm({
+            workspaceId,
+            jobId,
+            title: row.title,
+            script: row.script,
+            ratio: row.ratio,
+            resolution: row.resolution || SCENE_CONFIG.video.defaults.resolution,
+            voice: row.voice,
+            segments,
+            skills: sourceMeta.skills ?? [],
+            workDir,
+            output: path.join(outDir, `${jobId}.mp4`),
+            srt: path.join(outDir, `${jobId}.srt`),
+            onProgress: (p) => this.patch(workspaceId, jobId, {
+              progress: Math.max(3, Math.min(99, Math.round(p))),
+            }),
+          });
+          const result: any = { ...ofResult };
+          if (modelUse) result.model_use = modelUse;
+          if (segWarning) result.warnings = [...(result.warnings || []), segWarning];
+          fs.writeFileSync(path.join(workDir, 'result.json'), JSON.stringify(result, null, 2), 'utf8');
+          this.patch(workspaceId, jobId, {
+            status: 'success', progress: 100, result: JSON.stringify(result), error: '',
+          });
+          this.logger.log(`production job ${jobId} success (openfilm): ${ofResult.film_dir}`);
+          return;
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          this.logger.warn(`production job ${jobId} openfilm 失败，降级 legacy: ${msg}`);
+          this.patch(workspaceId, jobId, { progress: 3 });
+          // 继续走下面的 legacy python 链路
+        }
+      } else {
+        this.logger.warn(`production job ${jobId} openfilm 不可用(${probe.reason})，降级 legacy`);
+      }
+    }
+
     const jobSpec = {
       job_id: jobId,
       workspace_id: workspaceId,
@@ -399,8 +453,10 @@ export class ProductionService implements OnModuleInit {
       source_type: sourceMeta.source_type || undefined,
       content_id: sourceMeta.content_id || undefined,
       topic_id: sourceMeta.topic_id || undefined,
-      // 成片环节勾选的技能（渲染层/未来 openfilm 编排层可读，当前 python 脚本忽略）
+      // 成片环节勾选的技能（渲染层可读，当前 python 脚本忽略）
       skills: sourceMeta.skills ?? [],
+      // 渲染路线记录（降级到 legacy 时这里是 legacy，便于审计）
+      render_mode: 'legacy',
       output: path.join(outDir, `${jobId}.mp4`),
       srt: path.join(outDir, `${jobId}.srt`),
       workdir: workDir,

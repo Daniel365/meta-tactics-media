@@ -2,6 +2,7 @@
 
 > 日期：2026-12-20　范围：`docs/`、`apps/api/src/production/`、`apps/api/scripts/production_render.py`
 > 调研对象：`openfilm/openfilm`（已核验）、`adu director`（已核验，见 §5）、`Imagera Smart Director`（多镜头一致性备选，见 §5.4）
+> **选型已定：方案 A（OpenFilm 主接）**。用户 2026-12-21 明确「选择方案 a」，目标是把成片升级为「更好更完美、用户可在时间线上二次剪辑的作品」。
 > 关联文档：[COPILOT_ONE_SHOT_VIDEO_DELIVERY.md](COPILOT_ONE_SHOT_VIDEO_DELIVERY.md)、[ONE_CLICK_PUBLISH_PLAN.md](ONE_CLICK_PUBLISH_PLAN.md)、[TECH.md](TECH.md)
 
 ---
@@ -328,15 +329,28 @@ project/
 | P1 | Imagera/MCP 或 anchor frame 评估 | 解决真多镜头角色一致性；不把 ADu 闭源 App 放进依赖链 |
 | P2 | 批量化 + 模板库 | MoneyPrinterTurbo 批量、Remotion 备选、motiongit 模板库参考 |
 
-### P0（1–2 天，最小可验证）
+### P0（✅ 已落地 2026-12-21）
 
-1. 装 OpenFilm CLI / Skill，用一段现有口播稿跑通 §3.5 全链路（拆镜 → film 文件夹 → render MP4），验证 `film look` 校验确实可用。
-2. 在 `CreateProductionDto` 加 `render_mode?: 'legacy' | 'openfilm'`，缺省 `legacy`；新增 `openfilm/` 子模块的骨架（storyboard.mapper / film.writer / asset.resolver）。
-3. 打通最小映射：口播稿 → 拆镜 JSON → `film.html` + `shot-NN.html` → TTS 配音 → render，产出真实 MP4，路径与 `result.json` 契约不变。
-4. **借鉴 ADu `.motion` 范式**：在 film 文件夹旁产出一份 `timeline.json`（片段 in/out/at/转场/音量/参数覆盖只记差异），让 Copilot 的改动可 diff / 撤销 —— 这是「可审计」的最小落点，不依赖 ADu 任何闭源组件。
-5. 修正 `docs/TECH.md` §6.5 第 5 条的过时描述。
+> **本机环境实测（2026-12-21）**：`npx -y openfilm@latest doctor` 全绿——OpenFilm 0.5.8 / Node v24.13.0 / ffmpeg+ffprobe 9.1 / Chromium 156（WebGL ANGLE Metal、硬件解码 H.264/HEVC/VP9）/ npm 可达；无需全局安装，`npx -y openfilm@latest` 即可跑 CLI。命令签名核实：`film look [target] [--count --full --loudness --apply --json]`、`film render [target] [--out --fps --4k --scale --blur --samples --shutter --workers --subtitles --loudness --json]`（详见 §3.4）。"缺 CLI 降级" 的兜底在本机不触发，但部署到其他机器时仍须保留。
 
-**验收**：一句话成片下发 `openfilm` 模式，能出可编辑 film 文件夹 + MP4 + `timeline.json`；去掉 CLI 后自动降级回 legacy 渐变成片，任务不失败；改一处参数后 `timeline.json` 只出现一行 diff。
+**落地清单（全部完成）**：
+
+1. ✅ OpenFilm CLI / Skill 跑通 §3.5 全链路（拆镜 → film 文件夹 → render MP4），`film look` 同帧乱序确定性校验通过。
+2. ✅ `CreateProductionDto` 加 `render_mode?: 'legacy' | 'openfilm'`，缺省 `legacy`；新增 `apps/api/src/production/openfilm/` 子模块（spec.types / storyboard.mapper / film.writer / asset.resolver / timeline.writer / renderer）。
+3. ✅ 打通映射：口播稿 → 逐句拆镜 → `film.html` + `shot-NN.html` → TTS 配音 → render，产出真实 MP4，路径与 `result.json` 契约不变；前端 `production.vue` 加「成片方式」切换（标准成片 / 可编辑工程）。
+4. ✅ **借鉴 ADu `.motion` 范式**：film 文件夹旁产出 `timeline.json`（片段 in/out/at/音量 + `overrides` 稀疏差异表），Copilot/人工改动可 diff / 撤销 / 跨重跑保留，不依赖 ADu 任何闭源组件。
+5. ✅ 修正 `docs/TECH.md` §6.5 第 5 条的过时描述。
+
+**实测证据（2026-12-21，端到端 tsx 直调 renderer）**：
+
+- 4 句口播稿 → 4 个独立镜头（`shot-01..04.html`），总时长 10.99s；
+- 产物 `out.mp4`：H.264 **1920×1080 @ 25fps / 291 帧 + AAC 音轨 / 11.64s / 1.46MB**；
+- `film look` 12 帧乱序双画校验通过（确定性），`film render` 触发 `surface delivery failed → ordinary browser capture` CLI 自愈降级，exit 0、出片正常；
+- **diff 验收**：人工改 `overrides.clip.shot-02.text` 后 `timeline.json` 只出现一行 diff；重跑后该改动仍生效（`overrides` 持久化 + overlay 回 storyboard），孤儿键（指向已删镜头）自动丢弃防累积；
+- 降级路径：`probeOpenFilm()` 失败或 renderer 抛错 → 自动回落 legacy python 链路，任务不失败；数字人场景强制 legacy。
+- 编译：`tsc -p apps/api/tsconfig.json --noEmit` 与 `pnpm --filter @metadream/web build` 均通过。
+
+**验收结论**：一句话成片下发 `openfilm` 模式，出可编辑 film 文件夹 + MP4 + `timeline.json`；去掉 CLI 自动降级回 legacy；改一处参数 `timeline.json` 只一行 diff 且跨重跑保留。**P0 全部通过。**
 
 ### P1（3–5 天，补齐一致性）
 
@@ -376,5 +390,10 @@ project/
 
 - [x] 收到 adu director 调研结果，补写 §5（含 ADu 核验事实、范式借鉴、Imagera 一致性备选）。
 - [x] 根据 §5 复核 §2 对比表与 §6 选型建议（去掉「暂定」，三路线对比定稿）。
-- [ ] P0 跑通 OpenFilm 全链路，回填实测证据（产物路径 / 耗时 / 校验结果）。
-- [ ] 修正 `docs/TECH.md` §6.5 第 5 条过时描述。
+- [x] P0 跑通 OpenFilm 全链路，回填实测证据：4 句→4 镜、MP4 1920×1080@25fps/11.64s/1.46MB、look 乱序校验通过、timeline.json 改一行 diff 且跨重跑保留（详见 §6 P0 实测证据）。
+- [x] 修正 `docs/TECH.md` §6.5 第 5 条过时描述。
+- [x] 前端 `production.vue` 加「成片方式」切换（标准成片 / 可编辑工程），结果卡展示镜头数与可编辑工程提示。
+
+### P1 已顺手完成的部分
+
+`overrides` 人工改动保留机制（原列在 P1 第 3 条）已在 P0 一并落地：`applyOverrides()` 对每条差异「overlay + 原样持久化」，跨重跑持续生效，孤儿键（指向已删镜头）自动丢弃防累积。剩余 P1 项（角色一致性、剪映草稿导出、细粒度进度、模板库）仍待做。

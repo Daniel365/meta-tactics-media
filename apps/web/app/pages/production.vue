@@ -45,6 +45,19 @@
               </div>
             </template>
 
+            <Label label="成片方式">
+              <Segmented
+                :model-value="form.render_mode"
+                :options="[
+                  { key: 'legacy', label: '标准成片' },
+                  { key: 'openfilm', label: '可编辑工程' },
+                ]"
+                @update:model-value="form.render_mode = $event as 'legacy' | 'openfilm'"
+              />
+              <p v-if="form.render_mode === 'openfilm'" class="mt-1.5 text-[11px] leading-relaxed text-primary">
+                逐句拆镜，产出可在 OpenFilm Studio 里二次剪辑的 film 工程 + timeline.json（改动可 diff、重跑不覆盖）。CLI 不可用时自动回落到标准成片。
+              </p>
+            </Label>
             <Label label="画幅">
               <Segmented :model-value="form.ratio" :options="ratioOptions" @update:model-value="pickRatio($event as string)" />
             </Label>
@@ -135,7 +148,14 @@
               <div v-if="job.status === 'success' && job.output_url" class="flex flex-wrap gap-3 items-start rounded-[10px] border border-border bg-secondary/20 p-2.5">
                 <video :src="job.output_url" controls preload="metadata" class="w-full max-w-[280px] rounded-[8px] bg-black" />
                 <div class="grid flex-1 content-start gap-2">
-                  <small class="text-[11px] text-muted">{{ job.result?.duration }} 秒 · {{ job.result?.segments }} 段 · {{ fmtSize(job.result?.size) }}</small>
+                  <small class="text-[11px] text-muted">
+                    {{ job.result?.duration }} 秒 ·
+                    <template v-if="job.result?.render_mode === 'openfilm'">{{ job.result?.shots }} 镜 · 可编辑工程<template v-if="job.result?.size"> · {{ fmtSize(job.result.size) }}</template></template>
+                    <template v-else>{{ job.result?.segments }} 段 · {{ fmtSize(job.result?.size) }}</template>
+                  </small>
+                  <small v-if="job.result?.render_mode === 'openfilm'" class="text-[11px] leading-relaxed text-primary">
+                    已生成逐句镜头工程（film/ + timeline.json）。改动 timeline.json 后重跑不会被覆盖，一行 diff 即可追溯。
+                  </small>
                   <small v-if="job.result?.model_use" class="text-[11px] text-muted">
                     字幕断句由「{{ job.result.model_use.label }}」生成（{{ job.result.model_use.segments }} 段 · {{ job.result.model_use.latencyMs }}ms）
                   </small>
@@ -254,6 +274,7 @@ interface Job {
   voice: string;
   avatar_id?: string;
   avatar_name?: string;
+  render_mode?: 'legacy' | 'openfilm';
   driver?: string;
   source_id?: string;
   content_id?: string;
@@ -263,7 +284,9 @@ interface Job {
   srt_url?: string;
   error?: string;
   result?: {
-    duration?: number; segments?: number; size?: number; warnings?: string[]; error?: string;
+    duration?: number; segments?: number; size?: number; shots?: number; warnings?: string[]; error?: string;
+    render_mode?: 'legacy' | 'openfilm';
+    film_dir?: string; timeline?: string;
     /** 文本模型（本地引擎等）做字幕断句时的使用记录 */
     model_use?: { key?: string; label?: string; latencyMs?: number; segments?: number };
   } | null;
@@ -288,6 +311,8 @@ const form = reactive({
   /** 画面来源：'script' 文稿画面（默认，原行为）/ 'avatar' 数字人 */
   visual: 'script' as 'script' | 'avatar',
   avatar_id: '',
+  /** 渲染路线：legacy 标准成片 / openfilm 可编辑 film 工程 */
+  render_mode: 'legacy' as 'legacy' | 'openfilm',
   ratio: (videoRatioKeys.value as readonly string[]).includes(initialRatioRaw) ? initialRatioRaw : (videoEff.value.defaults.ratio as RatioKey),
   resolution: videoEff.value.defaults.resolution as ResolutionKey,
   model: videoEff.value.defaults.model as ModelKey,
@@ -404,6 +429,7 @@ async function submit() {
       model: form.model,
       voice: form.voice,
       avatar_id: form.visual === 'avatar' ? form.avatar_id : undefined,
+      render_mode: form.visual === 'avatar' ? 'legacy' : form.render_mode,
       source_id: sourceQuery.value.job || sourceQuery.value.content || sourceQuery.value.topic || undefined,
       source_type: sourceType.value || undefined,
       content_id: sourceQuery.value.content || undefined,
