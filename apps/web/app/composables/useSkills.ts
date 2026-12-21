@@ -47,6 +47,11 @@ export interface SkillItem {
   sha256?: string;
   installedAt: string;
   manifestPath?: string;
+  bodyLength?: number;
+  body?: string;
+  importedAt?: string;
+  fileName?: string;
+  sizeBytes?: number;
 }
 
 export interface SkillMount {
@@ -101,6 +106,58 @@ export interface SkillContextItem {
   description: string;
 }
 
+/** 导入预览的单个候选（后端 preview 返回，不落库） */
+export interface ImportCandidate {
+  candidateId: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  status: 'ok' | 'conflict' | 'invalid';
+  reason?: string;
+  parsed?: {
+    name: string;
+    description: string;
+    bodyLength: number;
+    nameFrom: 'frontmatter' | 'heading' | 'filename';
+    descriptionFrom: 'frontmatter' | 'paragraph' | 'none';
+  };
+  suggestedSurfaces: SkillSurface[];
+  conflictWith?: { id: string; name: string; source: SkillSource; sameContent: boolean };
+  defaultAction: 'create' | 'copy' | 'overwrite' | 'skip';
+  proposedId: string;
+}
+
+export interface ImportPreviewResponse {
+  token: string;
+  expiresAt: string;
+  candidates: ImportCandidate[];
+}
+
+export interface ImportCommitResult {
+  candidateId: string;
+  fileName: string;
+  outcome: 'created' | 'overwritten' | 'copied' | 'skipped' | 'failed';
+  id?: string;
+  reason?: string;
+}
+
+export interface ImportCommitResponse {
+  status: 'ok' | 'partial' | 'failed';
+  results: ImportCommitResult[];
+}
+
+/** 导入预览：multipart，不落库；前端只做扩展名/大小/数量预检 */
+export const importFilePrecheck = (files: File[]): string | null => {
+  if (!files.length) return '请选择要导入的文件';
+  if (files.length > 20) return '单次最多导入 20 个文件';
+  for (const f of files) {
+    if (!/\.(md|markdown)$/i.test(f.name)) return `「${f.name}」不是 .md 文件`;
+    if (f.size > 512 * 1024) return `「${f.name}」超过 512 KB`;
+    if (f.size === 0) return `「${f.name}」文件为空`;
+  }
+  return null;
+};
+
 export const useSkills = () => {
   const api = useApi();
 
@@ -111,6 +168,11 @@ export const useSkills = () => {
   const context = (surface: SkillSurface | string) =>
     api.get<{ skills: SkillContextItem[] }>(`/skills/context?surface=${encodeURIComponent(surface)}`);
   const detail = (id: string) => api.get<{ skill: SkillItem | null }>(`/skills/${id}`);
+  /** 调试/详情用：某环节下勾选这些技能时，system 末尾实际注入的文本 */
+  const injectPreview = (surface: SkillSurface | string, ids: string[] = []) =>
+    api.get<{ surface: string; picked: string[]; length: number; text: string }>(
+      `/skills/inject-preview?surface=${encodeURIComponent(surface)}&ids=${ids.map(encodeURIComponent).join(',')}`,
+    );
 
   /** GitHub 仓库搜索：服务端 60s 缓存，失败时返回 { items: [], error } */
   const searchGithub = (params: { q?: string; sort?: 'stars' | 'updated'; page?: number } = {}) => {
@@ -142,17 +204,33 @@ export const useSkills = () => {
 
   const uninstall = (id: string) => api.del<{ skill: SkillItem | null }>(`/skills/${id}`);
 
+  /** 本地导入第一段：选好的 .md 文件 → multipart 预览，不落库 */
+  const importPreview = (files: File[]) => {
+    const fd = new FormData();
+    for (const f of files) fd.append('files', f, f.name);
+    return api.upload<ImportPreviewResponse>('/skills/import/preview', fd);
+  };
+
+  /** 本地导入第二段：token + 逐候选动作，一次性提交 */
+  const importCommit = (payload: {
+    token: string;
+    items: Array<{ candidateId: string; action: 'create' | 'copy' | 'overwrite' | 'skip'; enable?: boolean; mounts?: SkillSurface[] }>;
+  }) => api.post<ImportCommitResponse>('/skills/import', payload);
+
   return {
     list,
     market,
     mounts,
     context,
     detail,
+    injectPreview,
     searchGithub,
     install,
     installGithub,
     setEnabled,
     setMount,
     uninstall,
+    importPreview,
+    importCommit,
   };
 };

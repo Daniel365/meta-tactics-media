@@ -23,10 +23,30 @@ export const useApi = () => {
     return data as T;
   };
 
+  /** multipart 上传：浏览器自己带 boundary，不能手动设 content-type */
+  const upload = async <T = any>(path: string, form: FormData): Promise<T> => {
+    const res = await fetch(`${base}${path}`, {
+      method: 'POST',
+      body: form,
+      credentials: 'include',
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) {
+      const err: any = new Error(data?.message ?? `请求失败（${res.status}）`);
+      err.status = res.status;
+      err.code = data?.code;
+      err.data = data;
+      throw err;
+    }
+    return data as T;
+  };
+
   return {
     get: <T = any>(p: string) => request<T>(p),
     post: <T = any>(p: string, body: Json = {}) => request<T>(p, { method: 'POST', body }),
     put: <T = any>(p: string, body: Json = {}) => request<T>(p, { method: 'PUT', body }),
     del: <T = any>(p: string) => request<T>(p, { method: 'DELETE' }),
+    upload,
   };
 };

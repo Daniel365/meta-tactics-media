@@ -1,11 +1,17 @@
-import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Query, UploadedFiles, UseInterceptors } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
 import { SkillService } from './skill.service';
-import { GithubSearchQueryDto, InstallGithubDto, InstallSkillDto, MountSkillDto } from './dto/skill.dto';
+import { SkillImportService } from './skill-import.service';
+import { CommitImportDto, GithubSearchQueryDto, InstallGithubDto, InstallSkillDto, MountSkillDto } from './dto/skill.dto';
+
+/** 单文件 640KB：给用户留出「超过 512KB」的中文错误，而不是 multer 直接 413 英文。 */
+const IMPORT_MULTIPART_LIMIT = 640 * 1024;
+const IMPORT_MAX_FILES = 20;
 
 /** Skill 运行时 HTTP 入口，与插件管理独立。全局路由，不绑 workspace。 */
 @Controller('skills')
 export class SkillController {
-  constructor(private readonly svc: SkillService) {}
+  constructor(private readonly svc: SkillService, private readonly imports: SkillImportService) {}
 
   /** ?surface=writing 时只返回该环节可用（已启用 + 已挂载，含 global）的技能 */
   @Get()
@@ -56,6 +62,22 @@ export class SkillController {
   @Get(':id')
   detail(@Param('id') id: string) {
     return { skill: this.svc.detail(id) };
+  }
+
+  /**
+   * 本地导入第一段：multipart 解析预览，不落库、不写盘。
+   * multer 只挡「明显超限」（单文件 640KB / 20 个），512KB 与逐条规则在 service 里判中文错误。
+   */
+  @Post('import/preview')
+  @UseInterceptors(FilesInterceptor('files', IMPORT_MAX_FILES, { limits: { fileSize: IMPORT_MULTIPART_LIMIT } }))
+  importPreview(@UploadedFiles() files: Array<{ originalname: string; buffer: Buffer; size: number }>) {
+    return this.imports.preview(files ?? []);
+  }
+
+  /** 本地导入第二段：token 一次性提交，逐条落库。 */
+  @Post('import')
+  importCommit(@Body() dto: CommitImportDto) {
+    return this.imports.commit(dto);
   }
 
   /** 模拟安装（保持原行为，不联网）：旧调用方继续可用。 */

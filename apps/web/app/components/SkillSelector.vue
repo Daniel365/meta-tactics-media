@@ -52,9 +52,11 @@
 
       <template #footer>
         <button type="button" class="mr-auto text-[12px] text-accent hover:underline" @click="onManage">管理全部技能 →</button>
+        <Button size="sm" variant="ghost" @click="importOpen = true"><Upload class="mr-1 h-3.5 w-3.5" />导入技能</Button>
         <Button size="sm" variant="secondary" @click="drawerOpen = false">完成</Button>
       </template>
     </SideDrawer>
+    <SkillImportDialog v-model="importOpen" :surface="props.surface" @imported="onImported" @enable-mount="onEnableAndMount" />
   </template>
 
   <!-- variant=inline：直接铺在页面里（如 writing「更多改稿选项」内部） -->
@@ -93,8 +95,8 @@
 </template>
 
 <script setup lang="ts">
-import { Sparkles } from 'lucide-vue-next';
-import { SURFACE_LABEL, type SkillItem, type SkillSurface } from '~/composables/useSkills';
+import { Sparkles, Upload } from 'lucide-vue-next';
+import { SURFACE_LABEL, type SkillItem, type SkillSurface, type ImportCommitResult } from '~/composables/useSkills';
 
 const props = withDefaults(
   defineProps<{
@@ -123,6 +125,7 @@ const selectedIds = computed<string[]>({
 
 const api = useSkills();
 const drawerOpen = ref(false);
+const importOpen = ref(false);
 const loading = ref(false);
 const skills = ref<SkillItem[]>([]);
 const initialized = ref(false);
@@ -176,5 +179,23 @@ function onChipsChange(v: string | string[]) {
 function onManage() {
   drawerOpen.value = false;
   emit('manage');
+}
+
+/** 导入完成后刷新当前环节候选（新技能默认停用，不会立刻出现） */
+function onImported(_results: ImportCommitResult[]) {
+  load();
+}
+
+/** 结果页「启用并挂载到当前环节」：显式启用 + 挂载，然后打开管理器定位 */
+async function onEnableAndMount(id: string) {
+  try {
+    await api.setEnabled(id, true);
+    await api.setMount(id, props.surface, true);
+    importOpen.value = false;
+    notify(`已启用并挂载到${SURFACE_LABEL[props.surface]}环节`);
+    emit('manage');
+  } catch (e: any) {
+    notify(`启用失败：${e?.message ?? '未知错误'}`);
+  }
 }
 </script>

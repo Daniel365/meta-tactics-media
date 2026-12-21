@@ -70,6 +70,15 @@ export class PluginController {
    * ok/online 同义（online 为兼容旧前端保留）；插件不存在返回 probe: null。
    * 失败一律 ok:false，不抛 5xx。
    */
+  /**
+   * 启用/禁用一个本地引擎（已安装但不想用）。
+   * 返回 { ok, engine, enabled } 或 { ok:false, error }；禁用后该引擎从「本机可用」与模型接入里消失。
+   */
+  @Post(':id/engines/:engineId/toggle')
+  async toggleEngine(@Param('id') id: string, @Param('engineId') engineId: string, @Body() body: { enabled: boolean }) {
+    return this.svc.setEngineEnabled(id, engineId, body?.enabled !== false);
+  }
+
   @Post(':id/probe')
   async probePost(@Param('id') id: string) {
     return { probe: await this.svc.probe(id) };

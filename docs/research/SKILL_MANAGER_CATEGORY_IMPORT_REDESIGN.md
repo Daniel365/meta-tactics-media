@@ -1,8 +1,8 @@
 ---
 title: 元造梦媒技能管理分类、导入与布局重构方案
 date: 2026-12-21
-version: v2
-status: revised-for-implementation
+version: v2.1
+status: p0-implemented
 scope: apps/web + apps/api/src/skills
 refs:
   - docs/SKILL_MARKET_RESEARCH.md
@@ -14,7 +14,7 @@ refs:
 
 > 目标：把「技能管理」从一组平铺、混合维度的列表，重构成用户能按创作任务找到技能、能直接导入本地技能、能在全屏页与嵌入式抽屉里都稳定工作的模块。
 >
-> 本轮只做设计文档，不落代码。实现时按本文的 P0/P1/P2 分批推进。
+> 本文先做设计，随后已按 P0 落地代码；P1/P2 仍按本文分批推进。
 
 ## 修订记录
 
@@ -22,6 +22,7 @@ refs:
 |---|---|---|
 | v1 | 2026-12-21 | 初稿：信息架构、全页/抽屉布局、导入三步、接口草图、验收 AC-01..15 |
 | v2 | 2026-12-21 | 按 §17 审核意见修订：市场落位统一为独立抽屉（R4）；来源/状态只在工具条（R5）；抽屉以现行 `SideDrawer` 720px 可拖拽重写现状与容器规格，组件名改 `SideDrawer.vue`（R1、R2）；区分 `SkillSelector` / `SkillQuickPicker` / `SkillManagerDrawer` 三个组件（R3）；市场只展示 GitHub 星数（R6）；导入改为 `preview → commit` 两段接口并补齐范围、解析、重名、幂等、响应语义（§8、§9）；连接器与插件/套件移入附录 A；验收按 P0/P1/P2 分组并补负向用例；补回写规则、ESC 栈归属、注入预览、响应式双表 |
+| v2.1 | 2026-12-21 | P0 实现回写：新增 `skill-import.service.ts` 与 `POST /skills/import/preview`、`POST /skills/import`；前端重写 `SkillCard.vue`、新增 `SkillDetailInspector.vue` / `SkillImportDialog.vue` / `useOverlayStack.ts` / `Switch.vue`，`SkillManagerPanel.vue` 左栏分类+工具条+三列详情、市场删手填 owner/repo，`SkillSelector` 加导入入口；新增 `e2e/skill-import-spec.mjs` 与 `e2e/skill-ui-spec.mjs` |
 
 ---
 

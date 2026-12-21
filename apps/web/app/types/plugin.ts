@@ -179,7 +179,7 @@ export interface PluginBridgeProbe {
 /** 后端最近事件（probe / scan / toggle / settings），只展示真实记录，没有就空态。 */
 export interface PluginEvent {
   at: string;
-  kind: 'scan' | 'toggle' | 'settings' | 'probe';
+  kind: 'scan' | 'toggle' | 'settings' | 'probe' | 'engine';
   pluginId: string;
   ok?: boolean;
   detail?: string;

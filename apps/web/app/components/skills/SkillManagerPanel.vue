@@ -1,175 +1,286 @@
 <template>
-  <div :class="cn('mx-auto w-full max-w-[1180px] @container', embedded ? 'px-0 py-0' : 'px-4 py-5 sm:px-6')">
-    <PageHeader v-if="!embedded" title="技能" description="内置技能 + GitHub 收录，按环节灵活挂载。装完默认停用，你决定用不用。">
+  <div :class="cn('mx-auto w-full @container', embedded ? 'px-0 py-0' : 'px-4 py-5 sm:px-6', !embedded && 'max-w-[1600px]')">
+    <!-- ===== 全页页头 ===== -->
+    <PageHeader v-if="!embedded" title="技能" description="按创作环节找到技能，管理启停与挂载。导入或安装的技能默认停用，由你决定用不用。">
       <template #actions>
-        <Button size="sm" variant="primary" @click="marketOpen = true">
-          <Github class="mr-1 h-3.5 w-3.5" />从 GitHub 安装
+        <Button size="sm" variant="secondary" @click="marketOpen = true">
+          <Compass class="mr-1 h-3.5 w-3.5" />发现技能
         </Button>
-        <Button size="sm" variant="secondary" :disabled="loading" @click="load(true)">
-          <RefreshCw :class="cn('mr-1 h-3.5 w-3.5', loading && 'animate-spin')" />刷新
+        <Button size="sm" variant="primary" @click="importOpen = true">
+          <Upload class="mr-1 h-3.5 w-3.5" />导入技能
         </Button>
       </template>
     </PageHeader>
 
-    <div v-else class="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <p v-if="!descriptionHidden" class="text-[12px] text-muted-foreground">内置技能 + GitHub 收录，按环节灵活挂载。装完默认停用。</p>
-      <div class="flex items-center gap-1.5">
-        <Button size="sm" variant="primary" @click="marketOpen = true">
-          <Github class="mr-1 h-3.5 w-3.5" />从 GitHub 安装
-        </Button>
-        <Button size="sm" variant="secondary" :disabled="loading" @click="load(true)">
-          <RefreshCw :class="cn('mr-1 h-3.5 w-3.5', loading && 'animate-spin')" />刷新
-        </Button>
-      </div>
+    <!-- ===== 嵌入式顶部：计数 + 导入 ===== -->
+    <div v-else-if="!detailSkill" class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+      <p class="text-[11.5px] text-muted-foreground">按环节管理启停与挂载</p>
+      <Button size="sm" variant="ghost" @click="importOpen = true">
+        <Upload class="mr-1 h-3.5 w-3.5" />导入技能
+      </Button>
     </div>
 
-    <!-- 4 张状态卡：整页保持视口断点，embedded 只认容器宽度 -->
-    <div :class="cn('grid grid-cols-2 gap-2.5', embedded ? '@xl:grid-cols-4' : 'sm:grid-cols-4')">
-      <Stat v-for="s in stats" :key="s.label" v-bind="s" :compact="embedded" />
+    <!-- ===== 摘要条（全页一行 chips，替代 4 张 Stat） ===== -->
+    <div v-if="!embedded" class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-card px-3 py-2 text-[12px] text-muted-foreground">
+      <span>已安装 <strong class="font-mono text-foreground">{{ all.length }}</strong></span>
+      <span class="text-border">·</span>
+      <span>已启用 <strong class="font-mono text-foreground">{{ enabledCount }}</strong></span>
+      <span class="text-border">·</span>
+      <span>覆盖 <strong class="font-mono text-foreground">{{ mountedSurfaceCount }}</strong> 个环节</span>
+      <span class="text-border">·</span>
+      <span>本地导入 <strong class="font-mono text-foreground">{{ localCount }}</strong></span>
     </div>
 
-    <div :class="cn('mt-4 grid gap-3', embedded ? '@2xl:grid-cols-[200px_minmax(0,1fr)] gap-2.5' : 'lg:grid-cols-[220px_minmax(0,1fr)]')">
-      <!-- 左：分类树 -->
-      <aside :class="cn('h-fit', embedded ? 'p-0' : 'rounded-lg border border-border bg-card p-2')">
-        <template v-for="group in TREE" :key="group.title">
-          <p class="px-2 pb-1 pt-2 text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">{{ group.title }}</p>
-          <button
-            v-for="node in group.nodes"
-            :key="node.key"
-            type="button"
-            :class="
-              cn(
-                'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12.5px] transition-colors',
-                active.key === node.key ? 'bg-accent/10 text-foreground' : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
-              )
-            "
-            @click="active = node"
-          >
-            <span class="truncate">{{ node.label }}</span>
-            <span class="ml-auto font-mono text-[10.5px] opacity-70">{{ countOf(node) }}</span>
-          </button>
-        </template>
+    <!-- ===== 主体：左栏 + 内容 + 详情 ===== -->
+    <div
+      :class="
+        cn(
+          'grid min-w-0 gap-3',
+          embedded
+            ? '@min-[620px]:grid-cols-[176px_minmax(0,1fr)] gap-2.5'
+            : 'min-[1024px]:grid-cols-[208px_minmax(0,1fr)] min-[1440px]:grid-cols-[224px_minmax(0,1fr)_340px]',
+        )
+      "
+    >
+      <!-- 左栏分类（单轴：全部 / 环节 / 全局；嵌入式：当前环节 / 全部 / 已启用） -->
+      <aside v-if="!embedded || !detailSkill" :class="cn('h-fit', embedded ? 'hidden p-0 @min-[620px]:block' : 'rounded-lg border border-border bg-card p-2')">
+        <p v-if="!embedded" class="px-2 pb-1 pt-1.5 text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">按环节</p>
+        <button
+          v-for="node in leftNodes"
+          :key="node.key"
+          type="button"
+          :class="
+            cn(
+              'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12.5px] transition-colors',
+              active.key === node.key
+                ? 'border-l-2 border-accent bg-accent/10 pl-1.5 text-foreground'
+                : 'border-l-2 border-transparent pl-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground',
+            )
+          "
+          @click="active = node"
+        >
+          <span class="truncate">{{ node.label }}</span>
+          <span class="ml-auto font-mono text-[10.5px] opacity-70">{{ countOf(node) }}</span>
+        </button>
       </aside>
 
-      <!-- 右：卡片网格 -->
-      <section class="min-w-0">
-        <div class="mb-2.5 flex flex-wrap items-center gap-2">
+      <!-- 内容区：列表或详情 -->
+      <section v-if="embedded && detailSkill" class="min-w-0 @min-[620px]:col-span-2">
+        <SkillDetailInspector
+          :skill="detailSkill"
+          embedded
+          @back="closeDetail"
+          @toggle-enabled="toggleEnabled"
+          @toggle-mount="toggleMount"
+          @remove="remove"
+        />
+      </section>
+
+      <section v-else class="min-w-0">
+        <!-- 窄容器下拉分类 -->
+        <div v-if="embedded" class="mb-2 @min-[620px]:hidden">
+          <select
+            :value="active.key"
+            aria-label="技能分类"
+            class="h-8 w-full rounded-md border border-border bg-background px-2 text-[12px] outline-none focus:border-accent"
+            @change="onNarrowCategory"
+          >
+            <option v-for="node in leftNodes" :key="node.key" :value="node.key">{{ node.label }}（{{ countOf(node) }}）</option>
+          </select>
+        </div>
+
+        <!-- 工具条：搜索 / 来源 / 状态 / 排序 / 清空 -->
+        <div class="mb-2.5 flex flex-wrap items-center gap-1.5">
+          <div class="relative min-w-[140px] flex-1">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              v-model="keyword"
+              type="search"
+              aria-label="按名称、描述或 ID 过滤技能"
+              placeholder="搜索名称 / 描述 / ID"
+              class="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2 text-[12px] outline-none focus:border-accent"
+            />
+          </div>
+          <select v-model="source" aria-label="来源筛选" class="h-8 rounded-md border border-border bg-background px-2 text-[12px]">
+            <option value="all">全部来源</option>
+            <option value="builtin">内置</option>
+            <option value="github">GitHub</option>
+            <option value="local">本地导入</option>
+          </select>
+          <select v-model="status" aria-label="状态筛选" class="h-8 rounded-md border border-border bg-background px-2 text-[12px]">
+            <option value="all">全部状态</option>
+            <option value="enabled">已启用</option>
+            <option value="disabled">已停用</option>
+          </select>
+          <select v-model="sort" aria-label="排序" class="h-8 rounded-md border border-border bg-background px-2 text-[12px]">
+            <option value="name">按名称</option>
+            <option value="recent">最近安装</option>
+          </select>
+          <Button v-if="hasFilter" size="sm" variant="ghost" @click="clearFilters">清空筛选</Button>
+        </div>
+
+        <!-- 当前视角标题 -->
+        <div class="mb-2 flex items-center gap-1.5">
           <component :is="embedded ? 'h3' : 'h2'" class="text-[13.5px] font-semibold">{{ active.label }}</component>
           <Badge tone="outline" class="font-mono">{{ shown.length }}</Badge>
-          <input
-            v-model="keyword"
-            type="search"
-            aria-label="按名称、描述或来源过滤技能"
-            placeholder="按名称 / 描述 / 来源过滤"
-            :class="cn('h-8 rounded-md border border-border bg-background px-2.5 text-[12px] outline-none focus:border-accent', embedded ? 'w-full @sm:w-44' : 'ml-auto w-44')"
-          />
         </div>
 
+        <!-- 加载骨架 -->
         <div v-if="loading && !all.length" :class="cn('grid gap-2.5', embedded ? '@xl:grid-cols-2' : 'sm:grid-cols-2 xl:grid-cols-3')">
-          <div v-for="i in 6" :key="i" :class="cn('animate-pulse rounded-lg border border-border bg-secondary/40', embedded ? 'h-[168px]' : 'h-[196px]')" />
+          <div v-for="i in 6" :key="i" :class="cn('animate-pulse rounded-lg border border-border bg-secondary/40', embedded ? 'h-[150px]' : 'h-[164px]')" />
         </div>
 
+        <!-- 空态 -->
         <Empty
           v-else-if="!shown.length"
           mark="技"
-          :title="all.length ? '该分类下没有技能' : '还没有安装任何技能'"
-          :description="all.length ? '换一个分类，或用右上角搜索过滤。' : '从 GitHub 收录一个，或者先用内置的三条把流程跑通。'"
+          :title="emptyTitle"
+          :description="emptyDescription"
           :class="embedded && '!px-3 !py-6'"
         >
-          <Button size="sm" variant="primary" @click="marketOpen = true">从 GitHub 安装</Button>
+          <template v-if="hasFilter">
+            <Button size="sm" variant="secondary" @click="clearFilters">清空筛选</Button>
+          </template>
+          <template v-else>
+            <div class="flex flex-wrap justify-center gap-2">
+              <Button size="sm" variant="primary" @click="importOpen = true">导入 SKILL.md</Button>
+              <Button size="sm" variant="secondary" @click="marketOpen = true">发现技能</Button>
+            </div>
+          </template>
         </Empty>
 
-        <div v-else :class="cn('grid gap-2.5', embedded ? '@xl:grid-cols-2' : 'sm:grid-cols-2 xl:grid-cols-3')">
-          <SkillCard
-            v-for="s in shown"
-            :key="s.id"
-            :skill="s"
-            :compact="embedded"
+        <!-- 卡片网格 -->
+        <div v-else :class="cn('grid gap-2.5', embedded ? 'grid-cols-1' : 'sm:grid-cols-2 xl:grid-cols-3')">
+          <div v-for="s in shown" :key="s.id" :class="cn('min-w-0 rounded-lg transition-shadow', detailId === s.id && 'ring-2 ring-accent')">
+            <SkillCard
+              :skill="s"
+              :compact="embedded"
+              @open="openDetail"
+              @toggle-enabled="toggleEnabled"
+            />
+          </div>
+        </div>
+      </section>
+
+      <!-- 全页详情：≥1440 常驻列，<1440 右侧浮出覆盖层 -->
+      <template v-if="!embedded && detailSkill">
+        <div class="fixed inset-0 z-[124] bg-black/30 min-[1440px]:hidden" @click="closeDetail" />
+        <aside
+          class="fixed right-0 top-0 z-[125] h-screen w-full max-w-[360px] overflow-hidden rounded-l-lg border border-border bg-popover p-3 shadow-2xl min-[1440px]:static min-[1440px]:z-auto min-[1440px]:h-fit min-[1440px]:w-auto min-[1440px]:max-w-none min-[1440px]:rounded-lg min-[1440px]:p-3 min-[1440px]:shadow-none"
+        >
+          <SkillDetailInspector
+            :skill="detailSkill"
+            @back="closeDetail"
             @toggle-enabled="toggleEnabled"
             @toggle-mount="toggleMount"
             @remove="remove"
           />
-        </div>
-      </section>
+        </aside>
+      </template>
+    </div>
+
+    <!-- ===== 嵌入式底部 sticky 操作栏 ===== -->
+    <div v-if="embedded" class="sticky bottom-0 z-10 mt-3 flex items-center justify-between gap-2 border-t border-border bg-background/95 py-2.5 backdrop-blur">
+      <span class="text-[11.5px] text-muted-foreground">已启用 {{ enabledCount }} / 共 {{ all.length }}</span>
+      <div class="flex items-center gap-1.5">
+        <Button size="sm" variant="secondary" @click="importOpen = true">
+          <Upload class="mr-1 h-3.5 w-3.5" />导入技能
+        </Button>
+        <Button size="sm" variant="primary" @click="emit('done')">完成</Button>
+      </div>
     </div>
 
     <SkillMarketDrawer v-model="marketOpen" @installed="onInstalled" />
+    <SkillImportDialog v-model="importOpen" @imported="onImported" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { Github, RefreshCw } from 'lucide-vue-next';
+import { Compass, Search, Upload } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
-import { SKILL_SURFACES, STAGE_SURFACES, SURFACE_LABEL, type SkillItem, type SkillSurface } from '~/composables/useSkills';
+import { isTopOverlay, pushOverlay, removeOverlay } from '~/composables/useOverlayStack';
+import {
+  SKILL_SURFACES,
+  STAGE_SURFACES,
+  SURFACE_LABEL,
+  type SkillItem,
+  type SkillSurface,
+  type ImportCommitResult,
+} from '~/composables/useSkills';
 
 const props = withDefaults(defineProps<{ embedded?: boolean; focusSurface?: SkillSurface }>(), { embedded: false, focusSurface: undefined });
-
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{ changed: []; done: [] }>();
 
 const api = useSkills();
 const loading = ref(false);
 const all = ref<SkillItem[]>([]);
 const keyword = ref('');
+const source = ref<'all' | 'builtin' | 'github' | 'local'>('all');
+const status = ref<'all' | 'enabled' | 'disabled'>('all');
+const sort = ref<'name' | 'recent'>('name');
 const marketOpen = ref(false);
+const importOpen = ref(false);
+const detailId = ref<string | null>(null);
 
-type NodeKey = 'all' | 'builtin' | 'github' | 'local' | 'enabled' | 'disabled' | `surface:${SkillSurface}`;
-const active = ref<{ key: NodeKey; label: string; surface?: SkillSurface }>({ key: 'all', label: '全部技能' });
+type NodeKey = 'all' | 'enabled' | 'global' | `surface:${SkillSurface}` | 'current';
+type Node = { key: NodeKey; label: string; surface?: SkillSurface };
+const active = ref<Node>({ key: 'all', label: '全部技能' });
 
-const TREE: { title: string; nodes: { key: NodeKey; label: string; surface?: SkillSurface }[] }[] = [
-  {
-    title: '来源',
-    nodes: [
-      { key: 'all', label: '全部' },
-      { key: 'builtin', label: '内置' },
-      { key: 'github', label: '来自 GitHub' },
-      { key: 'local', label: '本地' },
-    ],
-  },
-  {
-    title: '状态',
-    nodes: [
-      { key: 'enabled', label: '已启用' },
-      { key: 'disabled', label: '已停用' },
-    ],
-  },
-  {
-    title: '按环节',
-    nodes: STAGE_SURFACES.map((s) => ({ key: `surface:${s}` as NodeKey, label: SURFACE_LABEL[s], surface: s })),
-  },
-];
+/** 嵌入式左栏：当前环节（如有）/ 全部技能 / 已启用；全页左栏：全部 / 8 环节 / 全局 */
+const leftNodes = computed<Node[]>(() => {
+  if (props.embedded) {
+    const nodes: Node[] = [];
+    if (props.focusSurface && STAGE_SURFACES.includes(props.focusSurface)) {
+      nodes.push({ key: 'current', label: `当前环节 · ${SURFACE_LABEL[props.focusSurface]}`, surface: props.focusSurface });
+    }
+    nodes.push({ key: 'all', label: '全部技能' }, { key: 'enabled', label: '已启用' });
+    return nodes;
+  }
+  return [
+    { key: 'all', label: '全部技能' },
+    ...STAGE_SURFACES.map((s) => ({ key: `surface:${s}` as NodeKey, label: SURFACE_LABEL[s], surface: s })),
+    { key: 'global', label: '全局技能' },
+  ];
+});
 
-// 抽屉入口可指定聚焦环节，打开即定位到对应分类树节点
+// 抽屉入口指定聚焦环节 → 默认选中当前环节
 watch(
   () => props.focusSurface,
   (surface) => {
     if (surface && STAGE_SURFACES.includes(surface)) {
-      active.value = { key: `surface:${surface}`, label: SURFACE_LABEL[surface], surface };
+      active.value = { key: 'current', label: `当前环节 · ${SURFACE_LABEL[surface]}`, surface };
     }
   },
   { immediate: true },
 );
 
-/** 计数全部从数据派生 */
-const countOf = (node: { key: NodeKey; surface?: SkillSurface }) => {
+function onNarrowCategory(e: Event) {
+  const key = (e.target as HTMLSelectElement).value as NodeKey;
+  const node = leftNodes.value.find((n) => n.key === key);
+  if (node) active.value = node;
+}
+
+/** 计数只受左栏视角影响，不受工具条搜索/筛选影响，保持稳定参照 */
+const countOf = (node: Node) => {
   if (node.key === 'all') return all.value.length;
-  if (node.key === 'builtin') return all.value.filter((s) => s.source === 'builtin').length;
-  if (node.key === 'github') return all.value.filter((s) => s.source === 'github').length;
-  if (node.key === 'local') return all.value.filter((s) => s.source === 'local').length;
   if (node.key === 'enabled') return all.value.filter((s) => s.enabled).length;
-  if (node.key === 'disabled') return all.value.filter((s) => !s.enabled).length;
-  return all.value.filter((s) => s.mountedSurfaces?.includes(node.surface!)).length;
+  if (node.key === 'global') return all.value.filter((s) => s.mountedSurfaces?.includes('global')).length;
+  const surface = node.surface;
+  return all.value.filter((s) => s.mountedSurfaces?.includes(surface!)).length;
 };
 
+const hasFilter = computed(() => !!keyword.value.trim() || source.value !== 'all' || status.value !== 'all');
+
 const shown = computed(() => {
+  const node = active.value;
   const k = keyword.value.trim().toLowerCase();
-  return all.value.filter((s) => {
-    const node = active.value;
-    if (node.key === 'builtin' && s.source !== 'builtin') return false;
-    if (node.key === 'github' && s.source !== 'github') return false;
-    if (node.key === 'local' && s.source !== 'local') return false;
+  const list = all.value.filter((s) => {
     if (node.key === 'enabled' && !s.enabled) return false;
-    if (node.key === 'disabled' && s.enabled) return false;
+    if (node.key === 'global' && !s.mountedSurfaces?.includes('global')) return false;
     if (node.surface && !s.mountedSurfaces?.includes(node.surface)) return false;
+    if (source.value !== 'all' && s.source !== source.value) return false;
+    if (status.value === 'enabled' && !s.enabled) return false;
+    if (status.value === 'disabled' && s.enabled) return false;
     if (!k) return true;
     return (
       s.name.toLowerCase().includes(k) ||
@@ -178,36 +289,64 @@ const shown = computed(() => {
       `${s.owner ?? ''}/${s.repo ?? ''}`.toLowerCase().includes(k)
     );
   });
+  if (sort.value === 'recent') return [...list].sort((a, b) => (b.installedAt || '').localeCompare(a.installedAt || ''));
+  return [...list].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
 });
 
+const detailSkill = computed(() => all.value.find((s) => s.id === detailId.value) ?? null);
 const enabledCount = computed(() => all.value.filter((s) => s.enabled).length);
-const githubCount = computed(() => all.value.filter((s) => s.source === 'github').length);
-const builtinCount = computed(() => all.value.filter((s) => s.source === 'builtin').length);
 const localCount = computed(() => all.value.filter((s) => s.source === 'local').length);
-const totalMountLinks = computed(() => all.value.reduce((n, s) => n + (s.mountedSurfaces?.length ?? 0), 0));
-/** 「已挂载环节 N」= 被至少一个技能覆盖的环节数（STAGE_SURFACES 里的覆盖数） */
 const mountedSurfaceCount = computed(() => {
   const set = new Set<string>();
   for (const s of all.value) for (const f of s.mountedSurfaces ?? []) set.add(f);
   return SKILL_SURFACES.filter((f) => set.has(f)).length;
 });
 
-// embedded 隐藏重复说明（保留整页文案本身），状态卡数据配置供模板 v-for 复用
-const descriptionHidden = computed(() => props.embedded);
-const stats = computed(() => [
-  { label: '已安装', value: all.value.length, hint: '个', description: undefined },
-  { label: '已启用', value: enabledCount.value, hint: undefined, description: `占比 ${pct(enabledCount.value, all.value.length)}` },
-  { label: '已挂载环节', value: mountedSurfaceCount.value, hint: undefined, description: `共 ${totalMountLinks.value} 条挂载关系` },
-  { label: '来自 GitHub', value: githubCount.value, hint: undefined, description: `内置 ${builtinCount.value} · 本地 ${localCount.value}` },
-]);
+const emptyTitle = computed(() => (hasFilter.value ? '没有匹配当前条件的技能' : all.value.length ? '这个分类下还没有技能' : '还没有技能'));
+const emptyDescription = computed(() =>
+  hasFilter.value ? '换个关键词，或清空筛选。' : all.value.length ? '换个环节看看，或导入一个。' : '导入一个 SKILL.md，或去市场挑一个。',
+);
 
-const pct = (n: number, total: number) => (total ? `${Math.round((n / total) * 100)}%` : '—');
+function clearFilters() {
+  keyword.value = '';
+  source.value = 'all';
+  status.value = 'all';
+}
+
+function openDetail(s: SkillItem) {
+  detailId.value = s.id;
+}
+function closeDetail() {
+  detailId.value = null;
+}
+
+/** 嵌入式详情视图时，注册一个 overlay 让第一次 Esc 返回列表而不是关抽屉 */
+const detailOverlayId = `skill-detail:${useId()}`;
+watch(
+  [() => props.embedded, detailId],
+  ([emb, id]) => (emb && id ? pushOverlay(detailOverlayId) : removeOverlay(detailOverlayId)),
+);
+const onDetailKey = (e: KeyboardEvent) => {
+  if (!props.embedded || !detailId.value || e.key !== 'Escape') return;
+  if (!isTopOverlay(detailOverlayId)) return;
+  e.stopPropagation();
+  closeDetail();
+};
+onMounted(() => {
+  window.addEventListener('keydown', onDetailKey);
+  load();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onDetailKey);
+  removeOverlay(detailOverlayId);
+});
 
 async function load(force = false) {
   if (loading.value && !force) return;
   loading.value = true;
   try {
     all.value = (await api.list()).skills ?? [];
+    if (detailId.value && !all.value.some((s) => s.id === detailId.value)) detailId.value = null;
   } catch (e: any) {
     notify(`加载技能失败：${e?.message ?? '未知错误'}`);
   } finally {
@@ -220,7 +359,7 @@ async function toggleEnabled(skill: SkillItem) {
   skill.enabled = next;
   try {
     const res = await api.setEnabled(skill.id, next);
-    if (res.skill) skill.enabled = res.skill.enabled;
+    if (res.skill) Object.assign(skill, res.skill);
     emit('changed');
   } catch (e: any) {
     skill.enabled = !next;
@@ -246,6 +385,7 @@ async function remove(skill: SkillItem) {
   try {
     await api.uninstall(skill.id);
     all.value = all.value.filter((s) => s.id !== skill.id);
+    if (detailId.value === skill.id) detailId.value = null;
     notify(`已卸载 ${skill.name}`);
     emit('changed');
   } catch (e: any) {
@@ -258,5 +398,8 @@ function onInstalled() {
   emit('changed');
 }
 
-onMounted(() => load());
+function onImported(_results: ImportCommitResult[]) {
+  load(true);
+  emit('changed');
+}
 </script>

@@ -362,6 +362,16 @@ export const usePluginCenter = () => {
     selectedId.value = id;
   };
 
+  /**
+   * 桥接 tab 首次打开时补探测：只探测声明了桥接能力、且还没有探测结果的插件，
+   * 避免一进来看到「未探测」而分组标题写着「运行中」两套口径打架，也不在每次切换时重复请求。
+   */
+  const probeMissingBridges = () => {
+    for (const p of plugins.value) {
+      if (pluginNeedsBridge(p) && !probes.value[p.id]) void probe(p.id);
+    }
+  };
+
   /** 打开 Drawer 时顺手拉一次事件，保证 bridge tab 的「最近事件」有真数据 */
   const openDrawer = async (id?: string | null, tab?: PluginCenterTab) => {
     if (id) selectedId.value = id;
@@ -370,6 +380,7 @@ export const usePluginCenter = () => {
     void loadPluginSlots();
     await refresh();
     if (tab === 'market') void loadMarket(true);
+    if (activeTab.value === 'bridge') probeMissingBridges();
     const targetId = id ?? bridgeTarget.value?.id;
     if (targetId) void loadEvents(targetId);
   };
@@ -401,6 +412,7 @@ export const usePluginCenter = () => {
     loadMarket,
     fetchDetail,
     probe,
+    probeMissingBridges,
     loadEvents,
     setEnabled,
     install,

@@ -27,8 +27,8 @@ export interface BridgeAgentSpec {
   vendor: string;
   /** 本机可执行名 */
   bin: string;
-  /** 桌面应用名（如 'Claude' → Claude.app）：给了就按 macOS 应用包探测，不查 PATH */
-  app?: string;
+  /** 桌面应用名（如 'Claude' → Claude.app）：给了就按 macOS 应用包探测，不查 PATH。可给多个候选名，按顺序取第一个存在的 */
+  app?: string | string[];
   /** 一条安装命令（npm 全局 / 官方脚本），给用户复制用 */
   install: string;
   docs: string;
@@ -55,6 +55,17 @@ export const BRIDGE_AGENTS: BridgeAgentSpec[] = [
     app: 'Claude',
     install: 'brew install --cask claude',
     docs: 'https://claude.com/download',
+  },
+  {
+    // 腾讯桌面 AI 工作台（WorkBuddy）：与 Claude Desktop 同类，只做检测 + 安装引导（chat=false）。
+    // 官网装的是桌面应用，本机可能同时存在 WorkBuddy.app / WorkBuddy AI.app 两份，按顺序探测。
+    id: 'workbuddy',
+    label: 'WorkBuddy',
+    vendor: 'Tencent',
+    bin: 'workbuddy',
+    app: ['WorkBuddy', 'WorkBuddy AI'],
+    install: 'open https://www.workbuddy.cn/',
+    docs: 'https://www.workbuddy.cn/',
   },
   {
     id: 'codex',
@@ -153,6 +164,8 @@ export interface BridgeAgentStatus extends Omit<BridgeAgentSpec, 'chat'> {
   version?: string;
   /** 是否已接入非交互调用（false = 只做检测 + 安装引导） */
   chat: boolean;
+  /** 用户是否启用了该引擎（false = 已安装但被手动禁用，不参与桥接/模型接入） */
+  enabled: boolean;
 }
 
 /** PATH 里找可执行文件；找不到返回 null */
@@ -174,17 +187,20 @@ function whichSync(bin: string): string | null {
  * 桌面应用探测：macOS 上 /Applications/<name>.app 或 ~/Applications/<name>.app 存在即已安装。
  * 返回 .app 路径（不存在返回 null）。
  */
-function desktopAppPath(appName: string): string | null {
-  const candidates = [
-    `/Applications/${appName}.app`,
-    join(homedir(), 'Applications', `${appName}.app`),
-  ];
-  for (const p of candidates) {
-    try {
-      accessSync(p, constants.F_OK);
-      return p;
-    } catch {
-      /* 不在这个位置，继续找 */
+function desktopAppPath(appNames: string | string[]): string | null {
+  const names = Array.isArray(appNames) ? appNames : [appNames];
+  for (const appName of names) {
+    const candidates = [
+      `/Applications/${appName}.app`,
+      join(homedir(), 'Applications', `${appName}.app`),
+    ];
+    for (const p of candidates) {
+      try {
+        accessSync(p, constants.F_OK);
+        return p;
+      } catch {
+        /* 不在这个位置，继续找 */
+      }
     }
   }
   return null;
@@ -218,6 +234,27 @@ function versionOf(path: string): Promise<string> {
 let cached: { at: number; list: BridgeAgentStatus[] } | null = null;
 const CACHE_TTL_MS = 15_000;
 
+/**
+ * 被用户手动禁用的引擎 id 集合（持久化在 plugin_engine_state 表，plugin.service 启动时载入）。
+ * 禁用 = 已安装但不想用：不再出现在「本机可用」里、不能接入模型、桥接调用也会拒绝。
+ */
+let disabledEngines = new Set<string>();
+
+/** 由 plugin.service 在启动时 / 切换开关时同步（会清掉探测缓存，开关立即生效） */
+export function setDisabledEngines(ids: string[]): void {
+  disabledEngines = new Set(ids);
+  cached = null;
+}
+
+export function disabledEngineIds(): string[] {
+  return [...disabledEngines];
+}
+
+/** 该引擎是否被用户禁用（禁用后不允许拉目录 / 发起调用） */
+export function isEngineDisabled(id: string): boolean {
+  return disabledEngines.has(id);
+}
+
 /** 按 id 取引擎规格（纯数据，不探测） */
 export function engineSpec(id: string): BridgeAgentSpec | undefined {
   return BRIDGE_AGENTS.find((a) => a.id === id);
@@ -238,9 +275,10 @@ export async function detectBridgeAgents(force = false): Promise<BridgeAgentStat
       const canChat = Boolean(chat) || spec.id === 'codex';
       // 桌面应用按 .app 路径探测；CLI 按 PATH 找可执行
       const path = spec.app ? desktopAppPath(spec.app) : whichSync(spec.bin);
-      if (!path) return { ...rest, chat: canChat, installed: false };
+      const enabled = !disabledEngines.has(spec.id);
+      if (!path) return { ...rest, chat: canChat, installed: false, enabled };
       const version = spec.app ? appVersion(path) : await versionOf(path);
-      return { ...rest, chat: canChat, installed: true, path, version: version || undefined };
+      return { ...rest, chat: canChat, installed: true, enabled, path, version: version || undefined };
     }),
   );
   cached = { at: Date.now(), list };

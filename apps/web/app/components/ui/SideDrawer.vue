@@ -135,6 +135,7 @@ let scrollLockCount = 0;
 <script setup lang="ts">
 import { Loader2, X } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import { isTopOverlay, pushOverlay, removeOverlay } from '~/composables/useOverlayStack';
 
 defineOptions({ inheritAttrs: false });
 
@@ -354,6 +355,8 @@ const onMaskClick = () => {
 };
 
 const entry: DrawerEntry = { id: Symbol('drawer'), isOpen: () => props.modelValue, close, openSeq: -1 };
+/** 统一 ESC 栈用的稳定 id（与 Dialog 的栈共享，导入弹窗盖在抽屉上时先关弹窗） */
+const overlayId = `drawer:${useId()}`;
 
 const onKey = (e: KeyboardEvent) => {
   if (e.key !== 'Escape' || !props.modelValue || !props.closeOnPressEscape) return;
@@ -362,7 +365,8 @@ const onKey = (e: KeyboardEvent) => {
   for (const item of drawerStack) {
     if (item.isOpen() && (!top || item.openSeq > top.openSeq)) top = item;
   }
-  if (top?.id === entry.id) {
+  // 还要确保没有更上层的 Dialog 盖着（Dialog 也注册进同一个 overlay 栈）
+  if (top?.id === entry.id && isTopOverlay(overlayId)) {
     e.stopPropagation();
     close();
   }
@@ -386,7 +390,12 @@ let locked = false;
 watch(
   () => props.modelValue,
   (open) => {
-    if (open) entry.openSeq = ++drawerSeq;
+    if (open) {
+      entry.openSeq = ++drawerSeq;
+      pushOverlay(overlayId);
+    } else {
+      removeOverlay(overlayId);
+    }
     if (open && props.lockScroll && !locked) {
       lock();
       locked = true;
@@ -417,6 +426,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   const i = drawerStack.indexOf(entry);
   if (i >= 0) drawerStack.splice(i, 1);
+  removeOverlay(overlayId);
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('resize', onWindowResize);
   window.removeEventListener('pointermove', onResizeMove, true);

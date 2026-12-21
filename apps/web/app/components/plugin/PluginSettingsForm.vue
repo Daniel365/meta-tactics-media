@@ -3,7 +3,7 @@
  * PluginSettingsForm —— 插件配置的唯一渲染实现。
  *
  * 单一配置来源：schema 来自 manifest（后端 /plugins 返回），值来自 plugins.config（sqlite）。
- * PluginCard（卡片内嵌）/ PluginBridgeConfig / pages/plugins/[id] 三处都只渲染本组件，
+ * PluginCard（卡片内嵌）/ pages/plugins/[id] 两处都只渲染本组件，
  * 不再各自手写 v-for 表单。
  *
  * 受控约定：不改 props.modelValue，内部维护 draft 副本，

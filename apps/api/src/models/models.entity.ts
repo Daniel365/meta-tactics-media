@@ -68,6 +68,8 @@ export interface LlmModelGroupView {
   workspace_id: string;
   sort_order: number;
   installed: boolean;
+  /** 是否启用（false = 已安装但被用户在本地桥接里手动禁用） */
+  enabled?: boolean;
   version?: string;
   chat: boolean;
   model_count: number;

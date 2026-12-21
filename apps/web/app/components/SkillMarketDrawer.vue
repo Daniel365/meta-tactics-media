@@ -1,5 +1,5 @@
 <template>
-  <SideDrawer v-model="open" size="lg" storage-key="skill-market" title="技能市场" description="搜索 GitHub 上的 Skill 仓库，或直接填写 owner/repo 安装。装完默认停用，由你决定挂到哪个环节。">
+  <SideDrawer v-model="open" size="lg" storage-key="skill-market" title="发现技能" description="搜索 GitHub 上的 Skill 仓库，一键安装。装完默认停用，由你决定挂到哪个环节。">
     <!-- 搜索 -->
     <div class="flex flex-col gap-2.5">
       <div class="relative">
@@ -53,7 +53,7 @@
     <!-- 结果列表 -->
     <div class="mt-3 flex-1 space-y-2 overflow-y-auto pr-1">
       <div v-if="error" class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-[12px] text-destructive">
-        GitHub 搜索失败：{{ error }}（可直接在下方手动填写 owner/repo 安装）
+        GitHub 搜索失败：{{ error }}
       </div>
 
       <div v-else-if="loading && !items.length" class="space-y-2">
@@ -61,7 +61,7 @@
       </div>
 
       <div v-else-if="!items.length" class="rounded-md border border-dashed border-border px-3 py-8 text-center text-[12.5px] text-muted-foreground">
-        没有匹配的仓库，换个关键词试试，或在下方手动填写 owner/repo。
+        没有匹配的仓库，换个关键词试试。
       </div>
 
       <div
@@ -78,7 +78,6 @@
               <span class="flex items-center gap-0.5 text-[11px] text-muted-foreground">
                 <Star class="h-3 w-3" />{{ it.stars }}
               </span>
-              <span class="text-[11px] text-muted-foreground">{{ relTime(it.updatedAt) }}</span>
             </div>
             <p class="mt-1 line-clamp-2 text-[12px] leading-relaxed text-muted-foreground">{{ it.description || '（无描述）' }}</p>
             <div v-if="it.topics?.length" class="mt-1.5 flex flex-wrap gap-1">
@@ -110,23 +109,6 @@
       </div>
     </div>
 
-    <!-- 手动填写 -->
-    <div class="mt-3 border-t border-border pt-2.5">
-      <button type="button" class="flex w-full items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground" @click="manualOpen = !manualOpen">
-        <ChevronDown :class="cn('h-3.5 w-3.5 transition-transform', manualOpen && 'rotate-180')" />
-        或手动填写 owner/repo
-      </button>
-      <div v-if="manualOpen" class="mt-2 grid gap-2 sm:grid-cols-[1.6fr_1fr_1fr_auto]">
-        <input v-model="manual.repo" placeholder="owner/repo" class="h-8 rounded-md border border-border bg-background px-2 font-mono text-[12px] outline-none focus:border-accent" />
-        <input v-model="manual.ref" placeholder="分支（默认 main）" class="h-8 rounded-md border border-border bg-background px-2 font-mono text-[12px] outline-none focus:border-accent" />
-        <input v-model="manual.subdir" placeholder="子目录（可空）" class="h-8 rounded-md border border-border bg-background px-2 font-mono text-[12px] outline-none focus:border-accent" />
-        <Button size="sm" variant="primary" :disabled="!manual.repo.trim() || manualBusy" @click="installManual">
-          {{ manualBusy ? '安装中…' : '安装' }}
-        </Button>
-      </div>
-      <p v-if="manualMessage" class="mt-1.5 text-[11.5px]" :class="manualOk ? 'text-success' : 'text-destructive'">{{ manualMessage }}</p>
-    </div>
-
     <template #footer-left>
       <span class="text-[11.5px] text-muted-foreground">安装后默认停用，挂载到环节后才会在该环节出现。</span>
     </template>
@@ -137,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { ChevronDown, Search, Star } from 'lucide-vue-next';
+import { Search, Star } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { SURFACE_LABEL, type GithubSearchResult, type MarketSkill, type SkillSurface } from '~/composables/useSkills';
 
@@ -164,12 +146,6 @@ const curated = ref<MarketSkill[]>([]);
 const states = ref<Record<string, 'idle' | 'busy' | 'done' | 'failed'>>({});
 const messages = ref<Record<string, string>>({});
 const installedIds = ref<Record<string, string>>({});
-
-const manualOpen = ref(false);
-const manual = reactive({ repo: '', ref: '', subdir: '' });
-const manualBusy = ref(false);
-const manualMessage = ref('');
-const manualOk = ref(false);
 
 const stateOf = (k: string) => states.value[k] ?? 'idle';
 const messageOf = (k: string) => messages.value[k] ?? '';
@@ -251,38 +227,4 @@ async function installFrom(fullName: string) {
   }
 }
 
-async function installManual() {
-  const repo = manual.repo.trim();
-  if (!repo) return;
-  manualBusy.value = true;
-  manualMessage.value = '';
-  try {
-    const res = await api.installGithub({
-      repo,
-      ref: manual.ref.trim() || undefined,
-      subdir: manual.subdir.trim() || undefined,
-    });
-    manualOk.value = !!res.ok;
-    if (!res.ok || !res.skill) {
-      manualMessage.value = res.message || '安装失败';
-      return;
-    }
-    manualMessage.value = `已安装 ${res.skill.name}（默认停用），建议挂载：${(res.surfaces ?? []).map((s) => SURFACE_LABEL[s] ?? s).join('、')}`;
-    emit('installed', res.surfaces ?? []);
-  } catch (e: any) {
-    manualOk.value = false;
-    manualMessage.value = e?.message || '安装失败';
-  } finally {
-    manualBusy.value = false;
-  }
-}
-
-const relTime = (iso: string) => {
-  if (!iso) return '';
-  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
-  if (days <= 0) return '今天更新';
-  if (days < 30) return `${days} 天前更新`;
-  if (days < 365) return `${Math.floor(days / 30)} 个月前更新`;
-  return `${Math.floor(days / 365)} 年前更新`;
-};
 </script>

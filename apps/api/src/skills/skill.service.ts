@@ -289,6 +289,9 @@ export class SkillService implements OnModuleInit {
           sha256: r.sha256 ?? undefined,
           installedAt: r.installed_at ?? now(),
           manifestPath: r.manifest_path ?? undefined,
+          importedAt: r.imported_at ?? undefined,
+          fileName: r.file_name ?? undefined,
+          sizeBytes: r.size_bytes ?? undefined,
         });
         if (r.body) this.bodies.set(r.id, String(r.body));
       }
@@ -356,13 +359,14 @@ export class SkillService implements OnModuleInit {
   private persist(s: Skill) {
     try {
       this.db.run(
-        `INSERT INTO skills (id,name,description,source,owner,repo,ref,subdir,enabled,sha256,installed_at,manifest_path,body)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        `INSERT INTO skills (id,name,description,source,owner,repo,ref,subdir,enabled,sha256,installed_at,manifest_path,body,imported_at,file_name,size_bytes)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
            name=excluded.name, description=excluded.description, source=excluded.source,
            owner=excluded.owner, repo=excluded.repo, ref=excluded.ref, subdir=excluded.subdir,
            enabled=excluded.enabled, sha256=excluded.sha256, installed_at=excluded.installed_at,
            manifest_path=excluded.manifest_path,
+           imported_at=excluded.imported_at, file_name=excluded.file_name, size_bytes=excluded.size_bytes,
            body=COALESCE(excluded.body, skills.body)`,
         s.id,
         s.name,
@@ -377,6 +381,9 @@ export class SkillService implements OnModuleInit {
         s.installedAt,
         s.manifestPath ?? null,
         this.bodies.get(s.id) ?? null,
+        s.importedAt ?? null,
+        s.fileName ?? null,
+        s.sizeBytes ?? null,
       );
     } catch (e) {
       this.logger.warn(`技能落库失败 ${s.id}: ${(e as Error).message}`);
@@ -749,6 +756,78 @@ export class SkillService implements OnModuleInit {
 
   mounts(): SkillMount[] {
     return Array.from(this.mountStore.values()).map((m) => ({ ...m }));
+  }
+
+  // ───────────────────────────── 本地导入（供 SkillImportService 写穿私有状态） ─────────────────────────────
+
+  /** 导入判定用：读取原始技能（含 source / sha256 / enabled），不存在返回 undefined */
+  raw(id: string): Skill | undefined {
+    return this.skills.get(id);
+  }
+
+  /** 导入判定用：id 是否已被占用（含内置 / GitHub，前缀匹配用于副本编号） */
+  isIdTaken(id: string): boolean {
+    return this.skills.has(id);
+  }
+
+  /** 新建本地导入技能：写内存 + 正文 + 挂载 + 落库 */
+  insertImported(input: {
+    id: string;
+    name: string;
+    description: string;
+    body: string;
+    sha256: string;
+    enabled: boolean;
+    fileName: string;
+    sizeBytes: number;
+    importedAt: string;
+    mounts: SkillSurface[];
+  }): Skill {
+    const skill: Skill = {
+      id: input.id,
+      name: input.name,
+      description: input.description,
+      source: 'local',
+      enabled: !!input.enabled,
+      mountedSurfaces: [...input.mounts],
+      sha256: input.sha256,
+      installedAt: input.importedAt,
+      importedAt: input.importedAt,
+      fileName: input.fileName,
+      sizeBytes: input.sizeBytes,
+      manifestPath: `local://${input.fileName}`,
+    };
+    this.skills.set(skill.id, skill);
+    this.bodies.set(skill.id, input.body);
+    for (const surface of input.mounts) {
+      this.mountStore.set(`${skill.id}::${surface}`, { skillId: skill.id, surface, enabled: true });
+      this.persistMount(skill.id, surface, true);
+    }
+    this.persist(skill);
+    return { ...skill, mountedSurfaces: [...skill.mountedSurfaces], bodyLength: input.body.length };
+  }
+
+  /**
+   * 覆盖已有本地技能：保留 id / enabled（除非显式要求启用）/ 挂载，只更新内容与校验字段。
+   * 只允许 source === 'local'，调用方（SkillImportService）已校验，这里再挡一道。
+   */
+  overwriteImported(
+    id: string,
+    patch: { name: string; description: string; body: string; sha256: string; fileName: string; sizeBytes: number; importedAt: string },
+    enableIfRequested: boolean,
+  ): Skill | null {
+    const s = this.skills.get(id);
+    if (!s || s.source !== 'local') return null;
+    s.name = patch.name;
+    s.description = patch.description;
+    s.sha256 = patch.sha256;
+    s.fileName = patch.fileName;
+    s.sizeBytes = patch.sizeBytes;
+    s.importedAt = patch.importedAt;
+    if (enableIfRequested) s.enabled = true;
+    this.bodies.set(id, patch.body);
+    this.persist(s);
+    return { ...s, mountedSurfaces: [...s.mountedSurfaces], bodyLength: patch.body.length };
   }
 
   /** 渐进披露第一步：只给 name + description，不注入正文。global 对所有环节生效。 */

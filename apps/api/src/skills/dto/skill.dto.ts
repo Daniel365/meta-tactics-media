@@ -1,4 +1,5 @@
-import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { SKILL_SURFACES } from '../skill.entity';
 
 export class InstallSkillDto {
@@ -65,4 +66,37 @@ export class GithubSearchQueryDto {
   @IsOptional()
   @IsString()
   page?: string;
+}
+
+/** 导入预览的单个候选提交项：candidateId 来自 preview，action 决定落库方式 */
+export class ImportCommitItemDto {
+  @IsString()
+  @MaxLength(80)
+  candidateId!: string;
+
+  @IsIn(['create', 'copy', 'overwrite', 'skip'])
+  action!: 'create' | 'copy' | 'overwrite' | 'skip';
+
+  @IsOptional()
+  @IsBoolean()
+  enable?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(9)
+  @IsIn(SKILL_SURFACES as unknown as string[], { each: true })
+  mounts?: string[];
+}
+
+/** 导入提交（token 一次性）：token + 逐候选动作 */
+export class CommitImportDto {
+  @IsString()
+  @MaxLength(120)
+  token!: string;
+
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ImportCommitItemDto)
+  items!: ImportCommitItemDto[];
 }

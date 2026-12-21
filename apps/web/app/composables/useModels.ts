@@ -73,6 +73,8 @@ export interface EngineView {
   /** 是否已接入非交互调用（false = 只做了检测/安装引导） */
   chat?: boolean;
   installed: boolean;
+  /** 是否启用（false = 已安装但被用户在本地桥接里手动禁用，不参与桥接与模型接入） */
+  enabled?: boolean;
   path?: string;
   version?: string;
 }

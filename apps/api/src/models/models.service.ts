@@ -412,6 +412,7 @@ export class ModelsService implements OnModuleInit {
         workspace_id: g.workspace_id,
         sort_order: g.sort_order,
         installed: a?.installed ?? false,
+        enabled: a?.enabled ?? false,
         ...(a?.version ? { version: a.version } : {}),
         chat: a?.chat ?? false,
         model_count: count,
@@ -453,6 +454,9 @@ export class ModelsService implements OnModuleInit {
     if (!engine) throw new BadRequestException(`未知引擎：${engineId}`);
     if (!engine.installed) {
       throw new BadRequestException(`引擎 ${engine.label} 未安装，请先到插件中心 → 本地桥接配置`);
+    }
+    if (!engine.enabled) {
+      throw new BadRequestException(`引擎 ${engine.label} 已在插件中心 → 本地桥接中禁用，请先启用开关`);
     }
     if (!engine.chat) throw new BadRequestException(`引擎 ${engine.label} 暂未接入调用`);
     return engine;

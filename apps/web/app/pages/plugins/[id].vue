@@ -88,7 +88,7 @@
 
       <div class="grid gap-4">
         <!-- 1. 概览 -->
-        <section id="plugin-overview" class="scroll-mt-4">
+        <section id="plugin-overview" class="scroll-mt-[76px]">
           <Panel :title="plugin.page?.title || plugin.name" :description="plugin.page?.description || plugin.description">
             <div class="grid gap-3">
               <div class="grid gap-1">
@@ -118,7 +118,7 @@
         </section>
 
         <!-- 2. 配置：唯一表单实现是 plugin/PluginSettingsForm.vue -->
-        <section id="plugin-settings" class="scroll-mt-4">
+        <section id="plugin-settings" class="scroll-mt-[76px]">
           <Panel title="配置" description="schema 来自 manifest.settings，值保存在本机 sqlite；与插件中心内嵌表单是同一个组件、同一条接口。">
             <PluginSettingsForm
               ref="formRef"
@@ -143,7 +143,7 @@
         </section>
 
         <!-- 3. 桥接与探测 -->
-        <section id="plugin-bridge" class="scroll-mt-4">
+        <section id="plugin-bridge" class="scroll-mt-[76px]">
           <Panel
             title="桥接与探测"
             :description="
@@ -168,31 +168,8 @@
               :saving="saving"
               @probe="runProbe"
               @toggle="(id, v) => center.setEnabled(id, v)"
-              @save-config="(id, cfg) => center.saveConfig(id, cfg)"
-              @save-settings="(id, s) => center.saveSettings(id, s)"
+              @configure="scrollTo('plugin-settings')"
             />
-
-            <!-- 最近事件：只展示后端真实记录，没有就空态 -->
-            <div class="mt-3 grid gap-1.5 border-t border-border pt-3">
-              <div class="flex items-center justify-between">
-                <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">最近事件 · {{ recentEvents.length }}</p>
-                <Button size="sm" variant="ghost" :disabled="loadingEvents" @click="reloadEvents">刷新</Button>
-              </div>
-              <p v-if="!recentEvents.length" class="text-[12px] text-muted-foreground">
-                暂无事件记录。探测或保存配置后这里会出现真实条目。
-              </p>
-              <ul v-else class="grid gap-1">
-                <li
-                  v-for="(e, i) in recentEvents"
-                  :key="`${e.at}-${i}`"
-                  class="flex flex-wrap items-center gap-2 rounded-md bg-secondary/40 px-2 py-1.5 text-[11.5px]"
-                >
-                  <Badge :tone="e.ok === false ? 'danger' : 'outline'" class="font-mono">{{ e.kind }}</Badge>
-                  <span class="font-mono text-[11px] text-muted-foreground">{{ e.at }}</span>
-                  <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ e.detail || '—' }}</span>
-                </li>
-              </ul>
-            </div>
           </Panel>
         </section>
       </div>
@@ -215,7 +192,6 @@ const loading = ref(true);
 const saving = ref(false);
 const toggling = ref(false);
 const probing = ref(false);
-const loadingEvents = ref(false);
 const hasError = ref(false);
 const saveState = ref<'idle' | 'ok' | 'fail'>('idle');
 const saveMessage = ref('');
@@ -244,7 +220,19 @@ const anchors = [
 ];
 
 const scrollTo = (id: string) => {
-  if (import.meta.client) document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (!import.meta.client) return;
+  // 抽屉打开时 body 会被锁成 overflow:hidden，此时 scrollIntoView 不生效；等锁释放后的下一帧再滚
+  let tries = 0;
+  const run = () => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (document.body.style.overflow === 'hidden' && tries++ < 40) {
+      requestAnimationFrame(run);
+      return;
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  requestAnimationFrame(run);
 };
 
 const openCenter = (tab: 'installed' | 'market' | 'bridge') => center.openDrawer(pluginId.value, tab);
@@ -312,19 +300,21 @@ const runProbe = async () => {
   }
 };
 
-const reloadEvents = async () => {
-  if (!plugin.value) return;
-  loadingEvents.value = true;
-  try {
-    await center.loadEvents(plugin.value.id);
-  } finally {
-    loadingEvents.value = false;
-  }
+// 从插件中心「编辑配置」跳过来时带 #plugin-settings：等表单渲染完再滚到配置段。
+// 已经停在详情页、只是从抽屉里再次点「编辑配置」时组件不会重挂载，所以还要盯住 hash 变化。
+const scrollToRouteHash = async () => {
+  const hash = route.hash ? route.hash.slice(1) : '';
+  if (!hash) return;
+  await nextTick();
+  scrollTo(hash);
 };
+
+watch(() => route.hash, scrollToRouteHash);
 
 onMounted(async () => {
   await load();
   if (needsBridge.value) await runProbe();
-  await reloadEvents();
+  if (pluginId.value) await center.loadEvents(pluginId.value);
+  await scrollToRouteHash();
 });
 </script>

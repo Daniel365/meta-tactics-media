@@ -455,7 +455,10 @@ CREATE TABLE IF NOT EXISTS skills (
   sha256 TEXT,
   installed_at TEXT,
   manifest_path TEXT,
-  body TEXT
+  body TEXT,
+  imported_at TEXT,
+  file_name TEXT,
+  size_bytes INTEGER
 );
 
 -- 技能 × 环节 的挂载关系，一个技能可挂多个环节
@@ -764,6 +767,24 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate users failed: ${(e as Error).message}`);
+    }
+    // 本地导入技能：CREATE TABLE IF NOT EXISTS 不会给已存在的 skills 表补列
+    try {
+      const skillCols = cols('skills').map((c) => c.name);
+      if (skillCols.length && !skillCols.includes('imported_at')) {
+        this.db.exec('ALTER TABLE skills ADD COLUMN imported_at TEXT');
+        this.logger.log('migrate: skills.imported_at added');
+      }
+      if (skillCols.length && !skillCols.includes('file_name')) {
+        this.db.exec('ALTER TABLE skills ADD COLUMN file_name TEXT');
+        this.logger.log('migrate: skills.file_name added');
+      }
+      if (skillCols.length && !skillCols.includes('size_bytes')) {
+        this.db.exec('ALTER TABLE skills ADD COLUMN size_bytes INTEGER');
+        this.logger.log('migrate: skills.size_bytes added');
+      }
+    } catch (e) {
+      this.logger.warn(`migrate skills failed: ${(e as Error).message}`);
     }
   }
 

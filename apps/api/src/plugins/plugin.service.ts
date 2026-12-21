@@ -3,7 +3,13 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { StorageService } from '../storage/storage.service';
-import { detectBridgeAgents, type BridgeAgentStatus } from './local-engines';
+import {
+  detectBridgeAgents,
+  engineSpec,
+  LOCAL_ENGINE_PLUGIN_ID,
+  setDisabledEngines,
+  type BridgeAgentStatus,
+} from './local-engines';
 import { assertAllowedUrl } from '../skills/skill.service';
 
 export interface PluginSlot {
@@ -123,7 +129,7 @@ export interface InstallPluginResult {
 
 export interface PluginEvent {
   at: string;
-  kind: 'scan' | 'toggle' | 'settings' | 'probe';
+  kind: 'scan' | 'toggle' | 'settings' | 'probe' | 'engine';
   pluginId: string;
   ok?: boolean;
   detail?: string;
@@ -215,6 +221,15 @@ export class PluginService implements OnModuleInit {
       installed_at TEXT,
       updated_at TEXT
     )`);
+    // 本地引擎的手动启停状态（已安装但不想用的引擎）：只影响桥接清单/模型接入，不卸载程序
+    this.db.run(`CREATE TABLE IF NOT EXISTS plugin_engine_state (
+      plugin_id TEXT NOT NULL,
+      engine_id TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT,
+      PRIMARY KEY (plugin_id, engine_id)
+    )`);
+    this.loadEngineState();
     this.scan();
     this.logger.log(`plugin runtime ready: ${this.dir} (${this.manifests.size} plugins)`);
   }
@@ -288,10 +303,10 @@ export class PluginService implements OnModuleInit {
   /** select 的候选选项：静态 manifest.options，或按 optionsFrom 动态生成 */
   private async resolveOptions(s: PluginSetting): Promise<PluginSettingOption[]> {
     if (s.optionsFrom === 'installed-engines') {
-      // 和「桥接与探测」的已安装引擎同一份检测：只列装了的、且已接入非交互调用（chat）的引擎
+      // 和「桥接与探测」的已安装引擎同一份检测：只列装了的、已启用的、且已接入非交互调用（chat）的引擎
       const engines = await detectBridgeAgents();
       return engines
-        .filter((e) => e.installed && e.chat)
+        .filter((e) => e.installed && e.enabled && e.chat)
         .map((e) => ({ value: e.id, label: `${e.label}（${e.id}）` }));
     }
     return normalizeOptions(s.options);
@@ -487,6 +502,53 @@ export class PluginService implements OnModuleInit {
     return detectBridgeAgents(force);
   }
 
+  /** 从库里载入被禁用的引擎 id 到 local-engines 的内存集合 */
+  private loadEngineState(): void {
+    try {
+      const rows = this.db.all<{ engine_id: string }>(
+        'SELECT engine_id FROM plugin_engine_state WHERE plugin_id=? AND enabled=0',
+        LOCAL_ENGINE_PLUGIN_ID,
+      );
+      setDisabledEngines(rows.map((r) => r.engine_id));
+    } catch (e) {
+      this.logger.warn(`load engine state failed: ${(e as Error).message}`);
+      setDisabledEngines([]);
+    }
+  }
+
+  /**
+   * 启用/禁用一个本地引擎（插件中心 → 本地桥接的开关）。
+   * 禁用只是「不参与桥接」，不卸载本机程序；重新启用立即恢复。
+   */
+  async setEngineEnabled(id: string, engineId: string, enabled: boolean) {
+    const m = this.manifests.get(id);
+    if (!m) return { ok: false as const, error: '插件不存在' };
+    if (!needBridge(m)) return { ok: false as const, error: '该插件没有本地引擎' };
+    const spec = engineSpec(engineId);
+    if (!spec) return { ok: false as const, error: `未知引擎：${engineId}` };
+    const on = !!enabled;
+    this.db.run(
+      `INSERT INTO plugin_engine_state(plugin_id,engine_id,enabled,updated_at) VALUES(?,?,?,?)
+       ON CONFLICT(plugin_id,engine_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`,
+      id,
+      engineId,
+      on ? 1 : 0,
+      now(),
+    );
+    const rows = this.db.all<{ engine_id: string }>(
+      'SELECT engine_id FROM plugin_engine_state WHERE plugin_id=? AND enabled=0',
+      id,
+    );
+    setDisabledEngines(rows.map((r) => r.engine_id));
+    this.record({
+      kind: 'engine',
+      pluginId: id,
+      ok: true,
+      detail: `${on ? '启用' : '禁用'}本地引擎 ${spec.label}`,
+    });
+    return { ok: true as const, engine: engineId, enabled: on };
+  }
+
   /** 探测某插件的桥接可用性：HTTP 端点 + 本机可执行文件，二者其一即 ok。 */
   async probe(id: string): Promise<PluginProbeResult | null> {
     const m = this.manifests.get(id);
@@ -528,8 +590,9 @@ export class PluginService implements OnModuleInit {
     }
 
     // 引擎检测复用 plugins/local-engines.ts 的唯一实现（与 GET /plugins/:id/engines 同一份）
+    // 被用户禁用的引擎不算「本机可用」：装了很多但只用其中一两个是常态
     const found = (await detectBridgeAgents())
-      .filter((a) => a.installed)
+      .filter((a) => a.installed && a.enabled)
       .map((a) => ({ name: a.id, path: a.path ?? '' }));
 
     if (httpUrl) {

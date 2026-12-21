@@ -45,6 +45,12 @@ export interface Skill {
   bodyLength?: number;
   /** 详情接口附带的 SKILL.md 正文 */
   body?: string;
+  /** 本地导入时间（ISO）；「最近更新」排序取 installedAt / importedAt 中较新的一个 */
+  importedAt?: string;
+  /** 本地导入的原始文件名 */
+  fileName?: string;
+  /** 导入文件的字节数 */
+  sizeBytes?: number;
 }
 
 export interface SkillMount {

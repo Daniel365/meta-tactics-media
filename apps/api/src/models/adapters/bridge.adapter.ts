@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { ChatRequest, ChatResult, ModelAdapter } from './adapter.interface';
 import { openAiChat } from './adapter.interface';
 import type { DiscoveredModel, LlmModelRow, ProbeResult } from '../models.entity';
-import { BRIDGE_AGENTS } from '../../plugins/local-engines';
+import { BRIDGE_AGENTS, isEngineDisabled } from '../../plugins/local-engines';
 
 /**
  * 桥接 CLI 的子进程环境：剥掉服务端自己的模型通道配置（apps/api/.env 的 OPENAI_* / AI_LOCAL_AGENT）。
@@ -57,6 +57,7 @@ export class BridgeAdapter implements ModelAdapter {
     if (!force && hit && Date.now() - hit.at < this.catalogTtlMs) return hit.models;
 
     const { name } = this.bin(m);
+    if (isEngineDisabled(name)) throw new Error(`引擎 ${name} 已在本地桥接中禁用，请先启用开关`);
     let models: DiscoveredModel[] = [];
     if (name === 'opencode') models = await this.opencodeModels(m, signal);
     else if (name === 'codex') models = this.codexModels();
@@ -157,6 +158,7 @@ export class BridgeAdapter implements ModelAdapter {
 
   async chat(m: LlmModelRow, req: ChatRequest): Promise<ChatResult> {
     const { name, path } = this.bin(m);
+    if (isEngineDisabled(name)) throw new Error(`引擎 ${name} 已在本地桥接中禁用，请先启用开关`);
     const modelId = m.model_id || '';
     const full = `${req.system}\n\n---\n\n${req.prompt}`;
     const timeoutMs = req.timeoutMs ?? Number(process.env.AI_CODEX_TIMEOUT || 90_000);

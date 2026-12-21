@@ -189,7 +189,7 @@
               :saving="center.loading.value"
               @probe="doProbe"
               @toggle="(id, v) => center.setEnabled(id, v)"
-              @save-settings="(id, s) => center.saveSettings(id, s)"
+              @configure="(id) => gotoDetail(id, 'plugin-settings')"
             />
           </div>
         </section>
@@ -290,6 +290,8 @@ const tabProxy = computed<string>({
     // 从侧栏打开时 openDrawer 没带 tab=market，手动点过来必须自己拉一次，
     // 否则市场永远停在上一次的空状态（loadMarket 内部按 marketLoaded 去重，重复点不重复请求）。
     if (v === 'market') void center.loadMarket();
+    // 本地桥接同理：首次点进来补探测一次，卡片里的「桥接在线/离线」不再是「未探测」
+    if (v === 'bridge') center.probeMissingBridges();
   },
 });
 
@@ -302,8 +304,26 @@ const doProbe = async (id: string) => {
   }
 };
 
-const gotoDetail = (id: string) => {
+const gotoDetail = async (id: string, hash?: string) => {
   center.closeDrawer();
-  navigateTo(`/plugins/${encodeURIComponent(id)}`);
+  const path = `/plugins/${encodeURIComponent(id)}`;
+  // 已经停在详情页时组件不会重挂载：带同 hash 再点 router 也不会变，带新 hash 时 watch 又可能早于抽屉滚动锁释放，
+  // 所以同路径一律在这里等抽屉关掉后手动滚一次；跨页由详情页的 onMounted / hash watch 负责。
+  const samePathHere = window.location.pathname === path;
+  await navigateTo(`${path}${hash ? `#${hash}` : ''}`);
+  if (samePathHere && hash) {
+    // 等抽屉的滚动锁（body overflow:hidden）释放后再滚，否则同页跳转会被静默吞掉
+    let tries = 0;
+    const run = () => {
+      const el = document.getElementById(hash);
+      if (!el) return;
+      if (document.body.style.overflow === 'hidden' && tries++ < 40) {
+        requestAnimationFrame(run);
+        return;
+      }
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    requestAnimationFrame(run);
+  }
 };
 </script>
