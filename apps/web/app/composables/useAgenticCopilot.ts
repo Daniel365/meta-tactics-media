@@ -237,7 +237,7 @@ const STAGE_TITLES: Record<string, string> = {
   '/today': '今天从哪开始', '/sources': '选题', '/writing': '成稿', '/library': '素材库',
   '/production': '成片', '/cover': '封面', '/repurpose': '一稿多吃', '/publish': '复盘',
   '/tasks': '任务与成果', '/billing': '会员与积分', '/referral': '邀请奖励',
-  '/settings': '设置', '/help': '帮助', '/styles': 'IP 风格', '/plugins': '插件中心', '/skills': '技能',
+  '/settings': '设置', '/help': '帮助', '/styles': 'IP 风格',
 };
 
 const ACTION_LABELS: Record<AgentActionType, string> = {

@@ -457,6 +457,7 @@ import {
   type ResolutionKey,
   type SceneKey,
 } from '~/constants/catalog';
+import { WORKSPACE_STAGES } from '~/types/pipeline';
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -468,15 +469,7 @@ const saving = ref(false);
 const dirty = ref(false);
 let hydrating = false;
 
-const stageList = [
-  { key: 'sources', index: '01', label: '选题' },
-  { key: 'writing', index: '02', label: '成稿' },
-  { key: 'production', index: '03', label: '成片' },
-  { key: 'cover', index: '04', label: '视频封面' },
-  { key: 'repurpose', index: '05', label: '一稿多吃' },
-  { key: 'distribute', index: '06', label: '发布' },
-  { key: 'review', index: '07', label: '复盘' },
-];
+const stageList = WORKSPACE_STAGES;
 /** 平台与选项一律从统一目录派生；01 采集 与 05 产出共用 enabledPlatforms 一份清单 */
 const platformOptions = PLATFORMS.filter((p) => p.kind !== 'virtual' && p.key !== 'other').map((p) => ({ key: p.key, label: p.label }));
 const goalOptions = ['更适合口播', '理顺逻辑', '重构表达', '保留原味'];

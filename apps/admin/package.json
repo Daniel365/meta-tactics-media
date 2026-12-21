@@ -1,0 +1,29 @@
+{
+  "dependencies": {
+    "@visactor/vchart": "^2.2.2",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-vue-next": "^1.0.0",
+    "nuxt": "^4.0.0",
+    "reka-ui": "^2.12.0",
+    "tailwind-merge": "^3.7.3",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0",
+    "vue-sonner": "^2.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "tailwindcss": "^4.3.5"
+  },
+  "name": "@metadream/admin",
+  "private": true,
+  "scripts": {
+    "build": "nuxt build",
+    "dev": "nuxt dev --port 3102 --host 127.0.0.1",
+    "postinstall": "nuxt prepare",
+    "preview": "nuxt preview --port 3102 --host 127.0.0.1",
+    "start": "nuxt start --port 3102 --host 127.0.0.1"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

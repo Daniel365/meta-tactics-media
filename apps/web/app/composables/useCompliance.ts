@@ -1,4 +1,4 @@
-/** 违禁词检测：规则清单 / 检测 / 统计。检测不消耗积分。 */
+/** 违禁词检测（前台只读）：检测 / 统计 / 词库规模。规则库维护在后台，前台无规则清单与编辑入口。检测不消耗积分。 */
 export interface ComplianceHit {
   ruleId: string;
   category: string;
@@ -97,9 +97,6 @@ export const useCompliance = () => {
   const api = useApi();
 
   const meta = () => api.get<{ platforms: { key: string; label: string }[]; rules: number; words: number }>('/compliance/meta');
-  const rules = (category?: string) =>
-    api.get<{ rules: ComplianceRuleItem[] }>(`/compliance/rules${category ? `?category=${encodeURIComponent(category)}` : ''}`);
-
   /** platforms 为空 = 全平台取并集 */
   const check = (workspaceId: string, text: string, platforms: string[] = [], contentId?: string) =>
     api.post<ComplianceReport>(`/workspaces/${workspaceId}/compliance/check`, {
@@ -122,5 +119,5 @@ export const useCompliance = () => {
       byCategory: { category: string; count: number }[];
     }>(`/workspaces/${workspaceId}/compliance/stats`);
 
-  return { meta, rules, check, checkContent, stats };
+  return { meta, check, checkContent, stats };
 };

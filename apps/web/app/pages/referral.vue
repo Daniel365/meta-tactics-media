@@ -1,9 +1,13 @@
 <template>
   <div class="grid gap-5">
+    <div v-if="needLogin" class="flex flex-wrap items-center justify-between gap-3 rounded-[13px] border border-accent/40 bg-selected/50 p-4">
+      <p class="text-[13px]"><b>请先登录</b><span class="ml-2 text-muted">登录后才能查看推广链接、返佣账本与绑定邀请人。</span></p>
+      <Button variant="primary" size="sm" @click="navigateTo('/login')">去登录</Button>
+    </div>
     <header class="rounded-[16px] border border-border bg-gradient-to-br from-paper to-selected/50 p-5 sm:p-7">
       <span class="font-mono text-[10.5px] uppercase tracking-wider text-accent">PARTNER REWARDS · 邀请奖励</span>
       <h1 class="mt-1.5 font-serif text-[24px] font-bold leading-tight sm:text-[30px]">邀请同行好友使用{{ brandName }}，享首单 20% + 复购 10% 现金返佣。</h1>
-      <p class="mt-2 max-w-3xl text-[12.5px] leading-relaxed text-muted">单级直推透明分佣：好友通过你的专属链接或推广码注册下单，按实际支付金额计算现金佣金，满 15 天自动解冻进入可结算余额。</p>
+      <p class="mt-2 max-w-3xl text-[12.5px] leading-relaxed text-muted">单级直推透明分佣：好友通过你的专属链接或推广码注册下单，按实际支付金额计算现金佣金，满 15 天自动解冻进入可结算余额。<template v-if="(data?.invite_bonus_credits ?? 0) > 0">好友绑定邀请人得 <b class="text-ink">{{ data.invite_bonus_credits }} 积分</b>。</template></p>
       <div class="mt-4"><Button size="sm" :disabled="busy" @click="load">{{ busy ? '刷新中…' : '刷新返佣数据' }}</Button></div>
 
       <div class="mt-4 grid gap-2.5 rounded-[12px] border border-border bg-paper p-3.5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
@@ -102,12 +106,17 @@
       </div>
 
       <details class="mt-4 rounded-[10px] border border-border px-3.5 py-2.5">
-        <summary class="cursor-pointer text-[12.5px] font-semibold">我有好友的推广码（绑定我的邀请人）</summary>
-        <p class="mt-1.5 text-[11.5px] text-muted">仅限账号首次支付前绑定一次，绑定后不可更换，不能绑定自己。</p>
-        <form class="mt-2 flex flex-wrap items-end gap-2" @submit.prevent="bindCode">
-          <Label label="邀请人的推广码" class="w-full sm:w-64"><Input v-model="bindInput" placeholder="请输入推广码" /></Label>
-          <Button type="submit" :disabled="!bindInput || binding">{{ binding ? '绑定中…' : '确认绑定' }}</Button>
-        </form>
+        <summary class="cursor-pointer text-[12.5px] font-semibold">{{ data?.bound_inviter ? '已绑定邀请人' : '我有好友的推广码（绑定我的邀请人）' }}</summary>
+        <template v-if="data?.bound_inviter">
+          <p class="mt-1.5 text-[11.5px] text-muted">已绑定邀请人，绑定后不可更换，也不可再绑定其他推广码。</p>
+        </template>
+        <template v-else>
+          <p class="mt-1.5 text-[11.5px] text-muted">仅限账号首次支付前绑定一次，绑定后不可更换，不能绑定自己。<template v-if="(data?.invite_bonus_credits ?? 0) > 0">绑定得 <b class="text-ink">{{ data.invite_bonus_credits }} 积分</b>。</template></p>
+          <form class="mt-2 flex flex-wrap items-end gap-2" @submit.prevent="bindCode">
+            <Label label="邀请人的推广码" class="w-full sm:w-64"><Input v-model="bindInput" placeholder="请输入推广码" /></Label>
+            <Button type="submit" :disabled="!bindInput || binding">{{ binding ? '绑定中…' : '确认绑定' }}</Button>
+          </form>
+        </template>
       </details>
     </Panel>
   </div>
@@ -123,6 +132,11 @@ const ledgerLoading = ref(false);
 const showLedgerSkeleton = useDeferredLoading(ledgerLoading);
 const binding = ref(false);
 const bindInput = ref('');
+const needLogin = ref(false);
+
+// 未登录时接口 401 且 message 含「请先登录」，两种信号都认
+const isNeedLogin = (e: any) =>
+  e?.status === 401 || e?.statusCode === 401 || e?.response?.status === 401 || String(e?.data?.message ?? e?.message ?? '').includes('请先登录');
 
 const yuan = (fen: number) => `¥${(fen / 100).toFixed(2)}`;
 
@@ -141,8 +155,10 @@ const rules = [
 ];
 
 const copy = async (text: string, msg: string) => {
+  // 推广链接直接用后端返回的 url（已是配置域名），前端不拼域名
+  if (!text) { notify(needLogin.value ? '请先登录' : '暂无可复制内容，请刷新后重试'); return; }
   try {
-    await navigator.clipboard.writeText(text ?? '');
+    await navigator.clipboard.writeText(text);
     notify(msg);
   } catch {
     notify('复制失败，请手动选择文本');
@@ -152,18 +168,28 @@ const copy = async (text: string, msg: string) => {
 const load = async () => {
   busy.value = true;
   ledgerLoading.value = true;
-  try { data.value = await api.get('/billing/referral'); } catch (e: any) { notify(e.message ?? '加载失败'); } finally { busy.value = false; ledgerLoading.value = false; }
+  try {
+    data.value = await api.get('/billing/referral');
+    needLogin.value = false;
+  } catch (e: any) {
+    if (isNeedLogin(e)) needLogin.value = true;
+    else notify(e.message ?? '加载失败');
+  } finally { busy.value = false; ledgerLoading.value = false; }
 };
 
 const bindCode = async () => {
+  if (data.value?.bound_inviter) { notify('已绑定邀请人，不可再绑'); return; }
+  if (needLogin.value) { notify('请先登录'); return; }
   binding.value = true;
   try {
-    await api.post('/billing/referral/bind', { code: bindInput.value.trim() });
-    notify('已绑定邀请人');
+    const res = await api.post('/billing/referral/bind', { code: bindInput.value.trim() });
+    const inviteBonus = Number(res?.invite_bonus ?? 0);
+    notify(inviteBonus > 0 ? `已绑定邀请人，获赠 ${inviteBonus} 积分` : '已绑定邀请人');
     bindInput.value = '';
     await load();
   } catch (e: any) {
-    notify(e.message ?? '绑定失败');
+    if (isNeedLogin(e)) { needLogin.value = true; notify('请先登录'); }
+    else notify(e.message ?? '绑定失败');
   } finally {
     binding.value = false;
   }

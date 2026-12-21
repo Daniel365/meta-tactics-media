@@ -1,13 +1,13 @@
-import { BadRequestException, InternalServerErrorException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, InternalServerErrorException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { ContentRepository } from '../content/content.repository';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
-import { quote, scaleQuote } from '../common/pricing';
+import { assertPriceUnchanged, quoteForUser } from '../common/entitlements';
 import { ModelRegistry } from '../models/registry.service';
 import {
-  SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
+  SCENE_CONFIG, modelAllowsRatioFor, modelAllowsResolutionFor, resolutionLabel, resolveModelDef,
   type ModelKey, type RatioKey, type ResolutionKey,
 } from '../common/catalog/catalog';
 import { WorkspacesService } from '../workspaces/workspaces.service';
@@ -63,6 +63,18 @@ export class CoverService {
     }
   }
 
+  /** 下载封面原图：只允许本工作台封面目录内的已落盘文件（与 list 共用 storedOk 校验） */
+  resolveDownload(workspaceId: string, file: string): { file: string; name: string; contentType: string } {
+    const safe = path.basename(String(file ?? ''));
+    if (!this.storedOk(workspaceId, safe) || safe !== file) {
+      throw new NotFoundException('封面图片不存在或已被清理，请重新生成');
+    }
+    const ext = path.extname(safe).toLowerCase();
+    const contentType = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+      : ext === '.webp' ? 'image/webp' : 'image/png';
+    return { file: path.join(this.coverDir(workspaceId), safe), name: safe, contentType };
+  }
+
   list(workspaceId: string, origin?: string, contentId?: string) {
     // 带 contentId 时只返回这条内容线的封面（按生成批次 run 展开）；不带时沿用全工作台列表
     const rows = this.content.listCovers(workspaceId, 30, contentId);
@@ -90,6 +102,10 @@ export class CoverService {
           model: img.model ?? payload.model ?? '',
           url,
           path: rel,
+          // 下载走带附件响应头的接口（B7），不依赖跨源 <a download>
+          download_path: hasFile
+            ? `/api/workspaces/${workspaceId}/video-covers/download/${encodeURIComponent(img.file)}`
+            : '',
           placeholder: !url,
           created_at: r.created_at,
         });
@@ -108,14 +124,25 @@ export class CoverService {
       String(body.workspace_id ?? ''),
       Number(body.count) || 5,
     );
-    return { titles };
+    return { titles, count: titles.length, actualCount: titles.length, requestedCount: Number(body.count) || 5 };
   }
 
-  quoteFor(workspaceId = '') {
-    const base = quote('video_cover', {});
-    // 倍率跟 cover 环节的生图模型走：用自带/桥接模型时不扣平台积分
+  quoteFor(workspaceId = '', body: any = {}) {
+    // 扣分表 + 权益求值 + 旗舰档位系数；倍率跟 cover 环节生图模型走，
+    // 用自带/桥接模型时不扣平台积分。报价与 start 扣分同源。
     const m = this.registry.multiplierFor('cover', workspaceId, 'image');
-    return scaleQuote(base, m.multiplier, m.mode === 'bridge' ? '本机 Agent' : m.mode === 'byok' ? '自带 Key' : '');
+    const owner = this.billing.ownerOfWorkspace(workspaceId);
+    return quoteForUser(this.db, owner, 'video_cover', {
+      skills: Array.isArray(body?.skills) ? body.skills : [],
+      addons: [
+        ...(Array.isArray(body?.addons) ? body.addons : []),
+        ...(String(body?.resolution ?? '').toLowerCase().includes('1080') ? ['resolution_1080p'] : []),
+      ],
+    }, {
+      scene: 'cover',
+      modelExternalId: m.modelKey || null,
+      registryMultiplier: m.multiplier,
+    });
   }
 
   start(workspaceId: string, body: any, origin?: string) {
@@ -129,7 +156,7 @@ export class CoverService {
         : [defaultRatio];
     for (const r of requestedRatios) {
       if (!coverScene.ratios.includes(r as RatioKey)) {
-        throw new BadRequestException(`ratio 不支持：${r}。可选：${coverScene.ratios.join(' / ')}`);
+        throw new BadRequestException(`这个画幅暂未开放，请改选 ${coverScene.ratios.join(' / ')}`);
       }
     }
     const ratios = requestedRatios as RatioKey[];
@@ -142,7 +169,8 @@ export class CoverService {
       ...(coverScene.resolutions.image ?? []),
     ];
     if (!coverResolutions.includes(resolution)) {
-      throw new BadRequestException(`resolution 不支持：${rawResolution}。可选：${Array.from(new Set(coverResolutions)).join(' / ')}`);
+      const labels = Array.from(new Set(coverResolutions)).map((r) => resolutionLabel(r));
+      throw new BadRequestException(`这个清晰度暂未开放，请改选 ${labels.join(' / ')}`);
     }
     const rawModel = body?.model === undefined || body?.model === null || String(body.model).trim() === ''
       ? coverScene.defaults.model
@@ -151,17 +179,24 @@ export class CoverService {
     const customModels = this.workspaces.getCustomModels(workspaceId);
     const allowedModels = coverScene.models;
     if (!allowedModels.includes(modelKey)) {
-      throw new BadRequestException(`model 不支持：${rawModel}。可选：${allowedModels.join(' / ')}`);
+      throw new BadRequestException('所选模型暂不可用于封面，请重新选择出图模型');
     }
     const modelDef = resolveModelDef(modelKey, customModels);
-    if (!modelDef) throw new BadRequestException(`model 不支持：${rawModel}`);
+    if (!modelDef) throw new BadRequestException('所选模型暂不可用于封面，请重新选择出图模型');
     for (const ratio of ratios) {
       if (!modelAllowsRatioFor(modelDef, ratio, 'cover')) {
-        throw new BadRequestException(`ratio 不支持：模型 ${modelDef.label} 不支持比例 ${ratio}`);
+        const allowed = coverScene.ratios.filter((r) => modelAllowsRatioFor(modelDef, r, 'cover'));
+        throw new BadRequestException(
+          `当前模型不支持 ${ratio} 画幅，请改选 ${allowed.join(' / ')}，或先切换出图模型`,
+        );
       }
     }
     if (!modelAllowsResolutionFor(modelDef, resolution, 'cover')) {
-      throw new BadRequestException(`resolution 不支持：模型 ${modelDef.label} 不支持清晰度 ${resolution}`);
+      const allowed = Array.from(new Set(coverResolutions))
+        .filter((r) => modelAllowsResolutionFor(modelDef, r, 'cover'));
+      throw new BadRequestException(
+        `当前模型不支持 ${resolutionLabel(resolution)} 清晰度，请改选 ${allowed.map((r) => resolutionLabel(r)).join(' / ')}，或先切换出图模型`,
+      );
     }
     const normalizedBody = {
       ...body,
@@ -169,8 +204,13 @@ export class CoverService {
       resolution,
       model: modelKey,
     };
-    const q = this.quoteFor(workspaceId);
-    this.billing.charge('video_cover', '视频封面生图', q.credits, '', workspaceId);
+    const q = this.quoteFor(workspaceId, normalizedBody);
+    assertPriceUnchanged(body?.expected_credits, q.credits);
+    const idem = String(body?.idempotency_key ?? '').trim().slice(0, 80);
+    if (idem && this.billing.alreadyCharged(idem, workspaceId)) {
+      throw new BadRequestException('该请求已提交，请勿重复点击');
+    }
+    this.billing.charge('video_cover', '视频封面生图', q.credits, idem, workspaceId, undefined, q.snapshot);
     const id = uid();
     const contentId = String(body?.content_id ?? body?.source_id ?? '').trim();
     // 先落 queued 中间态并挂到内容线，让 pipeline 立刻显示 running、ProgressCenter 挂得上

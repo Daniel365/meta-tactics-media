@@ -1,16 +1,22 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req } from '@nestjs/common';
 import { ReferralService } from './referral.service';
-import { DEMO_USER_ID } from '../storage/storage.service';
+import { AuthService } from '../auth/auth.service';
 
 @Controller('billing/referral')
 export class ReferralController {
-  constructor(private readonly svc: ReferralService) {}
+  constructor(
+    private readonly svc: ReferralService,
+    private readonly auth: AuthService,
+  ) {}
 
   @Get()
-  snapshot() { return this.svc.snapshot(); }
+  snapshot(@Req() req: any) {
+    return this.svc.snapshot(this.auth.requireUserId(req?.cookies?.sid));
+  }
 
   @Post('bind')
-  bind(@Body() body: { code: string }) {
-    return this.svc.bind(DEMO_USER_ID, (body.code ?? '').trim());
+  bind(@Req() req: any, @Body() body: { code: string }) {
+    const userId = this.auth.requireUserId(req?.cookies?.sid);
+    return this.svc.bind(userId, (body?.code ?? '').trim());
   }
 }

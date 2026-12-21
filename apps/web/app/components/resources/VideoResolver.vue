@@ -196,7 +196,7 @@ const props = withDefaults(
   { embed: false, canImport: true, initialUrl: '' },
 );
 
-const emit = defineEmits<{ imported: [{ itemId?: number; title?: string }] }>();
+const emit = defineEmits<{ imported: [{ itemId?: string; title?: string }] }>();
 
 const api = useApi();
 const text = ref('');
@@ -302,9 +302,12 @@ const download = async () => {
  */
 const importToLibrary = async () => {
   if (!result.value || importing.value) return;
+  const wid = String(props.workspaceId ?? '').trim();
+  if (!wid) { notify('请先选择工作台'); return; }
   importing.value = true;
   try {
-    const res = await api.post('/library/import', {
+    // 导入必须落当前工作台：接口挂在 /workspaces/:id 下，由后端校验成员归属
+    const res = await api.post(`/workspaces/${encodeURIComponent(wid)}/library/import`, {
       urls: [result.value.url],
       covers: [{ url: result.value.url, cover_url: result.value.cover_url, title: result.value.title }],
     });

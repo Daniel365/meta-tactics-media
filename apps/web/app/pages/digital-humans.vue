@@ -3,7 +3,7 @@
     <PageHeader
       eyebrow="AVATAR"
       title="数字人"
-      description="口播形象档案：上传一张形象图，绑定音色与驱动，确认授权后就能在「成片」里选用。"
+      description="我的数字人：上传形象图、绑定音色、确认授权后在「成片」里选用。平台内置数字人由网关供给，驱动与可用状态由平台维护，这里无需配置。"
     >
       <template #actions>
         <Button variant="ghost" :disabled="loading" @click="reload">
@@ -17,19 +17,6 @@
       {{ error }}
     </div>
 
-    <!-- 驱动可用性：不可用的驱动是配置问题，先让用户看到原因，别等他建完形象才 400 -->
-    <Panel v-if="unavailableDrivers.length" title="驱动状态" description="以下驱动当前不可用，对应的数字人无法出片。">
-      <div class="grid gap-1.5">
-        <div
-          v-for="d in unavailableDrivers"
-          :key="d.key"
-          class="flex flex-wrap items-start gap-2 rounded-[10px] border border-amber-500/25 bg-amber-500/8 px-2.5 py-2 text-[12px]"
-        >
-          <Badge tone="muted">{{ d.label }}</Badge>
-          <span class="min-w-0 flex-1 leading-relaxed text-muted-foreground">{{ d.reason }}</span>
-        </div>
-      </div>
-    </Panel>
 
     <!-- 默认形象：解析链 工作台默认 → 全局 → 无 -->
     <Panel title="默认形象" description="成片页选「数字人」但没指定形象时用它。工作台默认留空则回落到全局。">
@@ -113,16 +100,6 @@
           </p>
         </Label>
 
-        <Label label="驱动">
-          <Select v-model="form.driver">
-            <option v-for="d in drivers" :key="d.key" :value="d.key" :disabled="!d.available">
-              {{ d.label }}{{ d.available ? '' : '（不可用）' }}
-            </option>
-          </Select>
-          <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-            {{ currentDriverSummary }}
-          </p>
-        </Label>
 
         <Label label="说明">
           <Input v-model="form.description" placeholder="适合的题材 / 风格" />
@@ -154,8 +131,42 @@
       </template>
     </SideDrawer>
 
-    <!-- 列表 -->
-    <Panel title="形象列表" :description="`共 ${avatars.length} 个（全局 ${globalCount} · 本工作台 ${localCount}）`">
+
+    <!-- 平台数字人：网关供给，只读；maintenance 明示不隐藏 -->
+    <Panel title="平台数字人（网关供给）" :description="`共 ${platformAvatars.length} 个，由网关统一供给，驱动与可用状态由平台维护。维护中的暂不可出片，驱动接通后自动可用。`">
+      <SkeletonCards v-if="loading && !platformAvatars.length" :count="4" cols-class="grid-cols-2 md:grid-cols-3" />
+      <Empty v-else-if="!platformAvatars.length" mark="人" title="平台数字人未同步" description="网关目录暂无数字人，或尚未同步。请在后台「网关资产」手动同步一次。" />
+      <div v-else class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-platform-avatar-list>
+        <article v-for="a in platformAvatars" :key="a.id" class="grid content-start gap-2 overflow-hidden rounded-[12px] border border-border" :class="!a.available && 'opacity-75'">
+          <div class="relative aspect-[3/4] bg-secondary">
+            <img v-if="a.preview_url && !brokenImgs.has(a.id)" :src="a.preview_url" :alt="a.name" loading="lazy" class="h-full w-full object-cover" @error="markBroken(a.id)" />
+            <span v-else class="grid h-full w-full place-items-center bg-gradient-to-br from-secondary to-background">
+              <span class="grid place-items-center gap-1.5 text-center">
+                <span class="grid h-12 w-12 place-items-center rounded-full bg-background/70 text-[18px] font-semibold text-muted-foreground">{{ a.name.slice(0, 1) }}</span>
+                <span class="text-[11px] text-muted-foreground">无预览图</span>
+              </span>
+            </span>
+            <span class="absolute left-1.5 top-1.5 flex flex-wrap gap-1">
+              <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">平台</span>
+              <span v-if="a.basic" class="rounded bg-primary/85 px-1.5 py-0.5 text-[10px] font-medium text-white">基础库</span>
+            </span>
+            <span class="absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-white" :class="a.available ? 'bg-emerald-500/90' : 'bg-amber-600/90'">{{ a.available ? '可用' : '维护中' }}</span>
+          </div>
+          <div class="grid gap-1.5 p-2.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <strong class="truncate text-[13px] font-semibold">{{ a.name }}</strong>
+              <Badge v-if="a.gender" tone="muted">{{ a.gender === 'female' ? '女' : a.gender === 'male' ? '男' : a.gender }}</Badge>
+            </div>
+            <small v-if="a.description" class="truncate text-[11px] text-muted-foreground">{{ a.description }}</small>
+            <small v-if="!a.available" class="text-[11px] leading-snug text-amber-600">维护中，暂不可出片（驱动待接入）</small>
+            <small v-else class="text-[11px] text-muted-foreground">可在「成片」里选用，会员免费供给</small>
+          </div>
+        </article>
+      </div>
+    </Panel>
+
+    <!-- 我的数字人 -->
+    <Panel title="我的数字人" :description="`共 ${avatars.length} 个（全局 ${globalCount} · 本工作台 ${localCount}）`">
       <SkeletonCards v-if="loading && !avatars.length" :count="4" cols-class="grid-cols-2 md:grid-cols-3" />
       <Empty v-else-if="!avatars.length" mark="人" title="还没有数字人" description="点右上角「新增数字人」，上传一张形象图并确认授权。" />
       <div v-else class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-avatar-list>
@@ -166,12 +177,19 @@
         >
           <div class="relative aspect-[3/4] bg-secondary">
             <img
-              v-if="a.image_url"
+              v-if="a.image_url && !brokenImgs.has(`mine:${a.id}`)"
               :src="apiUrl(a.image_url)"
               :alt="a.name"
+              loading="lazy"
               class="h-full w-full object-cover"
+              @error="markBroken(`mine:${a.id}`)"
             />
-            <span v-else class="grid h-full w-full place-items-center text-[11px] text-muted-foreground">无形象图</span>
+            <span v-else class="grid h-full w-full place-items-center bg-gradient-to-br from-secondary to-background">
+              <span class="grid place-items-center gap-1.5 text-center">
+                <span class="grid h-12 w-12 place-items-center rounded-full bg-background/70 text-[18px] font-semibold text-muted-foreground">{{ a.name.slice(0, 1) }}</span>
+                <span class="text-[11px] text-muted-foreground">无形象图</span>
+              </span>
+            </span>
             <span class="absolute left-1.5 top-1.5 flex flex-wrap gap-1">
               <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">{{ a.workspace_id ? '本工作台' : '全局' }}</span>
               <span v-if="a.is_default" class="rounded bg-primary/85 px-1.5 py-0.5 text-[10px] font-medium text-white">默认</span>
@@ -189,20 +207,21 @@
               <Badge v-if="!a.enabled" tone="danger">已停用</Badge>
             </div>
             <small class="truncate text-[11px] text-muted-foreground">
-              {{ driverLabel(a.driver) }} · {{ a.voice_key ? voiceLabel(a.voice_key) : '不绑定音色' }}
+              {{ a.consent ? '授权已确认' : '待确认授权' }} · {{ a.voice_key ? voiceLabel(a.voice_key) : '不绑定音色' }}
             </small>
             <small v-if="!a.driver_available" class="text-[11px] leading-snug text-amber-600">
-              驱动不可用：{{ a.driver_reason }}
+              维护中，暂不可出片（驱动由平台维护）
             </small>
             <small v-else-if="a.description" class="truncate text-[11px] text-muted-foreground">{{ a.description }}</small>
 
-            <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <div v-if="a.workspace_id" class="flex flex-wrap items-center gap-1.5 pt-0.5">
               <Button size="sm" variant="ghost" :disabled="busy === a.id" @click="startEdit(a)">编辑</Button>
               <Button size="sm" :variant="a.enabled ? 'ghost' : 'outline'" :disabled="busy === a.id" @click="toggleEnabled(a)">
                 {{ a.enabled ? '已启用' : '已停用' }}
               </Button>
               <Button size="sm" variant="destructive" :disabled="busy === a.id" @click="removeAvatar(a)">删除</Button>
             </div>
+            <p v-else class="pt-0.5 text-[11px] text-muted-foreground">平台数字人 · 只读，由管理员维护</p>
           </div>
         </article>
       </div>
@@ -223,10 +242,14 @@ useHead({ title: `数字人 · ${useAppConfig().brand.name}` });
 const workspace = useWorkspace();
 const dh = useDigitalHumans();
 const tts = useTtsVoices();
-const { avatars, drivers, defaultAvatar, loading, error } = dh;
+const { avatars, platformAvatars, defaultAvatar, loading, error } = dh;
 
 /** 形象图是后端相对路径（/digital-humans/...），要补上 /api 前缀才能被 nitro 代理 */
 const apiUrl = (p: string) => (p.startsWith('/api') ? p : `/api${p}`);
+
+/** 图片加载失败（预览图 404 / 形象图文件丢失）时回落到占位，不留破图图标 */
+const brokenImgs = reactive(new Set<string>());
+const markBroken = (key: string) => { brokenImgs.add(key); };
 
 const reload = () => dh.load(workspace.value?.id ?? '');
 onMounted(async () => {
@@ -236,12 +259,10 @@ onMounted(async () => {
 const usableAvatars = computed(() => avatars.value.filter((a) => a.enabled && a.consent));
 const globalCount = computed(() => avatars.value.filter((a) => !a.workspace_id).length);
 const localCount = computed(() => avatars.value.filter((a) => !!a.workspace_id).length);
-const unavailableDrivers = computed(() => drivers.value.filter((d) => !d.available));
 
 /** 音色下拉：走音色中心，和成片页同源 */
 const voiceOptions = computed(() => tts.selectable.value.map((v) => ({ key: v.key, label: v.label })));
 const voiceLabel = tts.voiceLabel;
-const driverLabel = dh.driverLabel;
 
 /* ---------------- 默认形象 ---------------- */
 const defaultPick = ref('');
@@ -268,7 +289,6 @@ const blank = () => ({
   gender: '',
   description: '',
   voice_key: '',
-  driver: 'local',
   consent: false,
   consent_note: '',
 });
@@ -282,15 +302,12 @@ const formOpen = ref(false);
 const saving = ref(false);
 const busy = ref('');
 
-const currentDriverSummary = computed(() => drivers.value.find((d) => d.key === form.driver)?.summary ?? '');
-
 const canSubmit = computed(() => {
   if (!form.name.trim()) return false;
   // 新增必须带图；编辑不换图可以，但记录本身得有图
   if (!editing.value && !formImage.value) return false;
   if (!form.consent) return false;
-  const d = drivers.value.find((x) => x.key === form.driver);
-  return Boolean(d?.available);
+  return true;
 });
 
 const resetImage = () => {
@@ -303,8 +320,6 @@ const resetImage = () => {
 
 const startCreate = () => {
   Object.assign(form, blank());
-  // 默认选第一个可用驱动，省得用户先撞一次「不可用」
-  form.driver = drivers.value.find((d) => d.available)?.key ?? 'local';
   editing.value = null;
   resetImage();
   formPreview.value = '';
@@ -317,7 +332,6 @@ const startEdit = (a: DigitalHuman) => {
     gender: a.gender,
     description: a.description,
     voice_key: a.voice_key,
-    driver: a.driver,
     consent: a.consent,
     consent_note: a.consent_note,
   });
@@ -358,7 +372,6 @@ const submit = async () => {
       gender: form.gender,
       description: form.description.trim(),
       voice_key: form.voice_key,
-      driver: form.driver,
       consent: form.consent,
       consent_note: form.consent_note.trim(),
     };

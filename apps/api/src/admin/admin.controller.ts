@@ -1,0 +1,118 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Put,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { AdminService, ADMIN_COOKIE, type AdminInfo } from './admin.service';
+import { AdminGuard, AdminPublic, RequirePermission } from './admin.guard';
+import { DynamicConfigService } from '../config-center/dynamic-config.service';
+
+/**
+ * 管理员后台接口（全局前缀 api 之下，即 /api/admin/*）。
+ * 类级 AdminGuard 全覆盖：除登录公开外，每个接口必须显式标注权限，
+ * 未标注默认 403（见 admin.guard.ts）。
+ */
+@Controller('admin')
+@UseGuards(AdminGuard)
+export class AdminController {
+  constructor(
+    private readonly adminService: AdminService,
+    private readonly config: DynamicConfigService,
+  ) {}
+
+  /** 管理员登录：写 httpOnly cookie admin_sid */
+  @AdminPublic()
+  @Post('auth/login')
+  login(
+    @Body() body: { username?: string; password?: string },
+    @Res({ passthrough: true }) res: any,
+  ) {
+    return this.adminService.login(body?.username ?? '', body?.password ?? '', res);
+  }
+
+  @RequirePermission()
+  @Post('auth/logout')
+  logout(@Req() req: any, @Res({ passthrough: true }) res: any) {
+    return this.adminService.logout(req.cookies?.[ADMIN_COOKIE], res);
+  }
+
+  /** 当前管理员 + 权限点 + 可见菜单（初始密码未改时也可访问，供前端引导改密） */
+  @RequirePermission()
+  @Get('auth/me')
+  me(@Req() req: any) {
+    return this.adminService.me(req.cookies?.[ADMIN_COOKIE]);
+  }
+
+  @RequirePermission()
+  @Post('auth/password')
+  changePassword(
+    @Req() req: any,
+    @Body() body: { old_password?: string; new_password?: string; oldPassword?: string; newPassword?: string },
+  ) {
+    return this.adminService.changePassword(
+      req.cookies?.[ADMIN_COOKIE],
+      body?.old_password ?? body?.oldPassword ?? '',
+      body?.new_password ?? body?.newPassword ?? '',
+    );
+  }
+
+  /* --------------------------- 动态配置中心 --------------------------- */
+
+  /** 全量配置（分组、敏感脱敏、configured / 来源标记） */
+  @RequirePermission('config:read')
+  @Get('configs')
+  listConfigs() {
+    return this.config.listForAdmin();
+  }
+
+  /** 写一项配置，body {value, reason}；key 含点分命名空间，路由 param 原样传入 */
+  @RequirePermission('config:write')
+  @Put('configs/:key')
+  setConfig(
+    @Req() req: any,
+    @Param('key') key: string,
+    @Body() body: { value?: unknown; reason?: string },
+  ) {
+    if (!body || !('value' in body)) throw new BadRequestException('缺少 value');
+    const admin = req.admin as AdminInfo;
+    const result = this.config.set(key, body.value, admin.username, body.reason ?? '');
+    // result.value 对敏感项已是掩码，可安全进审计
+    this.adminService.audit(admin.id, 'config:update', key, {
+      reason: body.reason ?? '',
+      value: result.value,
+      version: result.version,
+    });
+    return { ok: true, ...result };
+  }
+
+  @RequirePermission('config:read')
+  @Get('configs/:key/versions')
+  configVersions(@Param('key') key: string) {
+    return this.config.versions(key);
+  }
+
+  /** 回滚到指定版本，body {version}；敏感项不可回滚（版本表只存掩码） */
+  @RequirePermission('config:write')
+  @Post('configs/:key/rollback')
+  rollbackConfig(
+    @Req() req: any,
+    @Param('key') key: string,
+    @Body() body: { version?: number; reason?: string },
+  ) {
+    const admin = req.admin as AdminInfo;
+    const result = this.config.rollback(key, Number(body?.version), admin.username);
+    this.adminService.audit(admin.id, 'config:rollback', key, {
+      to_version: Number(body?.version),
+      reason: body?.reason ?? '',
+      version: result.version,
+    });
+    return { ok: true, ...result };
+  }
+}

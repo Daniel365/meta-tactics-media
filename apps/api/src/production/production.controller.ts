@@ -14,6 +14,18 @@ export class ProductionController {
     return this.svc.create(id, body);
   }
 
+  /** 生成前报价（前端按钮标注积分，与 create 实际扣分同源） */
+  @Post('quote')
+  quote(@Param('id') id: string, @Body() body: { avatar_id?: string; voice?: string; model?: string; script?: string }) {
+    return this.svc.quoteFor(id, body ?? {});
+  }
+
+  /** 取消进行中的成片任务：停渲染、状态置 cancelled、积分退回 */
+  @Post('jobs/:jobId/cancel')
+  cancel(@Param('id') id: string, @Param('jobId') jobId: string) {
+    return this.svc.cancel(id, jobId);
+  }
+
   @Get('jobs')
   list(@Param('id') id: string, @Query('content_id') contentId?: string, @Query('thread_id') threadId?: string) {
     return this.svc.list(id, contentId || threadId || undefined);

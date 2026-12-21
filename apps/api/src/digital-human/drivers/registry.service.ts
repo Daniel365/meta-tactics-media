@@ -66,8 +66,8 @@ export class DriverRegistry {
     return [
       {
         key: 'local',
-        label: '本地降级驱动',
-        summary: '形象图 + 按音量近似张嘴 + 推近 + 字幕。零外部依赖，但不是真口型模型，产物会标注降级。',
+        label: '本地形象合成驱动',
+        summary: '形象图 + 呼吸缩放 + 按音量近似张嘴 + 字幕。零外部依赖，但不是真口型模型，产物会标注「形象合成 · 非真口型驱动」。',
         available: () => this.probeLocal(),
         render: async () => ({ ok: false, error: '驱动渲染在 Python 侧执行，请走成片任务' }),
       },

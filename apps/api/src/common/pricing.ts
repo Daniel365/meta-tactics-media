@@ -10,8 +10,8 @@ export const PRICES = {
   transcription: 5,
   image: 4,
   video_cover: 4,
-  /** 数字人口播成片（占位价）。云端驱动按秒计费上线后改为「预估秒数 × 单价」预扣 */
-  digital_human: 20,
+  /** 数字人口播成片非会员价（定版：会员 15 / 非会员 18，见 MEMBER_DIGITAL_HUMAN_PRICE） */
+  digital_human: 18,
   deep_article: 4,
   ai_review: 8,
 } as const;
@@ -19,6 +19,9 @@ export const PRICES = {
 export type PriceKey = keyof typeof PRICES;
 
 export const MEMBER_PRICE = 2;
+
+/** 数字人口播成片会员价（非会员价见 PRICES.digital_human=18） */
+export const MEMBER_DIGITAL_HUMAN_PRICE = 15;
 
 export const clamp = (v: number, min: number, max: number) =>
   Math.max(min, Math.min(max, v));
@@ -114,12 +117,26 @@ export function quote(
         credits: PRICES.video_cover,
         breakdown: [{ label: '封面生图 × 1', credits: PRICES.video_cover }],
       };
-    case 'digital_human':
+    case 'digital_human': {
+      const credits = member ? MEMBER_DIGITAL_HUMAN_PRICE : PRICES.digital_human;
       return {
         kind,
-        credits: PRICES.digital_human,
-        breakdown: [{ label: '数字人口播成片 × 1', credits: PRICES.digital_human }],
+        credits,
+        breakdown: [{ label: member ? '数字人口播成片（会员价）× 1' : '数字人口播成片 × 1', credits }],
       };
+    }
+    case 'production': {
+      // 成片计价口径：数字人画面会员 15 / 非会员 18；文稿画面是本机合成，不扣积分。
+      if (params.avatar) {
+        const credits = member ? MEMBER_DIGITAL_HUMAN_PRICE : PRICES.digital_human;
+        return {
+          kind,
+          credits,
+          breakdown: [{ label: member ? '数字人口播成片（会员价）× 1' : '数字人口播成片 × 1', credits }],
+        };
+      }
+      return { kind, credits: 0, breakdown: [{ label: '文稿画面本机合成，不扣积分', credits: 0 }] };
+    }
     case 'ai_review':
       return {
         kind,

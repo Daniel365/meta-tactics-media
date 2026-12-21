@@ -8,16 +8,13 @@
     <!-- 搜索：直接读写共享 keyword -->
     <section class="grid gap-1.5">
       <Label label="搜索" />
-      <div class="relative">
-        <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/60" />
-        <Input
-          :model-value="filters.keyword"
-          class="h-8 bg-card pl-8 text-[12.5px]"
-          placeholder="搜索标题、作者、关键词（含历史）"
-          data-testid="drawer-keyword"
-          @update:model-value="setField('keyword', String($event))"
-        />
-      </div>
+      <SearchBox
+        :model-value="filters.keyword"
+        size="sm"
+        placeholder="搜索标题、作者、关键词（含历史）"
+        test-id="drawer-keyword"
+        @update:model-value="setField('keyword', String($event))"
+      />
     </section>
 
     <!-- 选题 / 内容来源 / 类型 -->
@@ -111,7 +108,6 @@
 </template>
 
 <script setup lang="ts">
-import { Search } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import {
   DAYS_OPTIONS,

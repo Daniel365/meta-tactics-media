@@ -117,7 +117,7 @@
               <code class="truncate font-mono text-[11.5px] text-muted-foreground">{{ v.key }}</code>
               <small v-if="v.description" class="text-[11px] text-muted-foreground">{{ v.description }}</small>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div v-if="v.workspace_id" class="flex flex-wrap items-center gap-1.5">
               <Button
                 size="sm"
                 :variant="v.enabled ? 'ghost' : 'outline'"
@@ -129,6 +129,7 @@
               <Button size="sm" variant="ghost" :disabled="busy === v.id" @click="startEdit(v)">编辑</Button>
               <Button size="sm" variant="destructive" :disabled="busy === v.id" @click="removeVoice(v)">删除</Button>
             </div>
+            <Badge v-else tone="muted">平台音色 · 只读</Badge>
           </div>
           <small v-if="v.enabled && v.key === defaultVoice.key" class="text-[11px] text-muted-foreground">
             新建成片任务会默认用这个音色。

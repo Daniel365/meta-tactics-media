@@ -1,5 +1,5 @@
 import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { StorageService } from '../storage/storage.service';
+import { StorageService, DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
@@ -1232,6 +1232,10 @@ export class SourcesService {
     return { ...quote('collection', { keywords: kw, platforms: pf }), rules: r };
   }
 
+  private isDemoWorkspace(workspaceId: string) {
+    return workspaceId === DEMO_WORKSPACE_ID;
+  }
+
   collect(workspaceId: string, body: { keywords?: number; platforms?: number; words?: string[] }) {
     const r = this.rules(workspaceId);
     const words = (body.words?.length ? body.words : r.keywords).slice(0, 8);
@@ -1249,6 +1253,11 @@ export class SourcesService {
           Array.isArray(r.platforms) && r.platforms.length ? r.platforms : platformsFor('sources').map((p) => p.key),
         );
         const allowDouyin = allowed.has('douyin');
+        let failReason = !this.gateway.configured
+          ? '未配置真实采集通道'
+          : !allowDouyin
+            ? '当前规则未开放抖音真实采集通道'
+            : '采集通道未返回作品';
         if (this.gateway.configured && allowDouyin) {
           try {
             // 采集统一走 gateway 的「热榜出词 → 逐词搜 → 去重」组合场景（§5.3）
@@ -1263,12 +1272,22 @@ export class SourcesService {
               };
             }
           } catch (e) {
-            this.logger.warn(`选题雷达 gateway 采集失败，回退种子: ${(e as Error).message}`);
+            failReason = (e as Error).message;
+            this.logger.warn(`选题雷达 gateway 采集失败: ${failReason}`);
           }
         }
-        const added = this.ensureSeed(workspaceId, true, allowed).filter((row: any) => allowed.has(row.platform));
-        const total = this.ensureSeed(workspaceId, false, allowed).filter((row: any) => allowed.has(row.platform)).length;
-        return { added: added.length, total, rules: r, words, adapter: this.gateway.configured ? 'genesis_gateway' : 'seed_fixture' };
+        // 离线种子只服务演示工作台；真实账号采不到就如实返回 0 条，不灌演示数据
+        if (this.isDemoWorkspace(workspaceId)) {
+          const added = this.ensureSeed(workspaceId, true, allowed).filter((row: any) => allowed.has(row.platform));
+          const total = this.ensureSeed(workspaceId, false, allowed).filter((row: any) => allowed.has(row.platform)).length;
+          return { added: added.length, total, rules: r, words, adapter: 'seed_fixture' };
+        }
+        const total = this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0;
+        return {
+          added: 0, total, rules: r, words,
+          adapter: this.gateway.configured ? 'genesis_gateway' : 'none',
+          degraded: true, reason: failReason,
+        };
       },
     });
     return { job_id: job.id, credits: q.credits, breakdown: q.breakdown, rules: r, words };
@@ -1325,8 +1344,8 @@ export class SourcesService {
 
   private async realRows(workspaceId: string) {
     // 不再每次翻页都触发网关采集（§5.3）：真实采集只在 collect 任务里调 gateway，
-    // 这里只做本地同步（种子 + 视频情报补素材）。
-    this.ensureSeed(workspaceId);
+    // 这里只做本地同步（演示种子 + 本工作台视频情报补素材）。
+    if (this.isDemoWorkspace(workspaceId)) this.ensureSeed(workspaceId);
     try {
       this.syncFromVideoIntel(workspaceId);
     } catch (e) {
@@ -1339,6 +1358,8 @@ export class SourcesService {
 
   private ensureSeed(workspaceId: string, force = false, allowed?: Set<string>) {
     const existing = this.db.all('SELECT * FROM sources WHERE workspace_id = ?', workspaceId);
+    // 假素材只是演示工作台的空白态垫片，真实账号永远不铺
+    if (!this.isDemoWorkspace(workspaceId)) return existing;
     if (existing.length && !force) return existing;
     const platforms = Object.keys(SEED_TITLES).filter((p) => !allowed || allowed.has(p));
     const seedPlatforms = force ? platforms.slice(0, 2) : platforms;

@@ -2,15 +2,16 @@
  * VoiceInput 独立组件专项验收 —— ego-browser 真机驱动
  * 用法: ego-browser nodejs < e2e/voice-input-component-spec.mjs
  *
- * 覆盖用户 m00879 四点：
- *   C1 全局搜索 Dialog 输入框：长按实时回填 + 松手定稿，多次连续不吞字不重复（真机 pointer）
- *   C2 实时转写：按住期间出现增量文字（不是"正在听…"卡 3 秒）
+ * 覆盖：
+ *   C1  全局搜索 Dialog 输入框：统一 SearchBox（无 smart/无 AI），语音默认关闭，autofocus + 占位正确
+ *   C1b 语音开关默认关→开→录音写回搜索框→再关（SearchBox voice prop）
+ *   C2  搜索框输入 + 一键清空 + 回车跳转
  *   C3 AI 助手 CopilotComposer：语音转写填入草稿，不自动发送
  *   C4 组件实例隔离/coordinator：一个录音时另一个不能同时持有麦克风
  *   C5 真机 MediaRecorder.start 不 mock（§9 铁律）
  */
-const API = 'http://127.0.0.1:3101';
-const WEB = 'http://127.0.0.1:3100';
+const API = 'http://localhost:3101';
+const WEB = 'http://localhost:3100';
 const task = await taskSpace('voice-input-comp-' + Date.now());
 const page = task.page('p1');
 const results = [];
@@ -23,14 +24,19 @@ async function run(id, title, fn) {
 function ok(cond, msg) { if (!cond) throw new Error(msg); }
 
 async function login() {
+  // 用一个已建好工作台的测试账号：新注册账号停在「选择工作台」页，Copilot 语音键不渲染。
   const r = await fetch(`${API}/api/auth/login`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email: 'demo@metadream.local' }),
+    body: JSON.stringify({ email: 'search.test.1221@studio.example', password: 'searchtest123' }),
   });
   sid = (await r.json()).sid;
-  ok(sid, 'demo 登录未拿到 sid');
+  ok(sid, '测试账号登录未拿到 sid');
+  // 先落地到目标域再注入 cookie，否则 about:blank 上注入的 sid 在后续导航里不生效。
+  await page.goto(WEB + '/today', { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.cdp('Network.enable');
-  await page.cdp('Network.setCookie', { name: 'sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
+  await page.cdp('Network.setCookie', { name: 'sid', value: sid, url: WEB + '/', httpOnly: true });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(600);
 }
 
 /** 注入 fake MediaRecorder（吐 blob）+ mock /ai/transcribe 按队列返回文本；保留 getUserMedia 真轨道用于 C5 */
@@ -88,7 +94,7 @@ async function openSearchDialog() {
   ok(sb, '搜索按钮不存在');
   await page.mouse.click(sb.x, sb.y);
   await page.waitForTimeout(700);
-  ok(await page.evaluate(() => !!document.querySelector('[data-smart-input-id="global.search"]')), '搜索 Dialog 未打开');
+  ok(await page.evaluate(() => !!document.querySelector('[data-testid="global-search-input"]')), '搜索 Dialog 未打开');
 }
 
 async function micBox(testId) {
@@ -100,41 +106,73 @@ async function micBox(testId) {
   }, testId);
 }
 
-console.log('\n===== C1/C2 搜索框：长按实时回填 + 松手定稿 + 多次连续不吞字 =====');
+console.log('\n===== C1/C1b/C2 搜索框：统一 SearchBox，语音默认关闭、开关可开 =====');
 await login();
 await openSearchDialog();
-await installEngine(['搜', '搜索抖', '搜索抖音爆', '搜索抖音爆款', '抖音', '抖音爆款']);
-for (let round = 1; round <= 2; round++) {
-  await page.evaluate(() => {
-    const el = document.querySelector('[data-smart-input-id="global.search"]');
-    if (el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+await run('C1', '搜索 Dialog 输入框为统一 SearchBox（语音默认关闭 / 无 smart），autofocus + 占位正确', async () => {
+  const s = await page.evaluate(() => {
+    const inp = document.querySelector('[data-testid="global-search-input"]');
+    const wrap = inp?.parentElement;
+    return {
+      found: !!inp,
+      placeholder: inp?.getAttribute('placeholder') ?? '',
+      recBtn: !!wrap?.querySelector('[data-testid="input-voice-btn"]'),
+      voiceToggle: !!wrap?.querySelector('[data-testid="search-voice-toggle-on"]'),
+      smartId: inp?.getAttribute('data-smart-input-id') ?? null,
+      focused: document.activeElement === inp,
+    };
   });
-  const box = await micBox('input-voice-btn');
-  ok(box, `R${round} 搜索框语音键不存在`);
-  await page.mouse.move(box.x, box.y);
-  await page.mouse.down();
-  await page.waitForTimeout(2000); // > FIRST_PARTIAL_MS(1200) + 转写返回，应出 incremental
-  const mid = await page.evaluate(() => ({
-    val: document.querySelector('[data-smart-input-id="global.search"]')?.value ?? '',
-    live: document.querySelector('[data-testid="input-voice-live"]')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
-    posts: window.__vlog.posts,
+  ok(s.found, '搜索输入框不存在');
+  ok(s.focused, '搜索输入框未 autofocus');
+  ok(s.placeholder === '标题、正文关键词或作者', `占位不符: ${s.placeholder}`);
+  ok(s.voiceToggle, '语音开关未渲染（应在全局弹窗提供）');
+  ok(!s.recBtn, '语音默认应为关闭态，不应挂载录音键');
+  ok(!s.smartId, '搜索框仍在用 smart Input');
+});
+await run('C1b', '语音开关默认关→开→转写写回搜索框→再关', async () => {
+  await installEngine(['语音搜一下']);
+  await page.click('css=[data-testid="search-voice-toggle-on"]');
+  await page.waitForTimeout(300);
+  const opened = await page.evaluate(() => ({
+    rec: !!document.querySelector('[data-testid="input-voice-btn"]'),
+    off: !!document.querySelector('[data-testid="search-voice-toggle-off"]'),
+    on: !!document.querySelector('[data-testid="search-voice-toggle-on"]'),
   }));
-  await run(`C2-R${round}`, 'R' + round + ' 长按期间出现增量文字（非卡死占位）', () => {
-    ok(mid.posts >= 1, `未发起 partial 转写: ${JSON.stringify(mid)}`);
-    ok(mid.val.length > 0 && mid.live.length > 0, `实时文字未上屏: ${JSON.stringify(mid)}`);
+  ok(opened.rec, '打开后录音键未出现');
+  ok(opened.off && !opened.on, '打开后开关状态未切换到关闭按钮');
+  // tap-toggle：第一次点开始录音，第二次点结束定稿并写回
+  await page.click('css=[data-testid="input-voice-btn"]');
+  await page.waitForTimeout(500);
+  await page.click('css=[data-testid="input-voice-btn"]');
+  await page.waitForTimeout(700);
+  const val = await page.evaluate(() => document.querySelector('[data-testid="global-search-input"]')?.value ?? '');
+  ok(val.includes('语音搜一下'), `转写未写回搜索框: ${val}`);
+  await page.click('css=[data-testid="search-voice-toggle-off"]');
+  await page.waitForTimeout(200);
+  const closed = await page.evaluate(() => !!document.querySelector('[data-testid="input-voice-btn"]'));
+  ok(!closed, '关闭后录音键仍在');
+  // 复位输入，避免影响 C2
+  await page.fill('css=[data-testid="global-search-input"]', '');
+});
+await run('C2', '搜索框输入 + 一键清空 + 回车跳转', async () => {
+  await page.fill('css=[data-testid="global-search-input"]', '抖音爆款');
+  await page.waitForTimeout(200);
+  const s = await page.evaluate(() => {
+    const inp = document.querySelector('[data-testid="global-search-input"]');
+    return { val: inp?.value ?? '', clear: !!inp?.parentElement.querySelector('button[aria-label="清空搜索"]') };
   });
-  await page.mouse.up();
+  ok(s.val === '抖音爆款', `输入未回填: ${JSON.stringify(s)}`);
+  ok(s.clear, '一键清空按钮未出现');
+  await page.click('css=[data-testid="global-search-input"] + button');
+  await page.waitForTimeout(200);
+  const cleared = await page.evaluate(() => document.querySelector('[data-testid="global-search-input"]')?.value ?? 'x');
+  ok(cleared === '', `清空失败: ${cleared}`);
+  await page.fill('css=[data-testid="global-search-input"]', 'DeepSeek');
+  await page.keyboard.press('Enter');
   await page.waitForTimeout(900);
-  const after = await page.evaluate(() => ({
-    val: document.querySelector('[data-smart-input-id="global.search"]')?.value ?? '',
-    live: document.querySelector('[data-testid="input-voice-live"]')?.textContent ?? '',
-  }));
-  await run(`C1-R${round}`, 'R' + round + ' 松手定稿：文本回填且不重复不吞字', () => {
-    ok(after.val.length > 0, `定稿文本未回填: ${JSON.stringify(after)}`);
-    ok(!after.live, `定稿后浮层未消失: ${JSON.stringify(after)}`);
-    ok(!after.val.includes(after.val + after.val), `文本重复: ${JSON.stringify(after)}`);
-  });
-}
+  const url = await page.evaluate(() => location.href);
+  ok(url.includes('/sources?q=DeepSeek'), `回车未跳转: ${url}`);
+});
 
 console.log('\n===== C3 AI 助手 CopilotComposer 语音转写填入草稿 =====');
 await run('C3', 'Copilot 输入框语音转写填入草稿、不自动发送', async () => {

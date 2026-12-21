@@ -69,26 +69,23 @@ export class VideoIntelService implements OnModuleInit {
     // ConfigService 由全局 SystemModule 导出，仅回滚路径实例化旧适配器时用得到。
     this.gatewayReady = this.gateway.configured;
     // 通道优先级只在 channels() 里排一次；这里只把启动时的配置情况打进日志
-    this.logger.log(`采集通道: 自建网关 ${this.gatewayReady ? 'on' : 'off'} · 种子常备`);
+    this.logger.log(`采集通道: 自建网关 ${this.gatewayReady ? 'on' : 'off'} · 种子仅演示工作台`);
   }
 
   async onModuleInit() {
     // StorageService.onModuleInit 先于本模块执行，此时 db 已就绪
-    // 每个工作台各自一份情报库：新建的台子下次启动也会补上种子
-    const all = (this.db.all('SELECT id FROM workspaces') as any[]).map((w) => w.id);
-    for (const ws of all) {
-      try {
-        this.ensureSeedMeta(ws);
-      } catch (e) {
-        this.logger.warn(`种子初始化失败(${ws}): ${(e as Error).message}`);
-      }
+    // 演示快照只属于演示工作台；真实账号保持自己的数据，不能拿同一批种子充数
+    try {
+      this.ensureSeedMeta(DEMO_WORKSPACE_ID);
+    } catch (e) {
+      this.logger.warn(`演示种子初始化失败: ${(e as Error).message}`);
     }
     // 启动采集默认关闭：dev 模式下 tsc --watch 每次编译成功就重启，
     // 而这条路径每跑一次约 16 条 × $0.00499 ≈ $0.08，重启 60 次就能烧光 $5 月额度。
     // 需要预热库存时显式设 VIDEO_INTEL_AUTO_FETCH=on。
     const autoFetch = /^(on|1|true|yes)$/i.test(process.env.VIDEO_INTEL_AUTO_FETCH ?? '');
     // 启动预热同样走统一通道：配了哪条真实通道就用哪条，没配就只同步上游库存
-    const startup = this.pickChannel();
+    const startup = this.pickChannel(true);
     const paid = startup.name !== 'seed_fixture';
     if (paid && !autoFetch) {
       this.logger.log(`启动采集已跳过（VIDEO_INTEL_AUTO_FETCH 未开启，避免每次重启消耗 ${startup.name} 额度）`);
@@ -108,8 +105,14 @@ export class VideoIntelService implements OnModuleInit {
     // 旧上游直连同步已移除（§5.2）：真实采集统一经 genesis-gateway。
   }
 
-  /** 给某个工作台铺种子：关键词、对标账号、首批热门视频 */
+  /** 演示工作台才铺离线快照；真实账号的新库保持为空，等待自己的真实采集 */
+  private isDemoWorkspace(ws: string) {
+    return ws === DEMO_WORKSPACE_ID;
+  }
+
+  /** 给演示工作台铺种子：关键词、对标账号、首批热门视频 */
   ensureSeedMeta(ws: string) {
+    if (!this.isDemoWorkspace(ws)) return;
     if (!this.db.get('SELECT id FROM video_intel_keywords WHERE workspace_id=? LIMIT 1', ws)) {
       for (const k of this.seed.keywords()) {
         this.db.run(
@@ -223,9 +226,9 @@ export class VideoIntelService implements OnModuleInit {
   }
 
   feed(ws: string) {
-    // 新工作台第一次打开情报页时按需铺种子，避免「新建后一片空白」
+    // 仅演示工作台首次打开时按需铺离线种子；真实账号空库就如实展示空态
     try {
-      if (!this.db.get('SELECT id FROM video_intel_keywords WHERE workspace_id=? LIMIT 1', ws)) {
+      if (this.isDemoWorkspace(ws) && !this.db.get('SELECT id FROM video_intel_keywords WHERE workspace_id=? LIMIT 1', ws)) {
         this.ensureSeedMeta(ws);
       }
     } catch (e) {
@@ -235,7 +238,7 @@ export class VideoIntelService implements OnModuleInit {
     const items = rows.map((r) => this.rowToItem(r));
     // 最新一条数据的抓取时间；空库时给 null，前端据此显示「暂无数据」而不是伪造时间
     const latestFetchedAt = (rows[0] as any)?.fetched_at ?? null;
-    const status = this.channelStatus();
+    const status = this.channelStatus(this.isDemoWorkspace(ws));
     const bySource = (s: string) => items.filter((v) => v.source === s);
     const keyword_groups: Record<string, any[]> = {};
     for (const v of items.filter((x) => x.source === 'keyword')) {
@@ -274,7 +277,7 @@ export class VideoIntelService implements OnModuleInit {
    * 旧多通道（tikhub / apify_douyin）的回滚分支已删除：数据源统一由 gateway 决定，
    * 本仓不再持有任何私有采集凭据与实现。
    */
-  private channels(platform: Platform = 'douyin'): ChannelSpec[] {
+  private channels(platform: Platform = 'douyin', allowFixture = false): ChannelSpec[] {
     const list: ChannelSpec[] = [];
     // 用实时判断而不是构造期快照：ConfigService 依赖 db，而 db 的初始化时机
     // 晚于本服务构造，构造期读到的 key 可能是空的，通道就再也注册不上了。
@@ -354,7 +357,10 @@ export class VideoIntelService implements OnModuleInit {
     }
     list.push({
       name: 'seed_fixture',
-      health: { available: true },
+      // 离线快照只服务演示工作台；真实账号不能把演示数据当成本账号采集结果
+      health: allowFixture
+        ? { available: true }
+        : { available: false, reason: '演示离线快照仅用于演示工作台，不参与真实账号采集' },
       run: {
         hot: (max) => this.seed.fetchHotBoard(max),
         keywords: (kws, max) => this.seed.fetchByKeywords(kws, max),
@@ -370,15 +376,15 @@ export class VideoIntelService implements OnModuleInit {
    * 不能只看 token 非空：额度耗尽后 token 还在，但每次请求都必然 403，
    * 所以判可用性一律走 health()。
    */
-  private pickChannel(): ChannelSpec {
-    const all = this.channels();
+  private pickChannel(allowFixture = false): ChannelSpec {
+    const all = this.channels('douyin', allowFixture);
     return all.find((c) => c.health.available) ?? all[all.length - 1];
   }
 
   /** 对外暴露的通道状态，供 feed 与状态展示消费 */
-  private channelStatus() {
-    const all = this.channels();
-    const active = this.pickChannel();
+  private channelStatus(allowFixture = false) {
+    const all = this.channels('douyin', allowFixture);
+    const active = this.pickChannel(allowFixture);
     const reasons = all
       .filter((c) => !c.health.available && c.health.reason)
       .map((c) => `${c.name}：${c.health.reason}`);
@@ -422,7 +428,8 @@ export class VideoIntelService implements OnModuleInit {
         // 但**不能无条件放开**：能力面声明了不代表上游真支持那个场景。
         // 比如 works 目前只有小红书有、comments 只有 YouTube 有。
         // 所以每个场景单独给它能覆盖的平台，而不是一把 '*' 铺开。
-        const legacy = this.channels(platform);
+        const allowFixture = this.isDemoWorkspace(ws);
+        const legacy = this.channels(platform, allowFixture);
         const bridged = legacy.map((ch) =>
           fromLegacy(ch, {
             costPerCall: ch.name === 'apify_douyin' ? 0.04 : 0,
@@ -453,7 +460,7 @@ export class VideoIntelService implements OnModuleInit {
           // 全部通道都不可用：如实返回降级，不伪造条目——库存数据仍然可用。
           const reason = (e as Error).message;
           this.logger.warn(`采集降级：${reason}`);
-          return { added: 0, total: 0, degraded: true, channel: this.pickChannel().name, reason };
+          return { added: 0, total: 0, degraded: true, channel: this.pickChannel(allowFixture).name, reason };
         }
       },
     });

@@ -5,7 +5,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { dropLegacyTables } from './drop-legacy-tables';
 
-const SCHEMA = `
+/** 全量建表 DDL（导出供自检/迁移脚本在内存库上复用同一份 schema） */
+export const SCHEMA = `
 PRAGMA journal_mode = WAL;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -14,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT,
   name TEXT,
   wechat_openid TEXT,
+  status TEXT DEFAULT 'active',
   created_at TEXT
 );
 
@@ -63,7 +65,11 @@ CREATE TABLE IF NOT EXISTS balances (
   user_id TEXT PRIMARY KEY,
   credits INTEGER DEFAULT 0,
   member_sku TEXT,
-  member_expires_at TEXT
+  member_expires_at TEXT,
+  frozen_credits INTEGER DEFAULT 0,
+  total_topup INTEGER DEFAULT 0,
+  total_spent INTEGER DEFAULT 0,
+  member_started_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS ledger (
@@ -75,7 +81,8 @@ CREATE TABLE IF NOT EXISTS ledger (
   label TEXT,
   delta INTEGER,
   balance_after INTEGER,
-  created_at TEXT
+  created_at TEXT,
+  snapshot_json TEXT DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS products (
@@ -88,9 +95,15 @@ CREATE TABLE IF NOT EXISTS products (
   enabled INTEGER DEFAULT 1,
   sort_order INTEGER DEFAULT 0,
   badge TEXT DEFAULT '',
-  highlight INTEGER DEFAULT 0
+  highlight INTEGER DEFAULT 0,
+  original_amount_fen INTEGER,
+  description TEXT DEFAULT ''
 );
 
+-- 订单：支付事实源。source 区分会员/积分/兑换/后台赠送/活动，
+-- type 区分正常单/补录单/赠送单；商品与邀请人在建单时快照锁定，
+-- 事后改套餐/规则不影响存量订单。状态机：
+-- pending -> paid -> refunding -> refunded/partial_refunded；pending -> closed/failed
 CREATE TABLE IF NOT EXISTS orders (
   id TEXT PRIMARY KEY,
   user_id TEXT,
@@ -99,8 +112,25 @@ CREATE TABLE IF NOT EXISTS orders (
   credits INTEGER,
   status TEXT,
   created_at TEXT,
-  paid_at TEXT
+  paid_at TEXT,
+  order_no TEXT,
+  source TEXT DEFAULT 'credits_topup',
+  type TEXT DEFAULT 'normal',
+  channel TEXT,
+  channel_trade_no TEXT,
+  payable_fen INTEGER,
+  paid_fen INTEGER,
+  discount_fen INTEGER DEFAULT 0,
+  refund_fen INTEGER DEFAULT 0,
+  inviter_id TEXT,
+  snapshot_json TEXT DEFAULT '{}',
+  workspace_id TEXT,
+  closed_at TEXT,
+  expires_at TEXT,
+  fulfilled_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_orders_user_status ON orders(user_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS referral_codes (
   code TEXT PRIMARY KEY,
@@ -127,8 +157,281 @@ CREATE TABLE IF NOT EXISTS commissions (
   status TEXT,
   frozen_until TEXT,
   settled_at TEXT,
+  created_at TEXT,
+  settled_amount_fen INTEGER DEFAULT 0,
+  settlement_batch_id TEXT,
+  reversed_by TEXT,
+  rule_snapshot_json TEXT DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_commissions_inviter_status ON commissions(inviter_id, status);
+CREATE INDEX IF NOT EXISTS idx_commissions_order ON commissions(order_id);
+CREATE INDEX IF NOT EXISTS idx_referrals_invitee ON referrals(invitee_id);
+
+-- 动态配置中心：运行时参数（支付商户、返佣比例、域名、开关等）后台维护、热生效。
+-- 敏感值 AES-256-GCM 加密存 value（enc:v1: 前缀），主密钥只在启动 env。
+CREATE TABLE IF NOT EXISTS system_configs (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT '',
+  encrypted INTEGER NOT NULL DEFAULT 0,
+  type TEXT NOT NULL DEFAULT 'string',
+  component TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT,
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS system_config_versions (
+  id TEXT PRIMARY KEY,
+  config_key TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  old_value TEXT,
+  new_value TEXT,
+  encrypted INTEGER NOT NULL DEFAULT 0,
+  reason TEXT DEFAULT '',
+  updated_by TEXT,
   created_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_scv_key_version ON system_config_versions(config_key, version DESC);
+
+-- 管理员体系：与前台用户分离。RBAC 菜单表模型（目录/菜单/按钮/接口一表，
+-- permission 路径式标识支持通配），角色勾选菜单组装权限。
+CREATE TABLE IF NOT EXISTS admin_users (
+  id TEXT PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  role_code TEXT NOT NULL DEFAULT 'operator',
+  status TEXT NOT NULL DEFAULT 'active',
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  last_login_at TEXT,
+  created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS admin_roles (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS admin_menus (
+  id TEXT PRIMARY KEY,
+  parent_id TEXT DEFAULT '',
+  type INTEGER NOT NULL DEFAULT 2,
+  name TEXT NOT NULL,
+  path TEXT DEFAULT '',
+  permission TEXT DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  visible INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS admin_role_menus (
+  role_code TEXT NOT NULL,
+  menu_id TEXT NOT NULL,
+  PRIMARY KEY (role_code, menu_id)
+);
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  sid TEXT PRIMARY KEY,
+  admin_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id TEXT PRIMARY KEY,
+  admin_id TEXT,
+  action TEXT,
+  target TEXT,
+  detail TEXT DEFAULT '',
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs(created_at DESC);
+
+-- 支付事件日志：回调/查单原始报文（脱敏截断），对账与排障用
+CREATE TABLE IF NOT EXISTS payment_events (
+  id TEXT PRIMARY KEY,
+  order_no TEXT,
+  channel TEXT,
+  event_type TEXT,
+  payload TEXT DEFAULT '',
+  verified INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_payment_events_order ON payment_events(order_no, created_at DESC);
+
+-- 会员开通/续费历史
+CREATE TABLE IF NOT EXISTS membership_history (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  sku TEXT,
+  order_id TEXT,
+  started_at TEXT,
+  expires_at TEXT,
+  source TEXT DEFAULT 'order',
+  created_at TEXT
+);
+
+-- 后台管理第二批：权益模板/版本/绑定、扣分表、兑换码、结算批次、
+-- meta-tactics-gateway 网关资产缓存与场景映射、用户资产审核。
+-- 权益模板是可复用定义，product_benefits 决定挂到哪个商品，
+-- 发布时把模板+绑定快照进 benefit_template_versions，可回滚。
+CREATE TABLE IF NOT EXISTS benefit_templates (
+  id TEXT PRIMARY KEY,
+  code TEXT UNIQUE,
+  name TEXT,
+  type TEXT,
+  value_kind TEXT,
+  config_json TEXT DEFAULT '{}',
+  enabled INTEGER DEFAULT 1,
+  sort_order INTEGER DEFAULT 0,
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS benefit_template_versions (
+  id TEXT PRIMARY KEY,
+  template_id TEXT,
+  version INTEGER,
+  config_json TEXT DEFAULT '{}',
+  published_by TEXT,
+  published_at TEXT,
+  note TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_benefit_versions_template ON benefit_template_versions(template_id, version DESC);
+CREATE TABLE IF NOT EXISTS product_benefits (
+  product_sku TEXT,
+  benefit_id TEXT,
+  sort_order INTEGER DEFAULT 0,
+  PRIMARY KEY (product_sku, benefit_id)
+);
+-- 扣分表：后台可维护的功能单价（积分），与 api/common/pricing.ts 现价对齐种子；
+-- formula_json 描述计价公式（固定/按块/按条封顶等），pricing 接入时以此为准。
+CREATE TABLE IF NOT EXISTS feature_prices (
+  feature_key TEXT PRIMARY KEY,
+  label TEXT,
+  base_price INTEGER DEFAULT 0,
+  member_price INTEGER,
+  unit TEXT DEFAULT '次',
+  formula_json TEXT DEFAULT '{}',
+  refund_on_fail INTEGER DEFAULT 1,
+  show_in_table INTEGER DEFAULT 1,
+  sort_order INTEGER DEFAULT 0,
+  enabled INTEGER DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS coupon_batches (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  type TEXT,
+  value INTEGER DEFAULT 0,
+  total_count INTEGER DEFAULT 0,
+  used_count INTEGER DEFAULT 0,
+  valid_from TEXT,
+  valid_to TEXT,
+  status TEXT DEFAULT 'active',
+  created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS coupons (
+  id TEXT PRIMARY KEY,
+  batch_id TEXT,
+  code TEXT UNIQUE,
+  status TEXT DEFAULT 'unused',
+  user_id TEXT,
+  used_at TEXT,
+  expires_at TEXT,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_coupons_batch_status ON coupons(batch_id, status);
+-- 佣金结算批次：汇总 available 佣金锁定（commissions.settlement_batch_id），
+-- 审批后打款标记 settled；period 为结算期如 2026-12。
+CREATE TABLE IF NOT EXISTS settlement_batches (
+  id TEXT PRIMARY KEY,
+  period TEXT,
+  total_fen INTEGER DEFAULT 0,
+  commission_count INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'pending_approval',
+  approved_by TEXT,
+  paid_at TEXT,
+  payout_method TEXT,
+  payout_ref TEXT,
+  created_by TEXT,
+  created_at TEXT
+);
+-- meta-tactics-gateway 资产目录缓存：同步 /v1/models、/v1/voices、
+-- /v1/digital-humans 落表，kind=model/voice/digital_human。
+CREATE TABLE IF NOT EXISTS gateway_assets (
+  id TEXT PRIMARY KEY,
+  kind TEXT,
+  external_id TEXT,
+  name TEXT,
+  provider TEXT,
+  capabilities_json TEXT DEFAULT '{}',
+  status TEXT DEFAULT 'active',
+  synced_at TEXT,
+  -- 网关衔接：multiplier 旗舰判定（>=2 扣分×档位系数）、cost_hint_fen 内部成本提示（分）、
+  -- basic 非会员基础库标记、preview_url/meta_json 音色与数字人扩展字段、stale_since 目录消失时间
+  multiplier REAL DEFAULT 1,
+  cost_hint_fen INTEGER,
+  basic INTEGER DEFAULT 0,
+  preview_url TEXT,
+  meta_json TEXT DEFAULT '{}',
+  stale_since TEXT,
+  UNIQUE(kind, external_id)
+);
+-- 网关目录同步状态：每端点 ETag/版本，304 增量不更新
+CREATE TABLE IF NOT EXISTS gateway_sync_state (
+  endpoint TEXT PRIMARY KEY,
+  kind TEXT,
+  etag TEXT,
+  version TEXT,
+  generated_at TEXT,
+  last_checked_at TEXT,
+  last_synced_at TEXT,
+  last_status TEXT,
+  last_error TEXT,
+  item_count INTEGER DEFAULT 0
+);
+-- 月额度：数字人分钟 / TTS 字数按月（UTC YYYY-MM）累计，reservations 按任务幂等扣/退
+CREATE TABLE IF NOT EXISTS quota_usage (
+  user_id TEXT,
+  quota_key TEXT,
+  period TEXT,
+  used INTEGER DEFAULT 0,
+  updated_at TEXT,
+  PRIMARY KEY (user_id, quota_key, period)
+);
+CREATE TABLE IF NOT EXISTS quota_reservations (
+  reference TEXT,
+  quota_key TEXT,
+  user_id TEXT,
+  period TEXT,
+  amount INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'charged',
+  label TEXT DEFAULT '',
+  created_at TEXT,
+  updated_at TEXT,
+  PRIMARY KEY (reference, quota_key)
+);
+CREATE INDEX IF NOT EXISTS idx_gateway_assets_kind ON gateway_assets(kind, status);
+-- 场景到网关资产的映射：writing/cover/production/tts 等场景的默认资产、
+-- 允许清单与场景定价，后台维护，运行时选模型/音色/数字人时读取。
+CREATE TABLE IF NOT EXISTS gateway_scene_mappings (
+  scene TEXT PRIMARY KEY,
+  asset_kind TEXT,
+  default_external_id TEXT,
+  allowlist_json TEXT DEFAULT '[]',
+  pricing_json TEXT DEFAULT '{}',
+  updated_at TEXT,
+  -- 模型档位系数覆盖：NULL = 按资产 multiplier 推导（>=2 为 2，否则 1），后台可改
+  tier_coefficient REAL
+);
+-- 用户自有资产（形象/音色等）：owner 上传后待审核，consent_json 存授权同意记录，
+-- review_json 存审核动作/原因/审核人。
+CREATE TABLE IF NOT EXISTS user_assets (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT,
+  kind TEXT,
+  name TEXT,
+  file_refs_json TEXT DEFAULT '[]',
+  status TEXT DEFAULT 'pending',
+  consent_json TEXT DEFAULT '{}',
+  review_json TEXT DEFAULT '{}',
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_user_assets_status ON user_assets(status, kind);
 
 CREATE TABLE IF NOT EXISTS sources (
   id TEXT PRIMARY KEY,
@@ -151,7 +454,9 @@ CREATE TABLE IF NOT EXISTS sources (
   collects INTEGER,
   comments INTEGER,
   shares INTEGER,
-  plays INTEGER
+  plays INTEGER,
+  -- 素材库自己的收藏位：与选题页的 saved（采用/收藏选题）语义分开，互不影响
+  library_favorite INTEGER DEFAULT 0
 );
 
 -- 选题卡的「文案分析 / 选题拆解」结果。
@@ -252,6 +557,31 @@ CREATE TABLE IF NOT EXISTS content_progress (
 );
 CREATE INDEX IF NOT EXISTS idx_cp_scan ON content_progress(workspace_id, state, stage);
 
+-- 成稿草稿跨设备同步（B5）：表单状态 JSON，按线一条，条件 upsert 取较新
+CREATE TABLE IF NOT EXISTS content_drafts (
+  content_id   TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  payload      TEXT NOT NULL DEFAULT '{}',
+  updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cd_ws ON content_drafts(workspace_id);
+
+-- 稿件版本快照（#11）：一行 = 某条线某次保存的标题/正文，历史抽屉按线查。
+-- 写入在 content.repository 的 insertContent/updateContent（去重、保留最近 50 版）。
+CREATE TABLE IF NOT EXISTS content_versions (
+  id           TEXT PRIMARY KEY,
+  content_id   TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  version_no   INTEGER NOT NULL,
+  title        TEXT NOT NULL DEFAULT '',
+  body         TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL DEFAULT 'draft',
+  label        TEXT NOT NULL DEFAULT '',
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cv_content ON content_versions(content_id, version_no DESC);
+CREATE INDEX IF NOT EXISTS idx_cv_ws ON content_versions(workspace_id);
+
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   workspace_id TEXT,
@@ -281,7 +611,9 @@ CREATE TABLE IF NOT EXISTS announcements (
   title TEXT,
   body TEXT,
   level TEXT,
-  created_at TEXT
+  enabled INTEGER DEFAULT 1,
+  created_at TEXT,
+  updated_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS invites (
@@ -647,6 +979,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     // 统一流水线：不搬迁，直接删旧 7 表（发布表建表段在 publish.service.ts 同步移除）
     dropLegacyTables(this.db);
     this.seed();
+    this.seedAdminConsole();
     this.logger.log(`sqlite ready: ${file}`);
   }
 
@@ -755,6 +1088,10 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           this.logger.log(`migrate: sources.${col} added`);
         }
       }
+      if (srcCols.length && !srcCols.includes('library_favorite')) {
+        this.db.exec('ALTER TABLE sources ADD COLUMN library_favorite INTEGER DEFAULT 0');
+        this.logger.log('migrate: sources.library_favorite added');
+      }
     } catch (e) {
       this.logger.warn(`migrate sources metrics failed: ${(e as Error).message}`);
     }
@@ -767,6 +1104,94 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate users failed: ${(e as Error).message}`);
+    }
+    // 会员/积分/支付第一批：orders/balances/commissions 老库补列。
+    // 新表（system_configs/admin_*/payment_events/membership_history）由 SCHEMA
+    // 的 CREATE TABLE IF NOT EXISTS 直接建，老库无需额外迁移。
+    try {
+      const addCols = (table: string, defs: Record<string, string>) => {
+        const existing = cols(table).map((c) => c.name);
+        if (!existing.length) return;
+        for (const [col, def] of Object.entries(defs)) {
+          if (!existing.includes(col)) {
+            this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+            this.logger.log(`migrate: ${table}.${col} added`);
+          }
+        }
+      };
+      addCols('orders', {
+        order_no: 'TEXT',
+        source: "TEXT DEFAULT 'credits_topup'",
+        type: "TEXT DEFAULT 'normal'",
+        channel: 'TEXT',
+        channel_trade_no: 'TEXT',
+        payable_fen: 'INTEGER',
+        paid_fen: 'INTEGER',
+        discount_fen: 'INTEGER DEFAULT 0',
+        refund_fen: 'INTEGER DEFAULT 0',
+        inviter_id: 'TEXT',
+        snapshot_json: "TEXT DEFAULT '{}'",
+        workspace_id: 'TEXT',
+        closed_at: 'TEXT',
+        expires_at: 'TEXT',
+        fulfilled_at: 'TEXT',
+      });
+      addCols('balances', {
+        frozen_credits: 'INTEGER DEFAULT 0',
+        total_topup: 'INTEGER DEFAULT 0',
+        total_spent: 'INTEGER DEFAULT 0',
+        member_started_at: 'TEXT',
+      });
+      addCols('commissions', {
+        settled_amount_fen: 'INTEGER DEFAULT 0',
+        settlement_batch_id: 'TEXT',
+        reversed_by: 'TEXT',
+        rule_snapshot_json: "TEXT DEFAULT '{}'",
+      });
+      // 后台管理第二批：用户状态、商品原价/描述、公告启停/更新时间
+      addCols('users', {
+        status: "TEXT DEFAULT 'active'",
+      });
+      addCols('products', {
+        original_amount_fen: 'INTEGER',
+        description: "TEXT DEFAULT ''",
+      });
+      addCols('announcements', {
+        enabled: 'INTEGER DEFAULT 1',
+        updated_at: 'TEXT',
+      });
+      // 网关衔接批：账本报价快照、网关资产扩展列、场景档位系数（新表由 SCHEMA 建）
+      addCols('ledger', {
+        snapshot_json: "TEXT DEFAULT '{}'",
+      });
+      addCols('gateway_assets', {
+        multiplier: 'REAL DEFAULT 1',
+        cost_hint_fen: 'INTEGER',
+        basic: 'INTEGER DEFAULT 0',
+        preview_url: 'TEXT',
+        meta_json: "TEXT DEFAULT '{}'",
+        stale_since: 'TEXT',
+      });
+      addCols('gateway_scene_mappings', {
+        tier_coefficient: 'REAL',
+      });
+      this.db.exec("UPDATE users SET status='active' WHERE status IS NULL OR status=''");
+      this.db.exec('UPDATE announcements SET enabled=1 WHERE enabled IS NULL');
+      this.db.exec('UPDATE announcements SET updated_at=created_at WHERE updated_at IS NULL');
+      // 老订单回填：order_no 用 id 兜底，payable_fen 用 amount_fen，source 按商品类型推
+      this.db.exec("UPDATE orders SET order_no = id WHERE order_no IS NULL OR order_no = ''");
+      this.db.exec('UPDATE orders SET payable_fen = amount_fen WHERE payable_fen IS NULL');
+      this.db.exec(
+        "UPDATE orders SET source = CASE WHEN sku IN (SELECT sku FROM products WHERE kind='membership') THEN 'membership' ELSE 'credits_topup' END WHERE source IS NULL OR source = ''",
+      );
+      this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_order_no ON orders(order_no) WHERE order_no IS NOT NULL');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_orders_user_status ON orders(user_id, status, created_at DESC)');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC)');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_commissions_inviter_status ON commissions(inviter_id, status)');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_commissions_order ON commissions(order_id)');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_referrals_invitee ON referrals(invitee_id)');
+    } catch (e) {
+      this.logger.warn(`migrate billing/payment failed: ${(e as Error).message}`);
     }
     // 本地导入技能：CREATE TABLE IF NOT EXISTS 不会给已存在的 skills 表补列
     try {
@@ -839,6 +1264,122 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       throw e;
     } finally {
       this.txDepth--;
+    }
+  }
+
+  /**
+   * 后台管理种子：权益模板、扣分表、网关场景映射。
+   * 与 seed() 分开且不依赖演示账号是否存在——已种库 seed() 会提前 return，
+   * 这里每次启动幂等 INSERT OR IGNORE，只补缺失行，不覆盖后台改过的值。
+   */
+  private seedAdminConsole() {
+    try {
+      const ts = now();
+      const benefits: Array<[string, string, string, string, string, Record<string, unknown>, number]> = [
+        // id, code, name, type, value_kind, config, sort_order
+        ['bt_member_writing_price', 'member_writing_price', '会员写稿价', 'discount', 'fixed_price',
+          { feature_key: 'writing', mode: 'fixed', price: 2 }, 10],
+        ['bt_member_digital_human_price', 'member_digital_human_price', '会员数字人价', 'discount', 'fixed_price',
+          { feature_key: 'digital_human', mode: 'fixed', price: 15 }, 20],
+        ['bt_member_credits_grant', 'member_credits_grant', '赠送积分', 'credits_grant', 'credits',
+          { credits: 100, cycle: 'once', grant_on: 'membership_purchase' }, 30],
+        ['bt_member_priority', 'member_priority', '排队优先级', 'priority', 'level',
+          { level: 1, queue: 'priority' }, 40],
+        ['bt_default_daily_quota', 'default_daily_quota', '默认档每日免费额度', 'quota', 'daily_quota',
+          { feature_key: 'writing', daily_free: 5 }, 50],
+        // 网关衔接：数字人/音色会员免费供给（全库 + 月额度），不扣积分
+        ['bt_member_digital_human_access', 'member_digital_human_access', '数字人全库', 'feature_access', 'full_library',
+          { feature_key: 'digital_human', scope: 'all' }, 60],
+        ['bt_member_voice_access', 'member_voice_access', '音色全库', 'feature_access', 'full_library',
+          { feature_key: 'voice', scope: 'all' }, 70],
+        ['bt_member_custom_assets', 'member_custom_assets', '自加数字人/音色资产', 'feature_access', 'full_library',
+          { feature_key: 'custom_assets', scope: 'all' }, 80],
+        ['bt_member_digital_quota', 'member_digital_quota', '数字人月生成额度', 'quota', 'monthly_quota',
+          { quota_key: 'digital_human_minutes', monthly_limit: 60, unit: 'minutes' }, 90],
+        ['bt_member_tts_quota', 'member_tts_quota', 'TTS 月字数额度', 'quota', 'monthly_quota',
+          { quota_key: 'tts_chars', monthly_limit: 50000, unit: 'chars' }, 100],
+      ];
+      const newlySeeded = new Set<string>();
+      for (const [id, code, name, type, valueKind, config, sort] of benefits) {
+        const r: any = this.run(
+          `INSERT OR IGNORE INTO benefit_templates
+             (id,code,name,type,value_kind,config_json,enabled,sort_order,created_at,updated_at)
+           VALUES (?,?,?,?,?,?,1,?,?,?)`,
+          id, code, name, type, valueKind, JSON.stringify(config), sort, ts, ts,
+        );
+        if (Number(r?.changes ?? 0) > 0) newlySeeded.add(id);
+      }
+      // 会员折扣/优先级默认绑到两个会员商品（商品不存在时不绑，赠分与
+      // 默认额度不绑定：赠分由商品 credits 承担，额度是默认档权益）
+      for (const sku of ['creator', 'team']) {
+        for (const [benefitId, sort] of [
+          ['bt_member_writing_price', 10],
+          ['bt_member_digital_human_price', 20],
+          ['bt_member_priority', 30],
+          // 新增权益只在模板首次种子时绑定，避免后台解绑后重启被重新绑回
+          ...(newlySeeded.has('bt_member_digital_human_access')
+            ? [['bt_member_digital_human_access', 40] as [string, number]] : []),
+          ...(newlySeeded.has('bt_member_voice_access')
+            ? [['bt_member_voice_access', 50] as [string, number]] : []),
+          ...(newlySeeded.has('bt_member_custom_assets')
+            ? [['bt_member_custom_assets', 60] as [string, number]] : []),
+          ...(newlySeeded.has('bt_member_digital_quota')
+            ? [['bt_member_digital_quota', 70] as [string, number]] : []),
+          ...(newlySeeded.has('bt_member_tts_quota')
+            ? [['bt_member_tts_quota', 80] as [string, number]] : []),
+        ] as Array<[string, number]>) {
+          this.run(
+            `INSERT OR IGNORE INTO product_benefits (product_sku,benefit_id,sort_order)
+             SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM products WHERE sku=?)`,
+            sku, benefitId, sort, sku,
+          );
+        }
+      }
+      // 扣分表：与 api/common/pricing.ts 现价一致（写稿 4/会员 2、
+      // 数字人 18/会员 15、AI 复盘 8、今日选题免费等）
+      const prices: Array<[string, string, number, number, string, Record<string, unknown>, number]> = [
+        // feature_key, label, base, member, unit, formula, sort
+        ['writing', '写稿', 4, 2, '篇', { type: 'fixed' }, 10],
+        ['rewrite_variants', '三版口播', 12, 12, '组', { type: 'fixed' }, 20],
+        ['video_cover', '封面生图', 4, 4, '张', { type: 'fixed' }, 30],
+        ['digital_human', '数字人口播成片', 18, 15, '条', { type: 'fixed' }, 40],
+        ['ai_review', 'AI 复盘诊断', 8, 8, '次', { type: 'fixed' }, 50],
+        ['transcription', '转写', 5, 5, '5分钟', { type: 'per_block', block_seconds: 300 }, 60],
+        ['analysis', '爆款拆解', 5, 5, '条', { type: 'fixed' }, 70],
+        ['knowledge_analysis', '知识库分析', 2, 2, '条', { type: 'per_item', min: 5, max: 60 }, 80],
+        ['collection', '采集', 2, 2, '词×平台', { type: 'per_keyword_platform' }, 90],
+        ['topic_daily', '今日选题', 0, 0, '次', { type: 'fixed' }, 100],
+        ['image', '长文配图', 4, 4, '张', { type: 'per_image', max_images: 6 }, 110],
+        // 增值项（组合定价购物车）：默认 0 免费，后台扣分表改价即时生效
+        ['addon:resolution_1080p', '增值 · 1080P 高清', 0, 0, '次', { type: 'addon', mode: 'fixed' }, 300],
+        ['addon:subtitles', '增值 · 字幕', 0, 0, '次', { type: 'addon', mode: 'fixed' }, 301],
+        ['addon:lip_sync', '增值 · 真口型驱动（预留）', 0, 0, '10秒', { type: 'addon', mode: 'per_unit', unit: '10秒' }, 302],
+      ];
+      for (const [key, label, base, member, unit, formula, sort] of prices) {
+        this.run(
+          `INSERT OR IGNORE INTO feature_prices
+             (feature_key,label,base_price,member_price,unit,formula_json,refund_on_fail,show_in_table,sort_order,enabled)
+           VALUES (?,?,?,?,?,?,1,1,?,1)`,
+          key, label, base, member, unit, JSON.stringify(formula), sort,
+        );
+      }
+      // meta-tactics-gateway 场景映射种子：默认资产留空待同步后在后台选
+      const scenes: Array<[string, string]> = [
+        ['writing', 'model'],
+        ['cover', 'model'],
+        ['production', 'digital_human'],
+        ['tts', 'voice'],
+      ];
+      for (const [scene, assetKind] of scenes) {
+        this.run(
+          `INSERT OR IGNORE INTO gateway_scene_mappings
+             (scene,asset_kind,default_external_id,allowlist_json,pricing_json,updated_at)
+           VALUES (?,?,NULL,'[]','{}',?)`,
+          scene, assetKind, ts,
+        );
+      }
+    } catch (e) {
+      this.logger.warn(`seedAdminConsole failed: ${(e as Error).message}`);
     }
   }
 

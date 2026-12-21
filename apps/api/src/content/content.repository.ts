@@ -149,8 +149,160 @@ export class ContentRepository {
   }
 
   removeThread(id: string, workspaceId: string): void {
+    this.ensureDraftTable();
+    this.ensureVersionTable();
+    this.db.run('DELETE FROM content_versions WHERE content_id = ? AND workspace_id = ?', id, workspaceId);
+    this.db.run('DELETE FROM content_drafts WHERE content_id = ? AND workspace_id = ?', id, workspaceId);
     this.db.run('DELETE FROM content_progress WHERE content_id = ? AND workspace_id = ?', id, workspaceId);
     this.db.run('DELETE FROM content_threads WHERE id = ? AND workspace_id = ?', id, workspaceId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 成稿草稿（跨设备同步，B5）
+  // 现有 JSON 列（video/cover/publish…）都有各自语义，没有空闲列可借；
+  // 单独一张小表：一行 = 一条线的成稿表单状态。建表走幂等 CREATE，
+  // 首次读写时惰性执行，老库无需单独迁移脚本（storage SCHEMA 未改）。
+  // ---------------------------------------------------------------------------
+
+  private draftTableReady = false;
+
+  private ensureDraftTable(): void {
+    if (this.draftTableReady) return;
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS content_drafts (
+         content_id   TEXT PRIMARY KEY,
+         workspace_id TEXT NOT NULL,
+         payload      TEXT NOT NULL DEFAULT '{}',
+         updated_at   TEXT NOT NULL
+       );
+       CREATE INDEX IF NOT EXISTS idx_cd_ws ON content_drafts(workspace_id);`,
+    );
+    this.draftTableReady = true;
+  }
+
+  getWritingDraft(workspaceId: string, contentId: string): { payload: string; updated_at: string } | undefined {
+    this.ensureDraftTable();
+    return this.db.get<{ payload: string; updated_at: string }>(
+      'SELECT payload, updated_at FROM content_drafts WHERE content_id = ? AND workspace_id = ?',
+      contentId, workspaceId,
+    );
+  }
+
+  /** 只接受不旧于已存版本的写入，避免离线旧设备上线后覆盖新草稿；返回落库后的行 */
+  putWritingDraft(workspaceId: string, contentId: string, payload: string, updatedAt: string) {
+    this.ensureDraftTable();
+    this.db.run(
+      `INSERT INTO content_drafts (content_id, workspace_id, payload, updated_at) VALUES (?,?,?,?)
+       ON CONFLICT(content_id) DO UPDATE SET
+         workspace_id = excluded.workspace_id, payload = excluded.payload, updated_at = excluded.updated_at
+       WHERE excluded.updated_at >= content_drafts.updated_at`,
+      contentId, workspaceId, payload, updatedAt,
+    );
+    return this.getWritingDraft(workspaceId, contentId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 稿件版本（#11 历史稿件版本语义）
+  // 现状：content_threads 一行只有当前 title/body，revision 只是时间戳字符串，
+  // 定稿/重新生成都直接覆盖，旧稿不留存——现有表承载不了版本列表，必须加表。
+  // content_versions：一行 = 某条线在某次保存时的标题/正文快照。
+  // 建表走幂等 CREATE 惰性执行（同 B5 content_drafts），并登记 storage SCHEMA。
+  // 快照挂在仓库层 insertContent/updateContent：生成落库与定稿保存都经此，
+  // writing.service 无需改动；标题+正文与上一版相同则不重复记。
+  // ---------------------------------------------------------------------------
+
+  private versionTableReady = false;
+
+  private ensureVersionTable(): void {
+    if (this.versionTableReady) return;
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS content_versions (
+         id           TEXT PRIMARY KEY,
+         content_id   TEXT NOT NULL,
+         workspace_id TEXT NOT NULL,
+         version_no   INTEGER NOT NULL,
+         title        TEXT NOT NULL DEFAULT '',
+         body         TEXT NOT NULL DEFAULT '',
+         status       TEXT NOT NULL DEFAULT 'draft',
+         label        TEXT NOT NULL DEFAULT '',
+         created_at   TEXT NOT NULL
+       );
+       CREATE INDEX IF NOT EXISTS idx_cv_content ON content_versions(content_id, version_no DESC);
+       CREATE INDEX IF NOT EXISTS idx_cv_ws ON content_versions(workspace_id);`,
+    );
+    this.versionTableReady = true;
+  }
+
+  /** 每条线保留的版本上限，超出删最旧，避免长稿反复定稿无限膨胀 */
+  private static VERSION_KEEP = 50;
+
+  /**
+   * 记一版快照。正文为空不记（空线/纯标题立项不是稿件版本）；
+   * 与最新一版标题+正文完全相同不记（重复点定稿、静默定稿不产生噪音版本）。
+   * 返回落库的版本行（去重命中时返回已有最新版），未记返回 undefined。
+   */
+  recordContentVersion(
+    workspaceId: string,
+    contentId: string,
+    snap: { title?: string; body?: string; status?: string; label?: string },
+  ): any | undefined {
+    const body = String(snap.body ?? '');
+    if (!body.trim()) return undefined;
+    this.ensureVersionTable();
+    const latest = this.db.get<any>(
+      'SELECT * FROM content_versions WHERE content_id = ? AND workspace_id = ? ORDER BY version_no DESC LIMIT 1',
+      contentId, workspaceId,
+    );
+    const title = String(snap.title ?? '');
+    if (latest && latest.title === title && latest.body === body) return latest;
+    const versionNo = Number(latest?.version_no ?? 0) + 1;
+    const row = {
+      id: uid(), content_id: contentId, workspace_id: workspaceId,
+      version_no: versionNo, title, body,
+      status: String(snap.status ?? 'draft'),
+      label: String(snap.label ?? ''),
+      created_at: now(),
+    };
+    this.db.run(
+      `INSERT INTO content_versions (id,content_id,workspace_id,version_no,title,body,status,label,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      row.id, row.content_id, row.workspace_id, row.version_no,
+      row.title, row.body, row.status, row.label, row.created_at,
+    );
+    // 只保留最近 VERSION_KEEP 版
+    this.db.run(
+      `DELETE FROM content_versions WHERE content_id = ? AND workspace_id = ? AND version_no <= ?`,
+      contentId, workspaceId, versionNo - ContentRepository.VERSION_KEEP,
+    );
+    return row;
+  }
+
+  /**
+   * 本流水线版本列表（新→旧）。线不存在/不属于该工作台返回 undefined。
+   * 补录：上线前已有的稿子没有版本行，或当前稿经 patchThread 等旁路改过
+   * 与最新版不一致时，把当前稿补记一版，保证列表第一条就是「当前稿」、
+   * 老稿子打开历史抽屉不至于空列表。补录幂等（recordContentVersion 去重）。
+   */
+  listContentVersions(workspaceId: string, contentId: string, limit = 50): any[] | undefined {
+    const t = this.getThreadIn(workspaceId, contentId);
+    if (!t) return undefined;
+    this.ensureVersionTable();
+    if (String(t.body ?? '').trim()) {
+      this.recordContentVersion(workspaceId, contentId, {
+        title: t.title, body: t.body, status: t.status,
+        label: t.status === 'final' ? '定稿' : '当前稿',
+      });
+    }
+    const n = Math.min(Math.max(limit, 1), ContentRepository.VERSION_KEEP);
+    return this.db.all<any>(
+      `SELECT * FROM content_versions WHERE content_id = ? AND workspace_id = ?
+       ORDER BY version_no DESC LIMIT ${n}`,
+      contentId, workspaceId,
+    ).map((v) => ({
+      ...v,
+      chars: String(v.body ?? '').length,
+      is_current: v.title === t.title && v.body === t.body,
+    }));
   }
 
   /**
@@ -241,6 +393,12 @@ export class ContentRepository {
       source_origin: row.source_id ? 'source' : 'manual',
       created_at: row.created_at, updated_at: row.updated_at,
     });
+    // 生成落库即记一版（#11），之后定稿/再生成各记一版，历史抽屉按线查
+    this.recordContentVersion(row.workspace_id, row.id, {
+      title: row.title ?? '', body: row.body ?? '',
+      status: row.status ?? 'draft',
+      label: row.status === 'final' ? '定稿' : '生成稿',
+    });
   }
 
   updateContent(id: string, patch: { title?: string; body?: string; status?: string; revision?: string }): void {
@@ -252,6 +410,15 @@ export class ContentRepository {
     if (patch.status !== undefined) p.status = patch.status;
     if (patch.revision !== undefined) p.revision = patch.revision;
     this.patchThread(id, null, p);
+    // 定稿保存（saveRevision）与复用空线再生成都走这里：落库后按新值记一版。
+    // 只改 status/revision、标题正文没变时 recordContentVersion 内部去重。
+    const next = this.getThread(id);
+    if (next) {
+      this.recordContentVersion(next.workspace_id, id, {
+        title: next.title, body: next.body, status: next.status,
+        label: next.status === 'final' ? '定稿' : '生成稿',
+      });
+    }
   }
 
   contentBody(workspaceId: string, id: string): string | undefined {
@@ -838,6 +1005,10 @@ export class ContentRepository {
   // ---------------------------------------------------------------------------
 
   deleteWorkspaceThreads(workspaceId: string): void {
+    this.ensureDraftTable();
+    this.ensureVersionTable();
+    this.db.run('DELETE FROM content_versions WHERE workspace_id = ?', workspaceId);
+    this.db.run('DELETE FROM content_drafts WHERE workspace_id = ?', workspaceId);
     this.db.run('DELETE FROM content_progress WHERE workspace_id = ?', workspaceId);
     this.db.run('DELETE FROM content_threads WHERE workspace_id = ?', workspaceId);
   }

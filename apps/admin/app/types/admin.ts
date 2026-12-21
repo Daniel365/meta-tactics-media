@@ -1,0 +1,64 @@
+/** 后端 /api/admin 契约类型（字段以契约与本地 api/admin 源码为准，未定字段用索引签名兜底） */
+
+export interface AdminInfo {
+  id: string
+  username: string
+  role_code: string
+  status: string
+  must_change_password: boolean
+  last_login_at?: string | null
+  created_at?: string | null
+  [key: string]: unknown
+}
+
+export interface AdminMenu {
+  id: string
+  parent_id: string | null
+  type: 'directory' | 'menu' | 'permission' | string
+  name: string
+  path: string | null
+  permission: string | null
+  visible: number | boolean
+  sort_order: number
+  [key: string]: unknown
+}
+
+export interface MeResponse {
+  admin: AdminInfo
+  permissions: string[]
+  menus: AdminMenu[]
+}
+
+export interface Paged<T = Record<string, any>> {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export type Row = Record<string, any>
+
+export interface ConfigItem {
+  key: string
+  component: string
+  label: string
+  desc?: string
+  type: 'string' | 'number' | 'boolean' | 'json' | string
+  secret?: boolean
+  required?: boolean
+  value: unknown
+  defaultValue?: unknown
+  configured?: boolean
+  source?: 'db' | 'default' | string
+  encrypted?: boolean
+  version?: number
+  updated_by?: string | null
+  updated_at?: string | null
+  [key: string]: unknown
+}
+
+export interface ConfigGroup {
+  component: string
+  label: string
+  items: ConfigItem[]
+}

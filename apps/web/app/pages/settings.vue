@@ -151,27 +151,19 @@
             <Badge tone="success">已启用</Badge>
           </div>
 
-          <NuxtLink
-            to="/system/settings"
-            class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-dashed border-border px-3.5 py-2.5 text-[12px] text-muted-foreground transition-colors hover:border-ring hover:text-foreground"
-          >
-            <span>密钥、上游地址与自动采集周期在「系统配置」里统一维护</span>
-            <span class="font-medium">去系统配置 ↗</span>
-          </NuxtLink>
+          <p class="rounded-[12px] border border-dashed border-border px-3.5 py-2.5 text-[12px] text-muted-foreground">
+            密钥、上游地址与自动采集周期由平台管理员在后台「系统运维」统一维护，前台只读展示连接状态。
+          </p>
         </div>
       </Panel>
 
-      <NuxtLink
-        to="/models"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-dashed border-border px-3.5 py-2.5 text-[12px] text-muted-foreground transition-colors hover:border-ring hover:text-foreground"
-      >
-        <span>模型来源（内置 / 自带 Key / 本机桥接）与各环节分配在「模型管理」里统一维护</span>
-        <span class="font-medium">去模型管理 ↗</span>
-      </NuxtLink>
+      <p class="rounded-[12px] border border-dashed border-border px-3.5 py-2.5 text-[12px] text-muted-foreground">
+        平台模型来源与各环节分配由平台管理员在后台「模型中心」统一维护；创作页只读选用启用模型。
+      </p>
 
       <Panel
         title="工作台生图能力"
-        description="模型来源在「资源 → 模型管理」里维护；这里只声明每个模型支持哪些画幅与清晰度，工作台规则里按这些能力收窄可选范围。"
+        description="平台模型由管理员在后台「模型中心」维护；这里只声明本工作台自定义模型支持哪些画幅与清晰度，工作台规则里按这些能力收窄可选范围。"
       >
         <div class="grid gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -238,6 +230,47 @@
       </Panel>
     </template>
 
+    <template v-else-if="tab === 'storage'">
+      <Panel title="存储用量" description="只看当前工作台自己的文件占用（成片、封面图卡、数字人形象图与资源下载）。配额与清理归平台管理员在后台维护，这里只读。">
+        <div v-if="storageLoading" class="text-[12.5px] text-muted">正在统计用量…</div>
+        <div v-else-if="storageError" class="grid gap-2">
+          <p class="text-[12.5px] text-muted">{{ storageError }}</p>
+          <div><Button size="sm" @click="loadStorageUsage">重试</Button></div>
+        </div>
+        <div v-else-if="storageUsage" class="grid gap-4">
+          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span class="text-xl font-semibold">{{ fmtStorageBytes(storageUsage.bytes) }}</span>
+            <span class="text-[12px] text-muted">{{ storageUsage.files }} 个文件</span>
+            <span v-if="storageUsage.quota_bytes" class="text-[12px] text-muted">
+              配额 {{ fmtStorageBytes(storageUsage.quota_bytes) }} · 已用 {{ storageUsage.usage_percent }}%
+            </span>
+            <span v-else class="text-[12px] text-muted">配额不限</span>
+            <Badge v-if="storageUsage.over_quota" tone="accent">已超配额，请联系管理员</Badge>
+          </div>
+          <div v-if="storageUsage.quota_bytes" class="h-2 overflow-hidden rounded-full bg-secondary">
+            <div
+              class="h-full rounded-full bg-foreground/70"
+              :style="{ width: `${Math.min(100, storageUsage.usage_percent ?? 0)}%` }"
+            />
+          </div>
+          <div class="grid gap-2">
+            <div
+              v-for="c in storageUsage.by_category"
+              :key="c.category"
+              class="flex items-center justify-between gap-3 border-t border-border pt-2 text-[12.5px]"
+            >
+              <span>{{ c.label }}<span class="ml-2 text-[11.5px] text-muted">{{ c.files }} 个文件</span></span>
+              <span class="font-medium">{{ fmtStorageBytes(c.bytes) }}</span>
+            </div>
+            <p v-if="!storageUsage.by_category.length" class="text-[12.5px] text-muted">当前工作台还没有落盘文件。</p>
+          </div>
+          <div>
+            <Button size="sm" @click="loadStorageUsage">刷新用量</Button>
+          </div>
+        </div>
+      </Panel>
+    </template>
+
     <template v-else-if="tab === 'members'">
       <Panel title="空间成员" description="新用户须先凭邀请码注册，再由拥有者按邮箱加入本空间；下面只显示本空间成员。">
         <SkeletonRows v-if="showMembersSkeleton" :count="3" />
@@ -269,8 +302,8 @@
     </template>
 
     <template v-else>
-      <Panel title="账号与邀请码" description="邀请码管理仅平台管理员可用。">
-        <p class="text-[12.5px] text-muted">当前账号不是平台管理员，邀请码由平台管理员发放。</p>
+      <Panel title="兑换码与邀请" description="兑换码批次由平台管理员在后台「兑换码」维护；邀请奖励在「邀请奖励」页查看。">
+        <p class="text-[12.5px] text-muted">如需兑换积分，请到「会员与积分」页使用兑换码；邀请好友的返佣记录在「邀请奖励」页。</p>
       </Panel>
       <Panel title="创建另一个工作台" description="每个工作台是一套独立工具台：阶段开关、采集规则、写作偏好、素材与稿件都分开管理。">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -316,7 +349,8 @@ const tabs = [
   { key: 'basic', label: '基本设置' },
   { key: 'services', label: '服务连接' },
   { key: 'members', label: '空间成员' },
-  { key: 'invites', label: '账号与邀请码' },
+  { key: 'invites', label: '工作台与兑换' },
+  { key: 'storage', label: '存储用量' },
 ];
 
 const themes = [
@@ -436,6 +470,34 @@ const loadCustomModels = async () => {
     customModels.value = Array.isArray(list?.custom) ? list.custom : [];
   } catch { customModels.value = []; }
 };
+
+/* 存储用量（只读，边界项 6）：切到 storage 页签时懒加载自己的工作台用量 */
+const storageUsage = ref<any>(null);
+const storageLoading = ref(false);
+const storageError = ref('');
+const fmtStorageBytes = (v: unknown) => {
+  const n = Number(v) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+};
+const loadStorageUsage = async () => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  storageLoading.value = true;
+  storageError.value = '';
+  try {
+    storageUsage.value = await api.get(`/workspaces/${id}/storage-usage`);
+  } catch (e: any) {
+    storageError.value = e?.message ?? '用量加载失败（后端存储治理接口可能尚未上线）';
+  } finally {
+    storageLoading.value = false;
+  }
+};
+watch(tab, (t) => { if (t === 'storage' && !storageUsage.value) loadStorageUsage(); });
+watch(() => workspace.value?.id, () => { storageUsage.value = null; if (tab.value === 'storage') loadStorageUsage(); });
+onMounted(() => { if (tab.value === 'storage') loadStorageUsage(); });
 
 const members = ref<any[]>([]);
 const membersLoading = ref(false);

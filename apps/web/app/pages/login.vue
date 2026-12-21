@@ -21,6 +21,8 @@
       <section class="form-side">
         <h1>欢迎来到元弈梦媒</h1>
         <p class="sub">登录或注册，一次完成。没有账号？填邮箱即可自动创建。</p>
+        <p v-if="refCode" class="invite-tip">已通过好友邀请进入：注册后将自动绑定邀请人，新用户可能获赠积分。</p>
+        <p v-if="success" class="invite-tip" role="status">{{ success }}</p>
 
         <div class="tabs" role="tablist" aria-label="登录方式">
           <button type="button" role="tab" :aria-selected="tab === 'email'" :class="{ active: tab === 'email' }" @click="tab = 'email'">邮箱登录</button>
@@ -78,8 +80,18 @@ const email = ref('');
 const password = ref('');
 const busy = ref(false);
 const err = ref('');
+const success = ref('');
+// 推广链接带来的邀请码（?ref=推广码），登录/注册时带给后端自动绑定邀请人
+const refCode = (Array.isArray(route.query.ref) ? route.query.ref[0] : route.query.ref)?.toString().trim() ?? '';
 
-const finish = async () => {
+const finish = async (res?: any) => {
+  const inviteBonus = Number(res?.invite_bonus ?? 0);
+  if (inviteBonus > 0) {
+    success.value = `邀请奖励已到账：获赠 ${inviteBonus} 积分`;
+    notify(success.value);
+    // 留一点时间让用户看清到账提示再跳转
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+  }
   // 登录后重新拉会话，写入 me/workspace，再回跳来源页
   await loadSession();
   const redirect = String(route.query.redirect ?? '/today');
@@ -88,12 +100,17 @@ const finish = async () => {
 
 const onEmailLogin = async () => {
   err.value = '';
+  success.value = '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())) { err.value = '请输入有效的邮箱地址'; return; }
   if (password.value.length < 6) { err.value = '密码至少 6 位'; return; }
   busy.value = true;
   try {
-    await api.post('/auth/email/login', { email: email.value.trim().toLowerCase(), password: password.value });
-    await finish();
+    const res = await api.post('/auth/email/login', {
+      email: email.value.trim().toLowerCase(),
+      password: password.value,
+      ...(refCode ? { ref: refCode } : {}),
+    });
+    await finish(res);
   } catch (e: any) {
     err.value = e?.data?.message ?? e?.message ?? '登录失败，请重试';
   } finally {
@@ -103,6 +120,7 @@ const onEmailLogin = async () => {
 
 const onWechatLogin = async () => {
   err.value = '';
+  success.value = '';
   busy.value = true;
   try {
     // 演示环境用本地生成的 code 模拟微信授权；真实接入时换成微信开放平台回调 code
@@ -111,8 +129,8 @@ const onWechatLogin = async () => {
       code = `wx.demo.${Date.now()}.${Math.random().toString(36).slice(2)}`;
       localStorage.setItem('metadream-wx-code', code);
     }
-    await api.post('/auth/wechat/login', { code });
-    await finish();
+    const res = await api.post('/auth/wechat/login', { code, ...(refCode ? { ref: refCode } : {}) });
+    await finish(res);
   } catch (e: any) {
     err.value = e?.data?.message ?? e?.message ?? '微信登录失败，请重试';
   } finally {
@@ -157,6 +175,7 @@ const onWechatLogin = async () => {
 .field input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,109,246,.12)}
 .mode-tip{font-size:11.5px;color:var(--muted);line-height:1.6;margin-top:-4px}
 .err{font-size:12px;color:#c0392b;background:#fdf0ee;border:1px solid #f5d5d0;padding:8px 10px;border-radius:8px}
+.invite-tip{font-size:12px;color:#1e7a46;background:#eef7f1;border:1px solid #cfe8d8;padding:8px 10px;border-radius:8px;line-height:1.6;margin:-12px 0 16px}
 .primary-btn{min-height:48px;border:0;border-radius:9px;cursor:pointer;color:#fff;font-weight:650;font-size:13.5px;background:var(--ink);box-shadow:0 8px 22px rgba(29,29,32,.16);transition:.2s}
 .primary-btn:hover:not(:disabled){background:#34343a;transform:translateY(-2px)}
 .primary-btn:disabled{opacity:.6;cursor:wait}

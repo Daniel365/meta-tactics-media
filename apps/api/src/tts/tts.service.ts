@@ -84,6 +84,22 @@ export class TtsService implements OnModuleInit {
     );
   }
 
+  /** 后台「音色中心」用：只列全局条目（workspace_id=''），含停用项 */
+  listGlobal(): TtsVoiceRow[] {
+    return this.db.all<TtsVoiceRow>(
+      `SELECT * FROM tts_voices WHERE workspace_id='' ORDER BY sort_order, label`,
+    );
+  }
+
+  /** 条目归属工作台；不存在返回 null（控制器写保护判定用，全局条目返回 ''） */
+  workspaceOf(id: string): string | null {
+    const row = this.db.get<{ workspace_id: string }>(
+      'SELECT workspace_id FROM tts_voices WHERE id=?',
+      id,
+    );
+    return row ? String(row.workspace_id ?? '') : null;
+  }
+
   /** 在给定作用域里按 key 找音色：先本工作台私有，再全局 */
   find(workspaceId: string, key: string): TtsVoiceRow | undefined {
     const k = String(key ?? '').trim();

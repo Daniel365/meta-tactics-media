@@ -1,4 +1,5 @@
-import { Body, Controller, Get, NotFoundException, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, NotFoundException, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { AdminGuard, RequirePermission } from '../admin/admin.guard';
 import { PluginService } from './plugin.service';
 import { ModelsService } from '../models/models.service';
 
@@ -29,6 +30,8 @@ export class PluginController {
 
   /** 重新扫描本地插件目录（放新插件后无需重启）。放在 :id 路由之前，避免被当成 id。 */
   @Post('rescan')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async rescan() {
     this.svc.scan();
     return { plugins: await this.svc.list() };
@@ -42,6 +45,8 @@ export class PluginController {
 
   /** P0 真安装：从 GitHub raw 拉 manifest.json，sha256 校验后落盘。失败返回 ok:false。 */
   @Post('install-github')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async installGithub(
     @Body() body: { repo: string; ref?: string; path?: string; sha256?: string },
   ) {
@@ -59,6 +64,8 @@ export class PluginController {
    * 模型管理的「接入本地引擎」只消费这份清单，不自己检测。插件不存在 → 404。
    */
   @Get(':id/engines')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:read')
   async engines(@Param('id') id: string, @Query('refresh') refresh?: string) {
     const engines = await this.svc.engines(id, refresh === '1' || refresh === 'true');
     if (engines === null) throw new NotFoundException(`插件不存在：${id}`);
@@ -75,6 +82,8 @@ export class PluginController {
    * 返回 { ok, engine, enabled } 或 { ok:false, error }；禁用后该引擎从「本机可用」与模型接入里消失。
    */
   @Post(':id/engines/:engineId/toggle')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async toggleEngine(@Param('id') id: string, @Param('engineId') engineId: string, @Body() body: { enabled: boolean }) {
     return this.svc.setEngineEnabled(id, engineId, body?.enabled !== false);
   }
@@ -84,34 +93,46 @@ export class PluginController {
    * 立即返回 { ok, job, alreadyInstalled }，安装过程异步执行，前端轮询 GET 同一路径拿进度/结果。
    */
   @Post(':id/engines/:engineId/install')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async installEngine(@Param('id') id: string, @Param('engineId') engineId: string) {
     return this.svc.installEngine(id, engineId);
   }
 
   /** 查询本地引擎安装任务状态：{ ok, job: { status, startedAt, finishedAt, exitCode, output, error } } */
   @Get(':id/engines/:engineId/install')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:read')
   async installEngineState(@Param('id') id: string, @Param('engineId') engineId: string) {
     return this.svc.getEngineInstall(id, engineId);
   }
 
   @Post(':id/probe')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:read')
   async probePost(@Param('id') id: string) {
     return { probe: await this.svc.probe(id) };
   }
 
   /** 兼容旧的 GET 探测（页面 onMounted 直接探测用） */
   @Get(':id/probe')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:read')
   async probe(@Param('id') id: string) {
     return { probe: await this.svc.probe(id) };
   }
 
   /** 最近事件（probe / scan / toggle / settings），内存环形缓冲，重启清空 */
   @Get(':id/events')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:read')
   events(@Param('id') id: string) {
     return { events: this.svc.events(id) };
   }
 
   @Post(':id/toggle')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async toggle(@Param('id') id: string, @Body() body: { enabled: boolean }) {
     const enabled = !!body?.enabled;
     const plugin = await this.svc.toggle(id, enabled);
@@ -126,18 +147,24 @@ export class PluginController {
 
   /** P0 在线升级：仅 GitHub 来源插件；远端版本更高才覆盖 manifest，config 保留。body.sha256 可选（registry 新版本期望值）。 */
   @Post(':id/upgrade')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async upgrade(@Param('id') id: string, @Body() body?: { sha256?: string }) {
     return this.svc.upgrade(id, body?.sha256);
   }
 
   /** P0 卸载：删外部插件目录 + sqlite 行，内置插件拒绝。 */
   @Post(':id/uninstall')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async uninstall(@Param('id') id: string) {
     return this.svc.uninstall(id);
   }
 
   /** 原样保存 config（不校验），保留给桥接 host/port 这类非 schema 字段 */
   @Post(':id/config')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async saveConfig(@Param('id') id: string, @Body() body: { config: Record<string, any> }) {
     return { plugin: await this.svc.saveConfig(id, body?.config ?? {}) };
   }
@@ -147,6 +174,8 @@ export class PluginController {
    * 返回 { plugin, errors }；errors 非空时 plugin.config 保持旧值。
    */
   @Post(':id/settings')
+  @UseGuards(AdminGuard)
+  @RequirePermission('plugins:write')
   async saveSettings(@Param('id') id: string, @Body() body: Record<string, any>) {
     const values = (body?.settings ?? body ?? {}) as Record<string, any>;
     delete (values as any).settings;

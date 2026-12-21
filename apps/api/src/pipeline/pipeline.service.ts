@@ -176,10 +176,45 @@ export class PipelineService {
     };
   }
 
-  /** 轻量：顶栏进度中心每 3s 轮询用 */
-  getSummary(workspaceId: string) {
+  /** summary 里单条线的汇总形状（focus 与 current 共用）；stages 供进度中心画段状态，不必再派生 */
+  private summaryOf(item: ThreadItem | null) {
+    if (!item) return null;
+    const stages: Partial<Record<StageKey, ProgressRow['state']>> = {};
+    for (const [k, cell] of Object.entries(item.stages)) {
+      if (cell) stages[k as StageKey] = cell.state;
+    }
+    return {
+      threadId: item.threadId,
+      title: item.title,
+      currentStage: item.currentStage,
+      currentLabel: item.currentLabel,
+      isCurrentDone: item.isCurrentDone,
+      currentState: item.currentState,
+      stepProgress: item.stepProgress,
+      nextLabel: item.nextLabel,
+      nextHref: item.nextHref,
+      blocker: item.blocker,
+      stages,
+    };
+  }
+
+  /**
+   * 轻量：顶栏进度中心每 3s 轮询用。
+   * focus 保持主推线语义不变（向后兼容）；带 threadId 时新增 current 指向指定线，
+   * 指定线不在 active 前 50 条时按 id 直查，查不到/不属于本工作台则 current 回落 focus。
+   */
+  getSummary(workspaceId: string, threadId?: string) {
     const all = this.getThreads(workspaceId, { limit: 50 });
     const focus = all.active.find((i) => i.threadId === all.focusThreadId) ?? null;
+    const wanted = String(threadId ?? '').trim();
+    let current: ThreadItem | null = null;
+    if (wanted) {
+      current = all.active.find((i) => i.threadId === wanted) ?? null;
+      if (!current) {
+        const t = this.content.getThreadIn(workspaceId, wanted);
+        if (t && !t.deleted_at) current = this.itemsOf(workspaceId, [t])[0] ?? null;
+      }
+    }
     const running: Array<{ threadId: string; stage: StageKey; jobId: string; progress: number }> = [];
     const attention: ThreadItem[] = [];
     for (const item of all.active) {
@@ -196,18 +231,10 @@ export class PipelineService {
     return {
       workspaceId,
       generatedAt: all.generatedAt,
-      focus: focus && {
-        threadId: focus.threadId,
-        title: focus.title,
-        currentStage: focus.currentStage,
-        currentLabel: focus.currentLabel,
-        isCurrentDone: focus.isCurrentDone,
-        currentState: focus.currentState,
-        stepProgress: focus.stepProgress,
-        nextLabel: focus.nextLabel,
-        nextHref: focus.nextHref,
-        blocker: focus.blocker,
-      },
+      focus: this.summaryOf(focus),
+      // 未指定/指定线不存在时 current = focus，前端可无条件读 current
+      current: this.summaryOf(current ?? focus),
+      requestedThreadId: wanted || null,
       running,
       attention: attention.map((i) => ({
         threadId: i.threadId, title: i.title, stage: i.currentStage,
@@ -371,5 +398,98 @@ export class PipelineService {
   health(workspaceId: string) {
     const drift = this.content.countProgressDrift(workspaceId);
     return { ok: drift === 0, content_progress_drift: drift };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 成稿草稿跨设备同步（B5）：只存表单状态，不碰主表产物、不触发进度重算
+  // ---------------------------------------------------------------------------
+
+  /** 草稿字段白名单 + 单字段上限：只认成稿页表单状态，防把接口当任意 JSON 存储滥用 */
+  private sanitizeDraft(raw: any): Record<string, any> | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const str = (v: any, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+    const draft: Record<string, any> = {
+      mode: str(raw.mode, 32),
+      sourceMode: str(raw.sourceMode, 32),
+      pickedContent: str(raw.pickedContent, 128),
+      draftText: str(raw.draftText, 20000),
+      topic: str(raw.topic, 500),
+      goal: str(raw.goal, 100),
+      length: str(raw.length, 32),
+      extra: str(raw.extra, 5000),
+      swapCase: str(raw.swapCase, 1000),
+      avoid: str(raw.avoid, 2000),
+      useIp: raw.useIp === true,
+      activeSkills: (Array.isArray(raw.activeSkills) ? raw.activeSkills : [])
+        .filter((x: any) => typeof x === 'string').slice(0, 50).map((x: string) => x.slice(0, 128)),
+    };
+    // 总量兜底：白名单后仍超 64KB 直接拒（正常表单远小于此）
+    if (JSON.stringify(draft).length > 64 * 1024) return null;
+    return draft;
+  }
+
+  /** 客户端时间只作冲突比较：非法/明显未来时钳到服务器当前时间 */
+  private draftUpdatedAt(raw: any): string {
+    const t = typeof raw === 'number' ? raw : Date.parse(String(raw ?? ''));
+    const nowMs = Date.now();
+    if (!Number.isFinite(t) || t <= 0 || t > nowMs + 5 * 60 * 1000) return new Date(nowMs).toISOString();
+    return new Date(t).toISOString();
+  }
+
+  /**
+   * 本流水线版本列表（#11）：只查这条线的 content_versions，
+   * 与全局 contents 列表（全部稿件）分开。线不存在返回 ok:false，
+   * 前端据此回退全部稿件视图。老稿子首次查询时仓库层补录当前稿一版。
+   */
+  getVersions(workspaceId: string, threadId: string) {
+    const t = this.content.getThreadIn(workspaceId, threadId);
+    if (!t) return { ok: false, message: '内容线不存在', versions: [] };
+    const rows = this.content.listContentVersions(workspaceId, threadId) ?? [];
+    return {
+      ok: true,
+      threadId,
+      contentId: threadId,
+      title: t.title,
+      versions: rows.map((v: any) => ({
+        id: v.id,
+        content_id: v.content_id,
+        version_no: v.version_no,
+        title: v.title,
+        body: v.body,
+        status: v.status,
+        label: v.label,
+        chars: v.chars,
+        is_current: !!v.is_current,
+        created_at: v.created_at,
+      })),
+    };
+  }
+
+  getDraft(workspaceId: string, threadId: string) {
+    const t = this.content.getThreadIn(workspaceId, threadId);
+    if (!t) return { ok: false, message: '内容线不存在' };
+    const row = this.content.getWritingDraft(workspaceId, threadId);
+    if (!row) return { ok: true, threadId, draft: null, updatedAt: null };
+    return {
+      ok: true, threadId,
+      draft: this.parseJson(row.payload, null),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  putDraft(workspaceId: string, threadId: string, body: any) {
+    const t = this.content.getThreadIn(workspaceId, threadId);
+    if (!t) return { ok: false, message: '内容线不存在' };
+    // 兼容 { draft, updatedAt } 与平铺表单字段两种 body
+    const draft = this.sanitizeDraft(body?.draft ?? body);
+    if (!draft) return { ok: false, message: '草稿内容无效或过大' };
+    const updatedAt = this.draftUpdatedAt(body?.updatedAt ?? body?.savedAt ?? body?.draft?.savedAt);
+    const row = this.content.putWritingDraft(workspaceId, threadId, JSON.stringify(draft), updatedAt);
+    // 旧版本写入会被仓库层挡下，返回实际落库版本供前端对齐
+    return {
+      ok: true, threadId,
+      draft: row ? this.parseJson(row.payload, draft) : draft,
+      updatedAt: row?.updated_at ?? updatedAt,
+    };
   }
 }

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { SourcesService } from '../sources/sources.service';
 import { isRealTranscript } from '../sources/source-analysis.service';
@@ -11,7 +11,7 @@ export type LibraryTaskStatus = 'queued' | 'running' | 'done' | 'error' | 'cance
 export type LibraryItemType = 'video' | 'image' | 'article' | 'post' | 'other';
 
 export interface LibraryItem {
-  id: number;
+  id: string;
   title: string;
   url: string;
   source: string;
@@ -36,18 +36,25 @@ export interface LibraryTask {
   progress: number;
   createdAt: string;
   updatedAt: string;
-  itemId?: number;
+  itemId?: string;
+  workspaceId: string;
   error?: string;
 }
 
+/**
+ * 素材库 = 当前工作台 sources 的视图。
+ *
+ * 以前这里是进程级内存 Map，启动时还从全库抓了任意工作台的前 14 条语料，
+ * 结果所有账号看到同一份列表、收藏/删除互相影响、导入落不到自己的台。
+ * 现在列表/详情/收藏/删除/导入全部按 workspace_id 查 sources 行，
+ * 不再有内存态或跨台兜底；控制器挂在 /workspaces/:id 下由守卫校验成员归属。
+ */
 @Injectable()
-export class LibraryService implements OnModuleInit {
+export class LibraryService {
   private readonly logger = new Logger(LibraryService.name);
-  private items = new Map<number, LibraryItem>();
+  /** 任务只记录本次进程里真实发生的导入结果，不再伪造延时进度 */
   private taskMap = new Map<number, LibraryTask>();
-  private itemSeq = 0;
   private taskSeq = 0;
-  private timers = new Map<number, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly db: StorageService,
@@ -55,144 +62,61 @@ export class LibraryService implements OnModuleInit {
     private readonly sources: SourcesService,
   ) {}
 
-  /**
-   * 依赖 StorageService 的 onModuleInit 先把 sqlite 打开，
-   * 构造函数里查库会拿到 undefined（Cannot read properties of undefined (reading 'prepare')）。
-   */
-  onModuleInit() {
-    this.seed();
-    this.seedFromCorpus();
+  /** sources 行 → 素材库卡片 */
+  private toItem(r: any, workspaceId: string): LibraryItem {
+    const id = String(r.id);
+    const url = String(r.url ?? '').trim();
+    const ws = encodeURIComponent(workspaceId);
+    const platform = String(r.platform ?? '').trim();
+    const fromUrl = url ? this.sourceFromUrl(url) : 'other';
+    const source = fromUrl !== 'other'
+      ? fromUrl
+      : (platform && platform !== 'manual' ? platform : 'other');
+    const hasCover = Boolean(String(r.cover_url ?? '').trim());
+    return {
+      id,
+      title: String(r.title ?? '').trim().slice(0, 120) || this.titleFromUrl(url),
+      url,
+      source,
+      type: this.typeFromUrl(url, r.platform),
+      author: String(r.author ?? '').trim(),
+      // 走本工作台的封面代理（服务端补 Referer 并缓存，浏览器不直连会过期的签名直链）
+      cover: hasCover ? `/api/workspaces/${ws}/library/${encodeURIComponent(id)}/cover` : '',
+      favorite: Number(r.library_favorite ?? 0) === 1,
+      createdAt: String(r.created_at ?? now()),
+      source_id: id,
+      cover_source_url: String(r.cover_url ?? ''),
+      video_ready: this.hasPlayableSource(r, workspaceId),
+    };
   }
 
   /**
-   * 从已采集语料补真实素材：素材库的封面只能来自真实资产，
-   * 演示文案没有封面时卡片只能落占位色块。这里把 sources / video_intel 里
-   * 已有真实封面的作品收进素材库，列表与预览就能直接出封面。
+   * 能否在线播放：只要同工作台有对应的情报行或稳定上游封面，就能实时重签播放。
+   * 查询限定 workspace_id，避免借别的账号的封面/直链把本条说成可播。
    */
-  private seedFromCorpus() {
-    if (!this.db?.db) return;
-    const rows = this.db.all(
-      `SELECT id, workspace_id, title, url, platform, author, cover_url, aweme_id, created_at FROM sources
-       WHERE cover_url IS NOT NULL AND cover_url <> ''
-       ORDER BY (cover_url LIKE '%/video-intel/cover/%') DESC, COALESCE(likes, 0) DESC
-       LIMIT 14`,
-    ) as any[];
-    if (!rows.length) return;
-    const seen = new Set([...this.items.values()].map((i) => i.url));
-    for (const r of rows) {
-      const url = String(r.url ?? '').trim();
-      if (!url || seen.has(url)) continue;
-      seen.add(url);
-      const item: LibraryItem = {
-        id: ++this.itemSeq,
-        title: String(r.title ?? '').slice(0, 80) || this.titleFromUrl(url),
-        url,
-        source: this.sourceFromUrl(url) || String(r.platform ?? 'other'),
-        author: String(r.author ?? ''),
-        // 走素材库自己的封面代理（不挂工作台、跨台可读），
-        // 直连上游签名直链在浏览器里会 401/过期
-        cover: `/api/library/${r.id}/cover`,
-        source_id: String(r.id),
-        cover_source_url: String(r.cover_url ?? ''),
-        video_ready: this.hasPlayableSource(r),
-        type: this.typeFromUrl(url, r.platform),
-        favorite: false,
-        createdAt: String(r.created_at ?? now()),
-      };
-      this.items.set(item.id, item);
-    }
-  }
-
-  /**
-   * 能否在线播放：只有封面来自上游 `/video-intel/cover/:id` 的作品，
-   * 播放时才能让上游按 aweme 实时重签 CDN 地址。Apify 采集的 douyinvod 直链
-   * 带签名有效期，几小时后就 403，不能当作可播源，否则预览层必然报「无法播放」。
-   */
-  private hasPlayableSource(row: any): boolean {
+  private hasPlayableSource(row: any, workspaceId: string): boolean {
     if (/\/video-intel\/cover\/\d+/.test(String(row?.cover_url ?? ''))) return true;
     const aweme = String(row?.aweme_id ?? '').trim();
     if (!aweme || !this.db?.db) return false;
     const hit = this.db.get(
-      `SELECT 1 FROM video_intel WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%' LIMIT 1`,
-      aweme,
+      `SELECT 1 FROM video_intel
+       WHERE workspace_id=? AND aweme_id=?
+         AND (cover_url LIKE '%/video-intel/cover/%' OR length(COALESCE(video_url,'')) > 0)
+       LIMIT 1`,
+      workspaceId, aweme,
     );
     return Boolean(hit);
   }
 
-  /**
-   * 导入/列表补封面：按 aweme_id 或原始 URL 在语料里找回真实封面。
-   * 命中 sources 行时返回同源封面代理地址（浏览器可用），否则回退原始直链。
-   */
-  private resolveCover(url: string, awemeId?: string): { cover: string; sourceId?: string; coverSourceUrl: string } {
-    const empty = { cover: '', coverSourceUrl: '' };
-    if (!this.db?.db) return empty;
-    const key = String(awemeId ?? '').trim() || (url.match(/\/video\/(\d{6,})/)?.[1] ?? '');
-    if (key) {
-      const hit = this.db.get(
-        `SELECT id, cover_url FROM sources
-         WHERE aweme_id=? AND cover_url IS NOT NULL AND cover_url<>'' LIMIT 1`,
-        key,
-      ) as any;
-      if (hit?.cover_url) {
-        return {
-          cover: `/api/library/${hit.id}/cover`,
-          sourceId: String(hit.id),
-          coverSourceUrl: String(hit.cover_url),
-        };
-      }
-      const intel = this.db.get(
-        `SELECT cover_url FROM video_intel WHERE aweme_id=? AND cover_url IS NOT NULL AND cover_url<>'' LIMIT 1`,
-        key,
-      ) as any;
-      if (intel?.cover_url) return { cover: '', coverSourceUrl: String(intel.cover_url) };
-    }
-    const byUrl = this.db.get(
-      `SELECT id, cover_url FROM sources
-       WHERE url=? AND cover_url IS NOT NULL AND cover_url<>'' LIMIT 1`,
-      url,
-    ) as any;
-    if (byUrl?.cover_url) {
-      return {
-        cover: `/api/library/${byUrl.id}/cover`,
-        sourceId: String(byUrl.id),
-        coverSourceUrl: String(byUrl.cover_url),
-      };
-    }
-    return empty;
+  private rowOf(workspaceId: string, id: string): any {
+    const row = this.db?.db
+      ? (this.db.get('SELECT * FROM sources WHERE id=? AND workspace_id=?', id, workspaceId) as any)
+      : null;
+    if (!row) throw new NotFoundException('素材不存在');
+    return row;
   }
 
-  private seed() {
-    const DAY = 24 * 60 * 60 * 1000;
-    const daysAgo = (days: number) => new Date(Date.now() - days * DAY).toISOString();
-    const samples = [
-      { title: 'AI 自媒体工作台如何搭建内容流水线', url: 'https://www.douyin.com/video/7300000000000000001', source: 'douyin', author: '生产力观察', favorite: true, at: daysAgo(0) },
-      { title: '小红书爆款封面的 6 个公式', url: 'https://www.xiaohongshu.com/explore/abc001', source: 'xiaohongshu', author: '设计生长', favorite: false, at: daysAgo(0) },
-      { title: '从 0 到 1 搭建个人 IP 的内容矩阵', url: 'https://www.douyin.com/video/7300000000000000002', source: 'douyin', author: '内容实验室', favorite: true, at: daysAgo(1) },
-      { title: '公众号长文选题的底层方法', url: 'https://mp.weixin.qq.com/s/demo001', source: 'wechat', author: '.write 研习社', favorite: false, at: daysAgo(3) },
-      { title: '短视频脚本结构拆解：前 3 秒决定完播', url: 'https://www.bilibili.com/video/BV1xx411c7mD', source: 'bilibili', author: '镜头语言', favorite: false, at: daysAgo(9) },
-      { title: 'YouTube Shorts 的封面与标题实验', url: 'https://www.youtube.com/watch?v=demo0001', source: 'youtube', author: 'Growth Lab', favorite: true, at: daysAgo(18) },
-      { title: '一条 X Thread 如何拆成 10 条内容', url: 'https://x.com/demo/status/10001', source: 'x', author: 'Content Ops', favorite: false, at: daysAgo(42) },
-    ];
-    samples.forEach((s) => {
-      const resolved = this.resolveCover(s.url);
-      const item: LibraryItem = {
-        id: ++this.itemSeq,
-        title: s.title,
-        url: s.url,
-        source: s.source,
-        author: s.author,
-        cover: resolved.cover,
-        source_id: resolved.sourceId,
-        cover_source_url: resolved.coverSourceUrl,
-        type: this.typeFromUrl(s.url, s.source),
-        favorite: s.favorite,
-        createdAt: s.at,
-      };
-      this.items.set(item.id, item);
-    });
-  }
-
-  list(query: {
+  list(workspaceId: string, query: {
     q?: string;
     source?: string;
     type?: string;
@@ -201,6 +125,12 @@ export class LibraryService implements OnModuleInit {
     page?: string | number;
     pageSize?: string | number;
   }) {
+    if (!this.db?.db) return { items: [], total: 0, page: 1, pageSize: 12 };
+    const rows = this.db.all(
+      'SELECT * FROM sources WHERE workspace_id=? ORDER BY created_at DESC',
+      workspaceId,
+    ) as any[];
+
     const q = String(query?.q ?? '').trim().toLowerCase();
     const sources = String(query?.source ?? '')
       .split(',')
@@ -227,8 +157,8 @@ export class LibraryService implements OnModuleInit {
     // 排序：可播的真实素材 > 有封面 > 新。
     // 演示文案没有封面、签名直链作品不能播，都压在后面，首屏才不会全是色块或死链。
     const score = (i: LibraryItem) => (i.video_ready ? 2 : 0) + (i.cover ? 1 : 0);
-    let list = [...this.items.values()].sort(
-      (a, b) => score(b) - score(a) || b.createdAt.localeCompare(a.createdAt) || b.id - a.id,
+    let list = rows.map((r) => this.toItem(r, workspaceId)).sort(
+      (a, b) => score(b) - score(a) || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
     );
     if (q) list = list.filter((item) =>
       item.title.toLowerCase().includes(q) ||
@@ -254,113 +184,94 @@ export class LibraryService implements OnModuleInit {
    *
    * covers 是资源模块解析出来的元信息（标题 / 封面直链 / 作者）：解析过的链接
    * 不该再显示成「导入作品 7300000…」这种文件名兜底标题，也不该只落个占位色块。
-   * 没有对应解析结果时照旧走 resolveCover 反查语料封面。
+   * 导入直接写当前工作台的 sources 行（正文/配图也由 sources 统一持有），
+   * 素材库随后从同一张表读出来，不再另建一份内存条目。
    */
-  async importUrls(urls: string[], covers: Array<{ url?: string; cover_url?: string; title?: string; author?: string }> = []) {
+  async importUrls(
+    workspaceId: string,
+    urls: string[],
+    covers: Array<{ url?: string; cover_url?: string; title?: string; author?: string }> = [],
+  ) {
+    if (!String(workspaceId ?? '').trim()) throw new BadRequestException('缺少工作台');
     const clean = [...new Set((urls ?? []).map((u) => String(u ?? '').trim()).filter(Boolean))];
     if (!clean.length) throw new BadRequestException('urls 不能为空');
     const metaByUrl = new Map(
       (covers ?? []).map((c) => [String(c?.url ?? '').trim(), c] as const).filter(([k]) => k),
     );
 
-    // 逐条走 sources 导入，拿一条真实语料行挂到素材上。
-    //
-    // 为什么现在要这么做：以前这里只调 resolveCover（按 URL 反查已有封面），
-    // 导入的链接既没有 sources 行也没有正文，素材详情只能显示一个标题。
-    // 公众号/小红书这类页面型链接的正文本来就该落在 sources.fulltext，
-    // 让 importFromUrl 统一处理（它内部已经接了抖音/B站/网页三条解析路径），
-    // 素材库就只是 sources 的一个视图，正文不用另存一份。
-    const results: Array<{ taskId: number; itemId: number }> = [];
+    const results: Array<{ taskId: number; itemId: string }> = [];
     for (const url of clean) {
       const meta = metaByUrl.get(url);
       let row: any = null;
       try {
-        row = await this.sources.importFromUrl(this.defaultWorkspaceId(), url);
+        row = await this.sources.importFromUrl(workspaceId, url);
       } catch (e) {
         this.logger.warn(`素材导入解析失败，降级为纯链接: ${url.slice(0, 80)} · ${(e as Error).message}`);
       }
-      const resolved = row ? { cover: `/api/library/${row.id}/cover`, sourceId: String(row.id), coverSourceUrl: String(row.cover_url ?? '') } : this.resolveCover(url);
-      const parsedCover = String(meta?.cover_url ?? '').trim();
-      const item: LibraryItem = {
-        id: ++this.itemSeq,
-        title: String(row?.title ?? meta?.title ?? '').trim().slice(0, 120) || this.titleFromUrl(url),
-        url,
-        source: this.sourceFromUrl(url),
-        author: String(row?.author ?? meta?.author ?? '').trim(),
-        cover: resolved.coverSourceUrl ? resolved.cover : '',
-        source_id: resolved.sourceId,
-        // 语料里找得到同源封面就用它（可代理），否则用解析出的原始直链
-        cover_source_url: resolved.coverSourceUrl || parsedCover,
-        type: this.typeFromUrl(url),
-        favorite: false,
-        createdAt: now(),
-      };
-      this.items.set(item.id, item);
-      const task = this.createTask('import', `导入素材 · ${item.title}`, item.id);
-      this.runMockTask(task.id, item.id);
+      if (!row) {
+        row = this.sources.create(workspaceId, {
+          url,
+          platform: this.sourceFromUrl(url),
+          title: String(meta?.title ?? '').trim().slice(0, 120) || this.titleFromUrl(url),
+          author: String(meta?.author ?? '').trim(),
+          cover_url: String(meta?.cover_url ?? '').trim(),
+          kind: 'work',
+          saved: 1,
+        });
+      } else if (meta) {
+        // 解析出的元信息补进 sources 行：只补缺失/占位项，不覆盖平台返回的有效值
+        const patch: string[] = [];
+        const args: any[] = [];
+        const wantTitle = String(meta.title ?? '').trim().slice(0, 120);
+        if (wantTitle && /^导入作品\s/.test(String(row.title ?? ''))) {
+          patch.push('title=?'); args.push(wantTitle);
+        }
+        const wantAuthor = String(meta.author ?? '').trim();
+        if (wantAuthor && (!row.author || ['本人导入', '平台用户'].includes(String(row.author)))) {
+          patch.push('author=?'); args.push(wantAuthor);
+        }
+        const wantCover = String(meta.cover_url ?? '').trim();
+        if (wantCover && !String(row.cover_url ?? '').trim()) {
+          patch.push('cover_url=?'); args.push(wantCover);
+        }
+        if (patch.length) {
+          try {
+            this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=? AND workspace_id=?`, ...args, row.id, workspaceId);
+            row = this.rowOf(workspaceId, String(row.id));
+          } catch (e) {
+            this.logger.warn(`导入元信息回填失败(${row.id}): ${(e as Error).message}`);
+          }
+        }
+      }
+      const item = this.toItem(row, workspaceId);
+      const task = this.createTask(workspaceId, 'import', `导入素材 · ${item.title}`, item.id, 'done', 100);
       results.push({ taskId: task.id, itemId: item.id });
     }
     return { taskIds: results.map((r) => r.taskId), results };
   }
 
-  /**
-   * 素材库导入没有工作台上下文（路径不挂 /workspaces），
-   * 但 sources 行必须有 workspace_id。取「最近一个有素材的工作台」当归属：
-   * 用户是在自己的工作台里点「导入素材」，落回它才是对的；
-   * 一个工作台都没有时退回空串，前端会把它显示成「其他来源」。
-   */
-  private defaultWorkspaceId(): string {
-    try {
-      const hit = this.db.get(
-        'SELECT workspace_id FROM sources WHERE workspace_id IS NOT NULL AND workspace_id<>\'\' ORDER BY created_at DESC LIMIT 1',
-      ) as any;
-      if (hit?.workspace_id) return String(hit.workspace_id);
-      const ws = this.db.get('SELECT id FROM workspaces ORDER BY created_at DESC LIMIT 1') as any;
-      return String(ws?.id ?? '');
-    } catch {
-      return '';
-    }
-  }
-
-  private createTask(type: LibraryTaskType, name: string, itemId?: number): LibraryTask {
+  private createTask(
+    workspaceId: string,
+    type: LibraryTaskType,
+    name: string,
+    itemId?: string,
+    status: LibraryTaskStatus = 'queued',
+    progress = 0,
+  ): LibraryTask {
     const ts = now();
     const task: LibraryTask = {
       id: ++this.taskSeq,
       type,
       name,
-      status: 'queued',
-      progress: 0,
+      status,
+      progress,
       createdAt: ts,
       updatedAt: ts,
       itemId,
+      workspaceId,
     };
     this.taskMap.set(task.id, task);
     return task;
-  }
-
-  private runMockTask(taskId: number, itemId: number) {
-    const tick = () => {
-      const task = this.taskMap.get(taskId);
-      if (!task || task.status === 'cancelled') return;
-      if (task.status === 'queued') {
-        task.status = 'running';
-        task.progress = 25;
-      } else {
-        task.progress = Math.min(100, task.progress + 25);
-      }
-      task.updatedAt = now();
-      const item = this.items.get(itemId);
-      if (item && task.progress >= 50 && item.title.startsWith('导入作品')) {
-        item.title = this.titleFromUrl(item.url);
-      }
-      if (task.progress >= 100) {
-        task.status = 'done';
-        this.timers.delete(taskId);
-        return;
-      }
-      this.timers.set(taskId, setTimeout(tick, 700));
-    };
-    this.timers.set(taskId, setTimeout(tick, 400));
   }
 
   private titleFromUrl(url: string) {
@@ -393,37 +304,32 @@ export class LibraryService implements OnModuleInit {
     return 'other';
   }
 
-  tasks() {
-    return [...this.taskMap.values()].sort((a, b) => b.id - a.id);
+  tasks(workspaceId: string) {
+    return [...this.taskMap.values()]
+      .filter((t) => t.workspaceId === workspaceId)
+      .sort((a, b) => b.id - a.id);
   }
 
   /**
-   * 素材详情：列表行 + 正文 + 配图。
-   *
-   * 为什么单独一条接口而不是塞进 list：正文可能上万字，列表一次拉 24 条会撑爆；
-   * 配图要走代理（跨台可读、签名不过期），也需要一次拿全张数才能渲染缩略图条。
+   * 素材详情：列表行 + 正文 + 配图。只查当前工作台的 sources 行。
    *
    * 抓取策略：库里没有真正文、且类型是图文/文章时，按需去原站抓一次
    * （SourcesService.enrichWebArticle，自带 10 分钟冷却）。抓不到如实给 reason，
    * 前端显示「原站需登录」而不是空正文——绝不拿标题拼一段假正文顶上。
    */
-  async detail(id: number) {
-    const item = this.items.get(Number(id));
-    if (!item) throw new NotFoundException('素材不存在');
-    const sid = String(item.source_id ?? '').trim();
-    const src = sid && this.db?.db ? (this.db.get('SELECT * FROM sources WHERE id=?', sid) as any) : null;
+  async detail(workspaceId: string, id: string) {
+    const src = this.rowOf(workspaceId, id);
+    const item = this.toItem(src, workspaceId);
+    const sid = String(src.id);
+    const ws = encodeURIComponent(workspaceId);
 
     let fulltext = String(src?.fulltext ?? '');
-    let images = sid ? this.sources.imagesOf(sid) : [];
+    let images = this.sources.imagesOf(sid);
     let textSource: 'transcript' | 'page' | 'metadata' | 'none' = 'none';
     let note = '';
 
-    // 纯演示条目（没有挂 sources 行）：没有正文可读，也不该去抓
-    // ——它的 url 是编的示例地址，抓了只会拿到一个 404 页面
-    if (!sid) note = '这条是演示素材，没有关联的原作正文。';
-
     const isArticleish = item.type === 'article' || item.type === 'post' || item.type === 'image';
-    if (sid && !fulltext.trim() && isArticleish) {
+    if (!fulltext.trim() && isArticleish) {
       const got = await this.sources.enrichWebArticle(sid);
       fulltext = got.fulltext || '';
       images = got.images.length ? got.images : images;
@@ -435,20 +341,20 @@ export class LibraryService implements OnModuleInit {
     textSource = !fulltext.trim() ? 'none' : isRealTranscript(fulltext) ? 'page' : 'metadata';
 
     // 配图统一改写成稳定代理地址：原站直链在浏览器里会 403 / 过期
-    const proxied = images.map((_, i) => (sid ? `/api/library/${sid}/img/${i}` : ''));
+    const proxied = images.map((_, i) => `/api/workspaces/${ws}/library/${encodeURIComponent(sid)}/img/${i}`);
 
     return {
       ...item,
       published_at: String(src?.published_at ?? ''),
-      source_id: sid || undefined,
+      source_id: sid,
       fulltext,
       text_source: textSource,
       text_note: note,
       chars: fulltext.length,
       excerpt: fulltext.replace(/\s+/g, ' ').trim().slice(0, 160),
-      images: proxied.filter(Boolean),
+      images: proxied,
       image_sources: images,
-      images_source: images.length ? (src ? 'sources' : 'page') : 'none',
+      images_source: images.length ? 'sources' : 'none',
       stats: {
         likes: Number(src?.likes ?? NaN) || null,
         comments: src?.comments ?? null,
@@ -461,29 +367,41 @@ export class LibraryService implements OnModuleInit {
     };
   }
 
-  toggleFavorite(id: number) {
-    const item = this.items.get(id);
-    if (!item) throw new NotFoundException('素材不存在');
-    item.favorite = !item.favorite;
-    return item;
+  /** 配图代理：先校验素材行属于当前工作台，再按序号读配图表 */
+  async image(workspaceId: string, sourceId: string, index: number) {
+    this.rowOf(workspaceId, sourceId);
+    return this.sources.imageBySourceId(sourceId, index);
   }
 
-  cancelTask(id: number) {
+  toggleFavorite(workspaceId: string, id: string) {
+    this.rowOf(workspaceId, id);
+    this.db.run(
+      `UPDATE sources SET library_favorite = CASE WHEN COALESCE(library_favorite,0)=1 THEN 0 ELSE 1 END
+       WHERE id=? AND workspace_id=?`,
+      id, workspaceId,
+    );
+    return this.toItem(this.rowOf(workspaceId, id), workspaceId);
+  }
+
+  cancelTask(workspaceId: string, id: number) {
     const task = this.taskMap.get(id);
-    if (!task) throw new NotFoundException('任务不存在');
+    if (!task || task.workspaceId !== workspaceId) throw new NotFoundException('任务不存在');
     if (task.status === 'done' || task.status === 'error' || task.status === 'cancelled') return task;
-    const timer = this.timers.get(id);
-    if (timer) clearTimeout(timer);
-    this.timers.delete(id);
     task.status = 'cancelled';
     task.updatedAt = now();
     return task;
   }
 
-  remove(id: number) {
-    if (!this.items.delete(id)) throw new NotFoundException('素材不存在');
-    for (const [taskId, task] of this.taskMap) {
-      if (task.itemId === id && (task.status === 'queued' || task.status === 'running')) this.cancelTask(taskId);
+  remove(workspaceId: string, id: string) {
+    this.rowOf(workspaceId, id);
+    // 配图单独成表，没有外键级联；先删图再删素材行（均已校验归属）
+    try { this.db.run('DELETE FROM source_images WHERE source_id=?', id); } catch { /* 配图表缺失时忽略 */ }
+    this.db.run('DELETE FROM sources WHERE id=? AND workspace_id=?', id, workspaceId);
+    for (const task of this.taskMap.values()) {
+      if (task.workspaceId === workspaceId && task.itemId === id && (task.status === 'queued' || task.status === 'running')) {
+        task.status = 'cancelled';
+        task.updatedAt = now();
+      }
     }
     return { ok: true, id };
   }

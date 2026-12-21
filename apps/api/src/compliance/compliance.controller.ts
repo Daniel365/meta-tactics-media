@@ -1,8 +1,13 @@
-import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post } from '@nestjs/common';
 import { ComplianceService } from './compliance.service';
 import { COMPLIANCE_PLATFORMS, PLATFORM_LABEL } from './compliance.rules';
 
-/** 违禁词检测：不绑 workspace 的「词库元信息」与绑 workspace 的「检测」分开。 */
+/**
+ * 违禁词检测（前台只读面）：只展示检测结果与整改提示。
+ * 规则库维护已迁后台（/api/admin/compliance/rules，AdminGuard + compliance:read/write + 审计）：
+ * 原 GET compliance/rules（规则清单含正则）、POST/DELETE workspaces/:id/compliance/rules
+ * （无鉴权写规则）已移除，前台不再有规则编辑入口。
+ */
 @Controller()
 export class ComplianceController {
   constructor(private readonly svc: ComplianceService) {}
@@ -14,25 +19,6 @@ export class ComplianceController {
       platforms: COMPLIANCE_PLATFORMS.map((p) => ({ key: p, label: PLATFORM_LABEL[p] ?? p })),
       rules: this.svc.rules().length,
       words: this.svc.rules().reduce((n, r) => n + (r.words?.length ?? 0), 0),
-    };
-  }
-
-  /** 规则清单（可按分类过滤），给运营看词库覆盖了什么 */
-  @Get('compliance/rules')
-  rules(@Query('category') category?: string) {
-    const all = this.svc.rules();
-    const list = category ? all.filter((r) => r.category === category) : all;
-    return {
-      rules: list.map((r) => ({
-        id: r.id,
-        category: r.category,
-        label: r.label,
-        level: r.level,
-        count: r.words?.length ?? 0,
-        regex: r.regex ?? '',
-        suggestion: r.suggestion,
-        platforms: r.platforms ?? [],
-      })),
     };
   }
 
@@ -62,16 +48,5 @@ export class ComplianceController {
   @Get('workspaces/:id/compliance/stats')
   stats(@Param('id') id: string) {
     return this.svc.stats(id);
-  }
-
-  /** 自定义规则：追加一条（运营补词，不改代码） */
-  @Post('workspaces/:id/compliance/rules')
-  addRule(@Param('id') id: string, @Body() body: any) {
-    return this.svc.addCustomRule(id, body);
-  }
-
-  @Delete('workspaces/:id/compliance/rules/:rid')
-  removeRule(@Param('id') id: string, @Param('rid') rid: string) {
-    return this.svc.removeCustomRule(id, rid);
   }
 }

@@ -79,6 +79,13 @@ function visibleStages(data: PipelineData): StageKey[] {
   const keys = (data.enabledStages?.length ? data.enabledStages : data.stagesMeta.map((s) => s.key));
   return showAllStages.value ? keys : keys.filter((k) => k !== 'review');
 }
+/** 术语副标题：流程条是主路径，段名行话就地解释（图例行 + chip 悬停共用一份） */
+const STAGE_HINT: Partial<Record<StageKey, string>> = {
+  writing: '成稿 = 把选题写成稿、定稿',
+  production: '成片 = 配音拼画面，出视频',
+  repurpose: '一稿多吃 = 一篇定稿，改成多平台版本',
+};
+
 function toggleSkip(item: ThreadItem, key: StageKey) {
   emit('skip', { threadId: item.threadId, stage: key });
 }
@@ -114,6 +121,11 @@ function toggleSkip(item: ThreadItem, key: StageKey) {
           {{ showAllStages ? '收起复盘' : '显示复盘' }}
         </button>
       </div>
+      <!-- 入口定位（#6）：流程条是主路径，左导航只是去任意页面、新建只是开新线 -->
+      <p class="w-full text-xs leading-relaxed text-muted">
+        主路径：按这条线往下走，点当前段或右下「下一步」即可，不必去左导航找入口。
+        <span class="opacity-80">{{ STAGE_HINT.writing }} · {{ STAGE_HINT.production }} · {{ STAGE_HINT.repurpose }}。</span>
+      </p>
     </header>
 
     <!-- 多选常开：选中条始终在场，不再有「开启/退出多选」开关 -->
@@ -136,7 +148,7 @@ function toggleSkip(item: ThreadItem, key: StageKey) {
 
     <div v-if="loading && !data" class="text-sm text-muted">加载中…</div>
     <div v-else-if="!items.length" class="border border-dashed border-border rounded-lg p-8 text-center text-sm text-muted">
-      {{ view === 'trash' ? '回收区是空的' : view === 'done' ? '还没有已完成的内容线，全流程走完的会出现在这里' : '还没有进行中的内容线，去「选题」建一条' }}
+      {{ view === 'trash' ? '回收区是空的' : view === 'done' ? '还没有已完成的内容线，全流程走完的会出现在这里' : '还没有进行中的内容线，去「选题」建一条，或点右上「新建」写个标题立项' }}
     </div>
 
     <article
@@ -186,7 +198,8 @@ function toggleSkip(item: ThreadItem, key: StageKey) {
               cellOf(item, key).state === 'skipped' ? 'opacity-50' : '',
               item.currentStage === key ? 'ring-1 ring-accent' : '',
             ]"
-            :title="cellOf(item, key).blocker || STAGE_LABEL[key]"
+            :title="cellOf(item, key).blocker || STAGE_HINT[key] || STAGE_LABEL[key]"
+            :aria-label="STAGE_HINT[key] || STAGE_LABEL[key]"
             @click="go({ ...item, nextHref: cellOf(item, key).href || item.nextHref })"
             @dblclick="key === 'repurpose' && toggleSkip(item, key)"
           >

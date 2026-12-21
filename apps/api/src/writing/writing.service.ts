@@ -4,7 +4,8 @@ import { ContentRepository } from '../content/content.repository';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
-import { quote, isMember, scaleQuote } from '../common/pricing';
+import { isMember } from '../common/pricing';
+import { assertPriceUnchanged, quoteForUser } from '../common/entitlements';
 import { randomUUID } from 'node:crypto';
 import { HabitResolver, type HabitProfile } from './habit.resolver';
 import { ModelRegistry } from '../models/registry.service';
@@ -109,17 +110,23 @@ export class WritingService {
     };
   }
 
-  private member() {
-    const bal = this.billing.balance();
+  private member(workspaceId = '') {
+    const bal = this.billing.balanceForWorkspace(workspaceId);
     return isMember({ sku: bal.member_sku, expires_at: bal.member_expires_at });
   }
 
   quoteFor(dto: WritingDto, workspaceId = '') {
     const kind = dto.variants ? 'rewrite_variants' : 'writing';
-    const base = quote(kind, {}, this.member());
-    // 倍率跟着 writing 环节实际生效的模型走：byok/bridge 为 0（用户自己付过钱）
+    // 扣分表 + 权益求值（会员价/每日免费额度）+ 旗舰档位系数；
+    // 注册表倍率跟着 writing 环节实际生效模型走：byok/bridge 为 0（用户自己付过钱），
+    // 与档位系数取较大者避免双重翻倍。报价与 start 扣分同源。
     const m = this.registry.multiplierFor('writing', workspaceId, 'text');
-    return scaleQuote(base, m.multiplier, m.mode === 'bridge' ? '本机 Agent' : m.mode === 'byok' ? '自带 Key' : '');
+    const owner = this.billing.ownerOfWorkspace(workspaceId);
+    return quoteForUser(this.db, owner, kind, { skills: dto.skills ?? [] }, {
+      scene: 'writing',
+      modelExternalId: m.modelKey || null,
+      registryMultiplier: m.multiplier,
+    });
   }
 
   list(workspaceId: string) {
@@ -181,12 +188,20 @@ export class WritingService {
       sourceTitle = r.title;
     }
     const q = this.quoteFor(dto, workspaceId);
+    // 不信任前端：预估价只核对，扣费按后端重算；幂等键防重复提交
+    assertPriceUnchanged((dto as any).expected_credits, q.credits);
+    const idem = String((dto as any).idempotency_key ?? '').trim().slice(0, 80);
+    if (idem && this.billing.alreadyCharged(idem, workspaceId)) {
+      throw new BadRequestException('该请求已提交，请勿重复点击');
+    }
     this.billing.charge(
       dto.variants ? 'writing_variants' : 'writing',
-      this.member() ? '会员写稿' : '单篇改写',
+      this.member(workspaceId) ? '会员写稿' : '单篇改写',
       q.credits,
-      '',
+      idem,
       workspaceId,
+      undefined,
+      q.snapshot,
     );
 
     const label = dto.variants ? '三版口播' : dto.mode === 'original' ? '按主题原创' : dto.mode === 'continuation' ? '按原稿续写' : '单篇改写';

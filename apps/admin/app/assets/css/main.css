@@ -1,0 +1,289 @@
+@import "tailwindcss";
+
+/*
+ * 字阶（2026-12-21 全局 16→14 精修）：html root 保持 16px 不动——Tailwind 的
+ * 间距/尺寸全是 rem（0.25rem=4px 网格、w-64=256、h-9=36），改 root 会把
+ * 间距一起缩到 3.5px 基数、破坏 4px 网格。只重定义 Tailwind 字阶令牌：
+ *   xs 12（徽标/表头/说明） sm 13（次要/按钮） base 14（正文/菜单/表格/输入）
+ *   lg 15（区块标题） xl 17（页标题） 2xl 22（指标数值）
+ * 页面里写 text-sm/base/lg 即自动落到新字阶；裸写 text-[16px] 等任意值禁止新增。
+ */
+@theme {
+  --text-xs: 0.75rem;    --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem; --text-base--line-height: 1.3125rem;
+  --text-lg: 0.9375rem;  --text-lg--line-height: 1.375rem;
+  --text-xl: 1.0625rem;  --text-xl--line-height: 1.5rem;
+  --text-2xl: 1.375rem;  --text-2xl--line-height: 1.75rem;
+  --text-3xl: 1.625rem;  --text-3xl--line-height: 2rem;
+}
+
+/*
+ * 元弈梦媒后台设计令牌（克制玻璃感，2026-12-21 impeccable colorize/polish）
+ * 暖米氛围底（微光晕，非光斑）+ 半透明白面板 + 发丝边框 + 分层柔影；
+ * 毛玻璃 blur 只给侧栏/顶栏/浮层，卡片只透不模糊（控大面积 blur 层数与性能）；
+ * backdrop-filter 不支持时回退实色（见 .glass* 的 @supports）。
+ * ------------------------------------------------------------------
+ * 规则（后续页面直接复用，不要再写裸色值）：
+ * - 强调色只有一个：--brand（暖赭，承接原 primary）。只用于当前页指示、
+ *   主按钮、链接、焦点环；不要拿它做装饰底色大面积铺开。
+ * - 状态色语义固定，不许挪用：
+ *     success     已完成 / 正常 / 已支付 / 已通过
+ *     warn        待处理 / 待审核 / 待支付 / 冻结中（需要人跟进）
+ *     danger      失败 / 驳回 / 禁用 / 删除等破坏性动作
+ *     maintenance 维护中 / 同步中 / 本地环境等中性进行态（不是警告）
+ *   每种状态有三档：-soft 浅底、（本体）文字/图标、-strong 深字（浅底上用）。
+ * - 文字三级：--text-primary / -secondary / -tertiary；禁用 --text-disabled。
+ * - 边框三级：--border-subtle（分隔线）/ --border（默认）/ --border-strong（输入框）。
+ * - 间距用 --space-*（4px 基数）；圆角 --radius-sm/md/lg；阴影只用 --shadow-* 两档。
+ * - 表格密度：在容器上加 .table-comfortable（默认）或 .table-compact。
+ * - 字体：Instrument Sans 风格层级；无外网字体时系统栈模拟（字重 400/500/600 拉开层级）。
+ * Tailwind 对齐：@theme inline 把令牌映射为 bg-brand / text-success / text-ink-secondary / border-line-strong
+ * 等工具类；shadcn 旧变量（--primary/--accent/--muted…）保留并指向新令牌，旧组件零改动。
+ */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  /* 新增语义色工具类：bg-brand / text-brand-strong / bg-success-soft / text-warn … */
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-success: var(--status-success);
+  --color-success-strong: var(--status-success-strong);
+  --color-success-soft: var(--status-success-soft);
+  --color-warn: var(--status-warn);
+  --color-warn-strong: var(--status-warn-strong);
+  --color-warn-soft: var(--status-warn-soft);
+  --color-danger: var(--status-danger);
+  --color-danger-strong: var(--status-danger-strong);
+  --color-danger-soft: var(--status-danger-soft);
+  --color-maintenance: var(--status-maintenance);
+  --color-maintenance-strong: var(--status-maintenance-strong);
+  --color-maintenance-soft: var(--status-maintenance-soft);
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-tertiary: var(--text-tertiary);
+  --color-line-subtle: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-sidebar: var(--sidebar);
+  --font-sans: var(--font-stack);
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+
+:root {
+  /* 字体：Instrument Sans 风格；不引外网字体，系统栈靠字重/字距拉层级 */
+  --font-stack: "Instrument Sans", ui-sans-system, system-ui, -apple-system,
+    "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono-stack: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* 单强调色 */
+  --brand: oklch(0.47 0.12 43);
+  --brand-strong: oklch(0.39 0.115 43);
+  --brand-soft: oklch(0.92 0.045 62 / 0.72);
+  --brand-foreground: oklch(0.99 0.005 90);
+
+  /* 状态色（语义固定，见文件头） */
+  --status-success: oklch(0.52 0.13 155);
+  --status-success-strong: oklch(0.42 0.12 155);
+  --status-success-soft: oklch(0.93 0.05 155 / 0.7);
+  --status-warn: oklch(0.58 0.13 75);
+  --status-warn-strong: oklch(0.46 0.115 70);
+  --status-warn-soft: oklch(0.93 0.055 85 / 0.72);
+  --status-danger: oklch(0.55 0.2 25);
+  --status-danger-strong: oklch(0.47 0.19 25);
+  --status-danger-soft: oklch(0.94 0.04 25 / 0.7);
+  --status-maintenance: oklch(0.52 0.05 250);
+  --status-maintenance-strong: oklch(0.43 0.055 250);
+  --status-maintenance-soft: oklch(0.92 0.025 250 / 0.7);
+
+  /* 文字层级 */
+  --text-primary: oklch(0.2 0.012 55);
+  --text-secondary: oklch(0.4 0.016 58);
+  --text-tertiary: oklch(0.5 0.016 60); /* 暖底/玻璃面板上 ≥4.5:1 */
+  --text-disabled: oklch(0.66 0.012 60);
+
+  /* 表面与边框 */
+  /* 玻璃表面：半透明白透出氛围底；raised 更实（浮层/弹窗），sunken 暖色沉底 */
+  --surface: oklch(1 0 0 / 0.62);
+  --surface-raised: oklch(1 0 0 / 0.84);
+  --surface-sunken: oklch(0.92 0.02 78 / 0.55);
+  --field: oklch(1 0 0 / 0.72); /* 输入框：比面板实一档，保证录入对比 */
+  --sidebar: oklch(1 0 0 / 0.52);
+  --topbar: oklch(0.99 0.008 85 / 0.6);
+  /* 发丝边框：深色低透明度，在玻璃上比实色灰边更干净 */
+  --border-subtle: oklch(0.45 0.03 60 / 0.13);
+  --border: oklch(0.45 0.03 60 / 0.18);
+  --border-strong: oklch(0.42 0.03 60 / 0.32);
+
+  /* 间距（4px 基数）/ 圆角 / 阴影 / 焦点 */
+  --space-1: 0.25rem; --space-2: 0.5rem; --space-3: 0.75rem; --space-4: 1rem;
+  --space-5: 1.25rem; --space-6: 1.5rem; --space-8: 2rem; --space-10: 2.5rem;
+  --radius: 0.625rem;
+  /* 分层柔影：近距定形 + 远距氛围，带暖色偏；玻璃面板另加顶部内高光 */
+  --shadow-sm: 0 1px 2px oklch(0.35 0.04 55 / 0.07), 0 4px 14px oklch(0.35 0.04 55 / 0.06);
+  --shadow-md: 0 2px 6px oklch(0.35 0.04 55 / 0.08), 0 16px 40px oklch(0.35 0.04 55 / 0.14);
+  --shadow-glass: inset 0 1px 0 oklch(1 0 0 / 0.65), 0 1px 2px oklch(0.35 0.04 55 / 0.05), 0 12px 32px oklch(0.35 0.04 55 / 0.09);
+  --focus-ring: 0 0 0 3px oklch(0.62 0.1 50 / 0.35);
+
+  /* 布局尺寸 */
+  --sidebar-width: 16rem;
+  --sidebar-width-collapsed: 4.25rem;
+  --topbar-height: 3.5rem;
+
+  /* shadcn 旧变量 → 新令牌（旧组件零改动） */
+  --background: oklch(0.955 0.016 78); /* 暖米画布（氛围渐变的实色兜底） */
+  --foreground: var(--text-primary);
+  --card: var(--surface);
+  --card-foreground: var(--text-primary);
+  --popover: var(--surface-raised);
+  --popover-foreground: var(--text-primary);
+  --primary: var(--brand);
+  --primary-foreground: var(--brand-foreground);
+  --secondary: oklch(0.93 0.02 78 / 0.65);
+  --secondary-foreground: oklch(0.3 0.02 60);
+  --muted: oklch(0.92 0.018 78 / 0.55);
+  --muted-foreground: var(--text-secondary); /* 占位/次要文字达 AA */
+  --accent: var(--brand-soft);
+  --accent-foreground: var(--brand-strong);
+  --destructive: var(--status-danger);
+  --destructive-foreground: oklch(0.99 0 0);
+  --input: var(--border-strong);
+  --ring: oklch(0.62 0.1 50);
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  body {
+    /* 氛围底：暖米基底 + 三处极淡径向光晕（琥珀/鼠尾草/陶土），固定不随滚动漂移；
+       克制原则：光晕只提供玻璃的透光来源，不做光斑、不发光、不用紫蓝默认 */
+    background:
+      radial-gradient(1100px 620px at 12% -10%, oklch(0.89 0.065 68 / 0.55), transparent 62%),
+      radial-gradient(900px 560px at 96% 0%, oklch(0.91 0.04 152 / 0.4), transparent 60%),
+      radial-gradient(1000px 700px at 55% 112%, oklch(0.9 0.05 38 / 0.34), transparent 62%),
+      linear-gradient(160deg, oklch(0.97 0.014 82), var(--background) 55%, oklch(0.94 0.018 74));
+    background-attachment: fixed;
+    color: var(--foreground);
+    font-family: var(--font-stack);
+    font-size: 14px;
+    line-height: 1.5;
+    letter-spacing: 0; /* CJK 小字不收字距（unslop cjk 规则） */
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection { background: var(--brand-soft); color: var(--brand-strong); }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* ---- 字阶（页面复用：标题靠字重+字距，不靠放大+装饰） ---- */
+.type-page-title { font-size: 17px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
+.type-section-title { font-size: 15px; line-height: 22px; font-weight: 600; color: var(--text-primary); }
+.type-menu { font-size: 14px; line-height: 20px; }
+.type-body { font-size: 14px; line-height: 21px; color: var(--text-primary); }
+.type-secondary { font-size: 13px; line-height: 20px; color: var(--text-secondary); }
+.type-caption { font-size: 12px; line-height: 18px; color: var(--text-tertiary); }
+.type-numeric { font-variant-numeric: tabular-nums; }
+
+/* ---- 表格密度：容器加类即可，覆盖 TableCell 的默认内边距 ---- */
+.table-comfortable td { padding-block: 0.5rem; font-size: 14px; line-height: 20px; }
+.table-comfortable th { height: 2.25rem; font-size: 12px; }
+.table-compact td { padding-block: 0.375rem; font-size: 13px; line-height: 20px; }
+.table-compact th { height: 2rem; font-size: 12px; }
+
+/* 侧栏滚动条：细、无装饰 */
+.nav-scroll { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.nav-scroll::-webkit-scrollbar { width: 6px; }
+.nav-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+.nav-scroll::-webkit-scrollbar-track { background: transparent; }
+
+/* ---- 玻璃感工具类（克制版） ----
+ * .glass-chrome：侧栏/顶栏等固定 chrome，毛玻璃 blur + 饱和提升；
+ * .glass-panel：内容面板，只透不模糊（大面积多层 blur 伤性能），靠半透明+发丝边+柔影；
+ * .glass-float：弹窗/下拉/Toast 等浮层，blur + 更实的底保证可读。
+ * 不支持 backdrop-filter 时回退近实色，文字对比不依赖透光。 */
+.glass-chrome {
+  background: var(--sidebar);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+}
+.glass-topbar {
+  background: var(--topbar);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+}
+.glass-panel {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-glass);
+}
+.glass-float {
+  background: var(--surface-raised);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  backdrop-filter: blur(20px) saturate(1.35);
+  box-shadow: var(--shadow-md);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-chrome { background: oklch(0.975 0.01 82); }
+  .glass-topbar { background: oklch(0.985 0.008 85); }
+  .glass-panel { background: oklch(0.99 0.006 85); }
+  .glass-float { background: oklch(0.995 0.004 85); }
+}
+
+/* ---- shadcn-vue（reka-ui）浮层入场动画：克制 fade + 微缩放，reduced-motion 已在 base 层统一压制 ---- */
+@keyframes ui-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ui-dialog-in {
+  from { opacity: 0; scale: 0.97; }
+  to { opacity: 1; scale: 1; }
+}
+@keyframes ui-pop-in {
+  from { opacity: 0; scale: 0.96; }
+  to { opacity: 1; scale: 1; }
+}
+.ui-overlay[data-state="open"] { animation: ui-fade-in 150ms ease-out; }
+.ui-dialog[data-state="open"] { animation: ui-dialog-in 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+.ui-pop[data-state="open"],
+.ui-pop[data-state="delayed-open"],
+.ui-pop[data-state="instant-open"] {
+  animation: ui-pop-in 140ms ease-out;
+  transform-origin: var(
+    --reka-dropdown-menu-content-transform-origin,
+    var(
+      --reka-popover-content-transform-origin,
+      var(--reka-select-content-transform-origin, var(--reka-tooltip-content-transform-origin, center))
+    )
+  );
+}

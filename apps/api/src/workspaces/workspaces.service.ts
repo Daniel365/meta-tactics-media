@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
 import { ContentRepository } from '../content/content.repository';
 import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
-import { MODELS, RATIOS, RESOLUTIONS, effectiveScene, normalizePlatform, normalizePlatformConfig, type CustomModelDef, type EffectiveScene, type RatioKey, type ResolutionKey, type SceneKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
+import { MODELS, RATIOS, RESOLUTIONS, SCENE_CONFIG, allowedModelsForScene, effectiveScene, modelAllowsRatioFor, modelAllowsResolutionFor, normalizePlatform, normalizePlatformConfig, resolutionLabel, resolveModelDef, type CustomModelDef, type EffectiveScene, type RatioKey, type ResolutionKey, type SceneKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
 import { parseKinds } from '../common/catalog/model-kinds';
 import { engineLabel } from '../plugins/local-engines';
 
@@ -148,7 +148,12 @@ export class WorkspacesService {
     const defaults = rulesFromTemplate(tpl);
     const collect = this.parseJson(row?.collect_rules, defaults.collect_rules);
     const repurpose = this.parseJson(row?.repurpose_rules, defaults.repurpose_rules);
-    const platformConfig = this.platformConfigOf(row, collect, repurpose, defaults.platform_config);
+    const rawPlatformConfig = this.platformConfigOf(row, collect, repurpose, defaults.platform_config);
+    const rawCover = this.parseJson(row?.cover_rules, defaults.cover_rules);
+    // 存量纠正（读取时，不改数据文件）：默认比例/清晰度与默认模型不兼容时回落可生成值，
+    // 如旧工作台封面默认 4:5 + Seedream 5.5 → 3:4，前端不再触发自动纠正提示。
+    const corrected = this.correctStoredDefaults(rawPlatformConfig, rawCover, this.getCustomModels(id));
+    const platformConfig = corrected.platform_config;
     return {
       workspace_id: id,
       name: ws.name,
@@ -158,7 +163,7 @@ export class WorkspacesService {
       stages: this.parseJson(row?.stage_enabled, defaults.stage_enabled),
       collect,
       writing: this.parseJson(row?.writing_rules, defaults.writing_rules),
-      cover: this.parseJson(row?.cover_rules, defaults.cover_rules),
+      cover: corrected.cover,
       repurpose,
       review: this.parseJson(row?.review_rules, defaults.review_rules),
       display: { ...defaults.display_rules, ...this.parseJson(row?.display_rules, {}) },
@@ -166,6 +171,73 @@ export class WorkspacesService {
       updated_at: row?.updated_at ?? null,
       counts: this.counts(id),
     };
+  }
+
+  /** 读取时纠正存量默认值：scene defaults 与 cover 规则都对齐到默认模型真正支持的组合 */
+  private correctStoredDefaults(
+    pc: WorkspacePlatformConfig,
+    cover: any,
+    customModels: CustomModelDef[],
+  ): { platform_config: WorkspacePlatformConfig; cover: any } {
+    const outPc: WorkspacePlatformConfig = { ...pc, scene: pc.scene ? { ...pc.scene } : undefined };
+    for (const scene of ['video', 'cover', 'image'] as const) {
+      const ov = outPc.scene?.[scene];
+      if (!ov?.defaults) continue;
+      const eff = effectiveScene(scene, pc, customModels);
+      outPc.scene![scene] = { ...ov, defaults: { ...ov.defaults, ...eff.defaults } };
+    }
+    const coverEff = effectiveScene('cover', outPc, customModels);
+    const nextCover = { ...(cover ?? {}) };
+    const coverModelKey = nextCover.model && coverEff.models.includes(nextCover.model)
+      ? nextCover.model : coverEff.defaults.model;
+    const coverDef = resolveModelDef(coverModelKey, customModels);
+    if (Array.isArray(nextCover.ratios) && coverDef) {
+      nextCover.ratios = Array.from(new Set(nextCover.ratios.map((r: any) =>
+        modelAllowsRatioFor(coverDef, String(r) as RatioKey, 'cover') ? String(r) : coverEff.defaults.ratio,
+      )));
+    }
+    if (nextCover.model && !coverEff.models.includes(nextCover.model)) nextCover.model = coverEff.defaults.model;
+    if (nextCover.resolution && coverDef
+      && !modelAllowsResolutionFor(coverDef, String(nextCover.resolution) as ResolutionKey, 'cover')) {
+      nextCover.resolution = coverEff.defaults.resolution;
+    }
+    return { platform_config: outPc, cover: nextCover };
+  }
+
+  /**
+   * 保存时兼容校验（B1/B2）：默认比例/清晰度必须与所选模型兼容，不兼容不落库。
+   * 错误用用户语言，不暴露内部字段名。
+   */
+  private assertSceneDefaults(scene: SceneKey, defaults: any, customModels: CustomModelDef[]) {
+    if (!defaults || typeof defaults !== 'object') return;
+    const base = SCENE_CONFIG[scene];
+    const modelKey = String(defaults.model ?? base.defaults.model);
+    if (defaults.model !== undefined && !allowedModelsForScene(scene, customModels).includes(modelKey)) {
+      throw new BadRequestException(`所选模型暂不可用于${base.label}，请重新选择模型`);
+    }
+    const def = resolveModelDef(modelKey, customModels);
+    if (!def) throw new BadRequestException(`所选模型暂不可用于${base.label}，请重新选择模型`);
+    if (defaults.ratio !== undefined && defaults.ratio !== null && String(defaults.ratio) !== '') {
+      const ratio = String(defaults.ratio) as RatioKey;
+      const allowed = base.ratios.filter((r) => modelAllowsRatioFor(def, r, scene));
+      if (!allowed.includes(ratio)) {
+        throw new BadRequestException(
+          `当前模型不支持 ${ratio} 画幅，请改选 ${allowed.join(' / ')}，或先切换模型`,
+        );
+      }
+    }
+    if (defaults.resolution !== undefined && defaults.resolution !== null && String(defaults.resolution) !== '') {
+      const res = String(defaults.resolution).toLowerCase() as ResolutionKey;
+      const pool = Array.from(new Set([
+        ...(base.resolutions.video ?? []), ...(base.resolutions.image ?? []),
+      ]));
+      const allowed = pool.filter((r) => modelAllowsResolutionFor(def, r, scene));
+      if (!allowed.includes(res)) {
+        throw new BadRequestException(
+          `当前模型不支持 ${resolutionLabel(res)} 清晰度，请改选 ${allowed.map((r) => resolutionLabel(r)).join(' / ')}，或先切换模型`,
+        );
+      }
+    }
   }
 
   /** 读取 platform_config；老库没有该列 / 空对象时由 collect ∪ repurpose 派生 */
@@ -237,6 +309,27 @@ export class WorkspacesService {
         collect_rules: synced.collect,
         repurpose_rules: synced.repurpose,
       };
+    }
+    // 保存前兼容校验：只校验本次提交涉及的场景/封面规则，未涉及的存量值走读取时纠正
+    const customModels = this.getCustomModels(id);
+    if (body.platform_config?.scene && typeof body.platform_config.scene === 'object') {
+      for (const scene of Object.keys(body.platform_config.scene)) {
+        if (scene === 'video' || scene === 'cover' || scene === 'image') {
+          this.assertSceneDefaults(scene, next.platform_config.scene?.[scene]?.defaults, customModels);
+        }
+      }
+    }
+    if (body.cover && (body.cover.ratios !== undefined || body.cover.model !== undefined || body.cover.resolution !== undefined)) {
+      const coverModel = next.cover_rules.model
+        ?? next.platform_config.scene?.cover?.defaults?.model
+        ?? SCENE_CONFIG.cover.defaults.model;
+      const ratios = Array.isArray(next.cover_rules.ratios) && next.cover_rules.ratios.length
+        ? next.cover_rules.ratios : [undefined];
+      for (const ratio of ratios) {
+        this.assertSceneDefaults('cover', {
+          model: coverModel, ratio, resolution: next.cover_rules.resolution,
+        }, customModels);
+      }
     }
     this.db.run(
       `INSERT INTO workspace_settings
@@ -654,9 +747,9 @@ export class WorkspacesService {
     const ratios = Array.isArray(body?.capabilities?.ratios) ? body.capabilities.ratios.map((x: any) => String(x)) : [];
     const resolutions = Array.isArray(body?.capabilities?.resolutions) ? body.capabilities.resolutions.map((x: any) => String(x)) : [];
     const badRatio = ratios.find((r: string) => !RATIOS.some((x) => x.key === r));
-    if (badRatio) throw new BadRequestException(`ratio 不支持：${badRatio}`);
+    if (badRatio) throw new BadRequestException(`不支持 ${badRatio} 这个画幅，请从可选画幅中选择`);
     const badRes = resolutions.find((r: string) => !RESOLUTIONS.some((x) => x.key === r));
-    if (badRes) throw new BadRequestException(`resolution 不支持：${badRes}`);
+    if (badRes) throw new BadRequestException(`不支持 ${badRes} 这个清晰度，请从可选清晰度中选择`);
     return { ratios, resolutions };
   }
 

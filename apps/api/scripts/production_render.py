@@ -169,7 +169,7 @@ def draw_gradient(size, top, bottom):
     return img, d
 
 
-def make_frame(index, total, title, text, ratio, out_png, font_path):
+def make_frame(index, total, title, text, ratio, out_png, font_path, subtitles=True):
     if ratio == "16:9":
         w, h = 1920, 1080
     else:
@@ -206,7 +206,8 @@ def make_frame(index, total, title, text, ratio, out_png, font_path):
     d.text((pad + int(w * 0.012), int(h * 0.255)), "口播稿 · 第 %d / %d 段" % (index + 1, total),
            font=small_font, fill=ACCENT)
 
-    body_lines = wrap_text(d, text, body_font, w - pad * 2 - int(w * 0.02))
+    # subtitles=False：不烧录口播正文（标题/段号保留），与后端字幕开关契约一致
+    body_lines = wrap_text(d, text, body_font, w - pad * 2 - int(w * 0.02)) if subtitles else []
     max_lines = 9 if ratio == "16:9" else 14
     if len(body_lines) > max_lines:
         body_lines = body_lines[: max_lines - 1] + ["…"]
@@ -303,6 +304,7 @@ def main():
     font = find_font()
     ratio = job.get("ratio") if job.get("ratio") in ("9:16", "16:9") else "9:16"
     voice = job.get("voice") or "Tingting"
+    subtitles = job.get("subtitles") is not False
     title = job.get("title") or "未命名成片"
     raw_segments = job.get("segments")
     if isinstance(raw_segments, list) and raw_segments:
@@ -366,7 +368,7 @@ def main():
 
         # ---- 分支 B：文稿画面（原行为；也是数字人驱动失败时的兜底）----
         png = workdir / ("frame_%d.png" % i)
-        fw, fh = make_frame(i, total, title, seg_text, ratio, png, font)
+        fw, fh = make_frame(i, total, title, seg_text, ratio, png, font, subtitles)
         frames.append(png)
 
         vf = (
@@ -400,7 +402,7 @@ def main():
         progress(6 + int(66 * (i + 1) / total))
 
     progress(76)
-    total_duration = write_srt(segs, srt_path)
+    total_duration = write_srt(segs, srt_path) if subtitles else sum(s.get("duration", 0) for s in segs)
 
     video_list = workdir / "video_list.txt"
     audio_list = workdir / "audio_list.txt"
@@ -432,7 +434,7 @@ def main():
     result = {
         "status": "success",
         "output": str(output),
-        "srt": str(srt_path),
+        "srt": str(srt_path) if subtitles else "",
         "ratio": ratio,
         "voice": voice,
         "avatar": {

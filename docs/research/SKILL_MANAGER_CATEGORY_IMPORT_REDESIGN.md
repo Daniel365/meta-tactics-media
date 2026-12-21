@@ -1,7 +1,7 @@
 ---
 title: 元造梦媒技能管理分类、导入与布局重构方案
 date: 2026-12-21
-version: v2.1
+version: v2.2
 status: p0-implemented
 scope: apps/web + apps/api/src/skills
 refs:
@@ -23,6 +23,7 @@ refs:
 | v1 | 2026-12-21 | 初稿：信息架构、全页/抽屉布局、导入三步、接口草图、验收 AC-01..15 |
 | v2 | 2026-12-21 | 按 §17 审核意见修订：市场落位统一为独立抽屉（R4）；来源/状态只在工具条（R5）；抽屉以现行 `SideDrawer` 720px 可拖拽重写现状与容器规格，组件名改 `SideDrawer.vue`（R1、R2）；区分 `SkillSelector` / `SkillQuickPicker` / `SkillManagerDrawer` 三个组件（R3）；市场只展示 GitHub 星数（R6）；导入改为 `preview → commit` 两段接口并补齐范围、解析、重名、幂等、响应语义（§8、§9）；连接器与插件/套件移入附录 A；验收按 P0/P1/P2 分组并补负向用例；补回写规则、ESC 栈归属、注入预览、响应式双表 |
 | v2.1 | 2026-12-21 | P0 实现回写：新增 `skill-import.service.ts` 与 `POST /skills/import/preview`、`POST /skills/import`；前端重写 `SkillCard.vue`、新增 `SkillDetailInspector.vue` / `SkillImportDialog.vue` / `useOverlayStack.ts` / `Switch.vue`，`SkillManagerPanel.vue` 左栏分类+工具条+三列详情、市场删手填 owner/repo，`SkillSelector` 加导入入口；新增 `e2e/skill-import-spec.mjs` 与 `e2e/skill-ui-spec.mjs` |
+| v2.2 | 2026-12-21 | 交互纠偏：全页详情统一用 `SideDrawer` 从右侧打开，撤销 ≥1440 常驻第三列；创作页「在具体使用的地方管理技能」链路不再出现「导入技能」按钮，导入收敛到 `/skills` 全页；文档同步更新布局、入口、验收与 e2e |
 
 ---
 
@@ -56,7 +57,7 @@ refs:
 | 参考 WorkBuddy | 「参考 workbuddy 的技能市场，怎么去做交互的，怎么分类，怎么友好的用户交互，安装skill」 | 借鉴「市场 / 已安装」分离、卡片热度、一键安装、启停与卸载分离、搜索；按元造梦媒的环节模型重构 |
 | 去掉 owner/repo 输入 | 「或手动填写 owner/repo 这个不太好用，就不要了」 | 前端删除手动 GitHub 表单；GitHub 安装只保留市场卡片的一键安装 |
 | 增加导入 | 「改成直接在技能模块增加导入功能，可以直接导入skill的」 | 新增统一「导入技能」入口；P0 支持单个 `SKILL.md` 与多选 `.md`，两段式「预览 → 提交」，默认停用，预览期选挂载 |
-| 样式重构 | 「技能管理这个页面需要样式布局重构下 /impeccable」 | 全页改三区工作台；嵌入式抽屉改紧凑主从布局；移除嵌套卡片、重复标题、整页级状态卡和横向溢出 |
+| 样式重构 | 「技能管理这个页面需要样式布局重构下 /impeccable」 | 全页改两区列表 + 右侧详情抽屉；嵌入式抽屉改紧凑主从布局；移除嵌套卡片、重复标题、整页级状态卡和横向溢出 |
 
 ---
 
@@ -225,33 +226,32 @@ refs:
 ### 6.1 结构
 
 ```text
-┌──────────────────────────────────────────────────────────────┐
-│ 能力中心 / 连接器                        （顶部入口，只跳转）  │
-│ 技能  管理创作各环节使用的指令包    [发现技能]  [导入技能]     │
-├────────────────┬───────────────────────────────┬─────────────┤
-│ 左栏 224px     │ 工具条：搜索 · 来源 · 状态 · 排序 · 视图 │ 详情 360px  │
-│ 全部技能       │ 摘要：已安装 12 · 已启用 8 · 覆盖 5 个环节 │ 摘要        │
-│ 按创作环节     │                               │ 正文预览    │
-│  选题 … 智能体 │ 卡片网格（auto-fill 240px）    │ 挂载开关    │
-│ 全局技能       │                               │ 注入效果预览 │
-│                │                               │ 来源与校验  │
-└────────────────┴───────────────────────────────┴─────────────┘
+┌────────────────┬────────────────────────────────────────────┐
+│ 左栏 208/224px │ 工具条：搜索 · 来源 · 状态 · 排序 · 视图   │
+│ 全部技能       │ 摘要：已安装 12 · 已启用 8 · 覆盖 5 个环节 │
+│ 按创作环节     │                                            │
+│  选题 … 智能体 │ 卡片网格（auto-fill 240px）               │
+│ 全局技能       │                                            │
+└────────────────┴────────────────────────────────────────────┘
+                           ↓ 点卡片 / 详情
+                    右侧 SideDrawer（360–520px，可拖拽）
+                    标题 · 摘要 · 正文预览 · 挂载 · 注入预览 · 来源
 ```
 
-- 默认选中「全部技能」；未选中任何卡片时右侧详情区显示引导文案（「从左侧选一个技能查看正文与挂载」），不自动展开第一个。
+- 默认选中「全部技能」；详情不再常驻第三列，点卡片或「详情」统一从右侧 `SideDrawer` 打开，关闭后回到列表。抽屉标题固定「技能详情」，副标题是当前技能名。
 - 页头两个按钮：次按钮 `[发现技能]` 打开 `SkillMarketDrawer`；主按钮 `[导入技能]` 打开 `SkillImportDialog`。
 
 ### 6.2 视觉规则
 
-- 页面容器：`mx-auto w-full max-w-[1440px] px-6 py-6`，全页 gutter 一致。
-- 三栏 gap：`16px`；左栏 `w-56 shrink-0`；详情 `w-[360px] shrink-0`；内容区显式 `min-w-0`。
+- 页面容器：`mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-8`，全页 gutter 一致。
+- 两栏 gap：`16px`；左栏 208/224px；内容区显式 `min-w-0`。详情单独 teleport 到 body 的右侧抽屉，不参与 grid。
 - 卡片网格：`grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))]`，避免单列 grid 被长内容撑破（见 memory `css-grid-single-column-overflow`）。
 - 左栏是平铺列表，不是卡片树：每组一个 12px 标题，下面 32px 行高，选中态用左侧 2px accent 指示条 + 浅背景；每行右侧灰色数量。
 - 摘要条是一行文字 chips：`已安装 12 · 已启用 8 · 覆盖 5 个环节 · 本地导入 3`。替代原 4 张大状态卡。
 - 卡片是单层容器：去掉 `Panel` 内的伪嵌套，卡片自身就是 border + bg + radius。
 - 卡片 footer 只放主操作：启停 Switch + 「详情」；卸载收进卡片 `...` 菜单。
-- 详情面板：`sticky; top: 16px`，**自身不做独立滚动**，跟随页面滚动；只有「正文预览」块在超过约 24 行时折叠，提供「展开全文 / 收起」，避免滚动套滚动。
-- 页面宽度不足时详情改为右侧浮出覆盖层，规则见 §12.1。
+- 详情抽屉：`SideDrawer size="sm"` 默认 360px，可拖拽到 520px；头部显示技能名，内容区自身滚动，正文长文本仍提供「展开全文 / 收起」。
+- 详情在所有视口宽度下都从右侧抽屉打开，不再按 1024/1280/1440 切换常驻列与覆盖层。
 - 所有长 ID、repo、sha256 用 `truncate` 或 `break-all`，并给 `title`。
 - 空态不是一句「暂无数据」：要有动作入口，如「导入 SKILL.md」「去市场看看」。
 
@@ -282,7 +282,7 @@ refs:
 
 | 组件 | 在哪 | 职责 | 本次改动 |
 |---|---|---|---|
-| `SkillSelector.vue` | 创作页头部（如 writing / cover / production） | 只列「当前环节 + 已启用」的技能；`v-model:skills` 决定**本次请求**带哪些技能，不改全局启停；点「管理全部技能 →」emit `manage` | 抽屉底部加「导入技能」；其余语义不变（§10.4） |
+| `SkillSelector.vue` | 创作页头部（如 writing / cover / production） | 只列「当前环节 + 已启用」的技能；`v-model:skills` 决定**本次请求**带哪些技能，不改全局启停；点「管理全部技能 →」emit `manage` | 抽屉底部只保留「管理全部技能 → / 完成」，移除「导入技能」；其余语义不变（§10.4） |
 | `SkillQuickPicker.vue` | 全局副驾 / Agent 快捷勾选 | 勾选即启用 / 停用（全局开关） | 不改 |
 | `SkillManagerDrawer.vue` | 「管理全部技能 →」、`/skills` 之外的嵌入式管理入口 | 全局启停、挂载、卸载、导入 | **本次重构对象** |
 
@@ -318,17 +318,17 @@ refs:
 │ 全部技能   │ compact 列表（单列）             │
 │ 已启用     │                                 │
 ├────────────┴─────────────────────────────────┤
-│ 已启用 7 / 共 12          [导入技能]  [完成]  │
+│ 已启用 7 / 共 12                     [完成]  │
 └──────────────────────────────────────────────┘
 ```
 
 - 从创作页打开时，左栏首项为「当前环节（写作）」，默认选中它，只列挂载到该环节的技能；「全部技能」= 不带过滤；「已启用」= 全部已启用技能（`enabled = true`，不带环节过滤）。管理器左栏**不放**「已停用」「本地导入」「内置」。
 - 窄态（容器 < 620px）：左栏隐藏，顶部改为「分类」下拉，选项为 全部技能 / 当前环节 / 已启用。
-- 底部 sticky 操作栏常驻：左侧计数文字「已启用 7 / 共 12」，右侧次按钮「导入技能」、主按钮「完成」。「完成」只是关闭抽屉，不提交任何勾选。
+- 底部 sticky 操作栏常驻：左侧计数文字「已启用 7 / 共 12」，右侧主按钮「完成」。「完成」只是关闭抽屉，不提交任何勾选；创作页就地管理只负责启停、挂载、卸载，不提供导入。
 - 卡片用 `compact` 变体：单行标题、两行内描述、启停 Switch、只读环节 chips；点卡片进详情视图；点 Switch 只切启停。
 - 详情视图：在同一个 `SideDrawer` 内把内容整体替换为 `SkillDetailInspector`，顶部提供「← 返回」；不再打开第二层 Sheet。返回时保留左栏、搜索词与滚动位置。
 - 抽屉里不出现 4 张 Stat 卡、不出现全页 PageHeader、不出现嵌套 `Panel`、不出现 `scrollWidth > clientWidth`。
-- 从 `SkillSelector` 内触发导入：导入完成后打开管理器并定位该技能（见 §10.4）。
+- 从 `SkillSelector` 内触发导入的能力取消：导入只在 `/skills` 全页完成，再回到创作页就地启停与挂载。
 
 ### 7.4 ESC 栈
 
@@ -349,11 +349,9 @@ refs:
 | 位置 | 形式 | 文案 |
 |---|---|---|
 | `/skills` 全页页头 | 主按钮 | 导入技能 |
-| `SkillManagerDrawer` 底部操作栏 | 次按钮 | 导入技能 |
-| 空态（全页与抽屉） | 主 CTA | 导入 SKILL.md |
-| `SkillSelector` 抽屉底部 | 次按钮 | 导入技能 |
+| 全页空态 | 主 CTA | 导入 SKILL.md |
 
-所有入口打开同一个 `SkillImportDialog.vue`。不设「添加技能」下拉菜单。
+所有入口打开同一个 `SkillImportDialog.vue`。不设「添加技能」下拉菜单。`SkillManagerDrawer` 与 `SkillSelector` 在创作页就地管理上下文中不再放导入入口；安装后的技能仍可在 `/skills` 全页导入并管理。
 
 ### 8.2 支持范围
 
@@ -568,14 +566,14 @@ interface ImportCommitResponse {
 
 | 文件 | 改动 |
 |---|---|
-| `apps/web/app/components/skills/SkillManagerPanel.vue` | 全页三区布局、左栏单轴（全部/环节/全局）、工具条、摘要条、空态；详情面板走 `SkillDetailInspector`；embedded 模式隐藏 Stat 卡与 PageHeader，padding 清零 |
-| `apps/web/app/components/skills/SkillManagerDrawer.vue` | 保留 `SideDrawer size="lg"` 与可拖拽，最小宽 520；容器查询宽/窄态；compact 单列、主从详情、底部计数与「导入技能 / 完成」 |
+| `apps/web/app/components/skills/SkillManagerPanel.vue` | 全页两区布局 + 右侧详情 `SideDrawer`、左栏单轴（全部/环节/全局）、工具条、摘要条、空态；详情走 `SkillDetailInspector`；embedded 模式隐藏 Stat 卡、PageHeader 与导入入口，padding 清零 |
+| `apps/web/app/components/skills/SkillManagerDrawer.vue` | 保留 `SideDrawer size="lg"` 与可拖拽，最小宽 520；容器查询宽/窄态；compact 单列、主从详情、底部计数与「完成」 |
 | `apps/web/app/components/ui/SideDrawer.vue` | 维护 ESC 栈与焦点回退；支持 `minWidth`（默认值不变，管理器传 520） |
 | `apps/web/app/components/SkillCard.vue` | 单层卡片、不再展示 `id` 与「已挂载 N 个环节」；`compact` 变体；Switch `@click.stop`；卡片主体键盘可达 |
 | `apps/web/app/components/SkillMarketDrawer.vue` | 删除 owner/repo 手填区及文案；卡片只展示 GitHub 星数；排序 星数 / 最近更新 / 名称 |
-| `apps/web/app/components/skills/SkillImportDialog.vue`（新增） | 选文件 → 预览与校验 → 结果；多候选、重名动作、挂载与立即启用；从 `SkillSelector` 打开时结果页多一个「启用并挂载到<当前环节>」 |
+| `apps/web/app/components/skills/SkillImportDialog.vue`（新增） | 选文件 → 预览与校验 → 结果；多候选、重名动作、挂载与立即启用；仅从 `/skills` 全页打开 |
 | `apps/web/app/components/skills/SkillDetailInspector.vue`（新增） | 摘要 / 正文预览（可折叠）/ 挂载开关 / 来源与校验（sha256、文件名、大小、时间）/ 注入效果预览；JSON 放折叠区 |
-| `apps/web/app/components/SkillSelector.vue` | 抽屉底部加「导入技能」（打开 `SkillImportDialog`）；不改勾选语义 |
+| `apps/web/app/components/SkillSelector.vue` | 抽屉底部移除「导入技能」，保留「管理全部技能 → / 完成」；不改勾选语义 |
 | `apps/web/app/composables/useSkills.ts` | 新增 `importPreview(files)`、`importCommit(payload)`；`SkillItem` 补字段 |
 | `apps/web/app/pages/skills/index.vue` | 接入新 Panel；title / description / 面包屑收口 |
 | `apps/web/app/pages/skills/[id].vue` | 复用 `SkillDetailInspector` 内容块，保持全页详情一致 |
@@ -590,7 +588,7 @@ interface ImportCommitResponse {
 2. 左栏点击「封面」，内容区只显示**挂载到 `cover`** 的技能（按 `mountedSurfaces` 判断；`global` 不混入，它在「全局技能」单独看）。
 3. 工具条搜索「标题」，在当前视角内按名称 / 描述 / ID / 来源过滤。
 4. 来源筛选切到「本地导入」、状态筛选切到「已启用」，结果继续收窄；「清空筛选」一键恢复默认。
-5. 点击卡片或「详情」，右侧 inspector 展开该技能详情。
+5. 点击卡片或「详情」，右侧 `SkillDetailInspector` 抽屉展开该技能详情；点遮罩、关闭按钮或 Esc 返回列表。
 6. 任一左栏项的右侧数量 = 该视角下技能总数（不受搜索与筛选影响），保持稳定参照。
 
 ### 10.2 安装市场技能
@@ -604,27 +602,27 @@ interface ImportCommitResponse {
 
 ### 10.3 导入本地技能
 
-1. 在 §8.1 任一入口点击「导入技能」，打开 `SkillImportDialog`。
+1. 在 `/skills` 全页页头或全页空态点击「导入技能」，打开 `SkillImportDialog`。
 2. 拖入或选择 `SKILL.md` / `.md`（可多选，最多 20 个）。
 3. 前端预检扩展名、大小、数量；通过后立即调 `importPreview(files)`，弹窗进入「解析中」加载态。
 4. 预览卡逐条展示解析结果、建议挂载、字数、字节数、sha256 前 8 位；重名或相同内容的候选展示可选动作，默认按 §8.5。
 5. 用户可逐条改挂载、改重名动作，全局勾选「导入后立即启用」（默认关）。
 6. 点击「确认导入 N 项」调 `importCommit`；按钮 loading，禁止重复提交；`invalid` 与 `skip` 的候选不提交。
 7. 结果页逐条展示 `created / overwritten / copied / skipped / failed` 与原因；顶部汇总「已导入 x · 覆盖 y · 跳过 z · 失败 w」。
-8. 结果页动作：「查看详情」（有成功项时，打开第一条成功的详情）、「继续导入」（回到第 1 步，清空 token）、「完成」（关闭弹窗并刷新列表与计数）。在 `SkillSelector` 内打开时，有成功项时额外显示主按钮「启用并挂载到<当前环节>」，点击后对该技能 `setEnabled(true)` + `setMount(surface, true)`，然后打开 `SkillManagerDrawer` 定位到它。
+8. 结果页动作：「查看详情」（有成功项时，打开第一条成功的详情）、「继续导入」（回到第 1 步，清空 token）、「完成」（关闭弹窗并刷新列表与计数）。全页导入后新技能默认停用，用户可直接在详情右侧抽屉里启用并挂载。
 9. token 过期（410）时提示「预览已过期，请重新选择文件」并回到第 1 步，不静默失败。
 
 ### 10.4 在创作页使用技能（两个入口分清）
 
-`SkillSelector`（既有行为，本次只加导入）：
+`SkillSelector`（既有行为，v2.2 去掉导入）：
 
 1. 创作页头部显示当前环节已启用技能数。
 2. 点击打开它自己的 `SideDrawer`，只列出当前环节**已启用**的技能。
 3. 用户勾选「本次请求要用的技能」，底部显示已选数；点「完成」关闭，结果以 `skills[]` 随请求传给后端。**它不改全局启停**，也不写挂载关系。
-4. 底部新增「导入技能」→ 打开 `SkillImportDialog`；导入的新技能默认停用，所以不会立刻出现在只列已启用的选择器里；结果页的「启用并挂载到<当前环节>」按钮是用户显式启用它的唯一快捷路径（也可以点「管理全部技能 →」去启用）。
-5. 点「管理全部技能 →」：先关闭 `SkillSelector` 的抽屉，再打开 `SkillManagerDrawer`（由页面既有 `@manage` 处理）。
+4. 底部只保留「管理全部技能 →」与「完成」，不出现「导入技能」，避免在当前使用环节打断选择。`production` 等页面通过 inline「管理 →」与页头「管理全部技能 →」打开同一个 `SkillManagerDrawer`，就地完成启停与挂载。
+5. 点「管理全部技能 →」：先关闭 `SkillSelector` 的抽屉，再打开 `SkillManagerDrawer`（由页面既有 `@manage` 处理）；需要导入时去 `/skills` 全页。
 
-`SkillManagerDrawer`：全局启停 / 挂载 / 卸载 / 导入，没有「已选」计数与勾选语义（§7.3）。
+`SkillManagerDrawer`：全局启停 / 挂载 / 卸载，没有「已选」计数、勾选语义与导入入口（§7.3）。
 
 `SkillQuickPicker`：保持现状（勾选即启停），不在本次改动。
 
@@ -671,17 +669,17 @@ interface ImportCommitResponse {
 
 | 视口宽度 | 行为 |
 |---|---|
-| ≥ 1440px | 左栏 224px + 内容区（auto-fill 卡片）+ 详情 360px 常驻 |
-| 1280–1439px | 左栏 208px + 内容区 + 详情 320px 常驻 |
-| 1024–1279px | 左栏 208px + 内容区（2 列以内）；详情改为**右侧浮出覆盖层**：`position: fixed; right: 0; width: 360px;` 盖在主内容之上，带遮罩，点外部或 ESC 关闭，主内容不被挤压 |
+| ≥ 1440px | 左栏 224px + 内容区（auto-fill 卡片）；详情从右侧 `SideDrawer` 打开，默认 360px，可拖到 520px |
+| 1280–1439px | 左栏 208px + 内容区；详情仍为右侧 `SideDrawer`，不挤压主内容 |
+| 1024–1279px | 左栏 208px + 内容区（2 列以内）；详情统一右侧 `SideDrawer`，带遮罩，点外部或 ESC 关闭 |
 | 768–1023px | 左栏折叠为内容区顶部「分类」下拉；卡片按 auto-fill 排，最小宽低于 240px 时单列；工具条换行 |
-| < 768px | 单列；工具条收成「筛选」按钮打开底部 sheet；详情仍为浮出覆盖层（全宽） |
+| < 768px | 单列；工具条换行；详情为右侧 `SideDrawer`，窄屏占满视口宽度 |
 
 ### 12.2 抽屉（`SideDrawer` 内部，按容器宽度）
 
 | 容器宽度 | 行为 |
 |---|---|
-| ≥ 620px | 宽态：左栏 176px（当前环节 / 全部技能 / 已启用）+ 单列 compact 列表；底部计数 + 导入技能 + 完成 |
+| ≥ 620px | 宽态：左栏 176px（当前环节 / 全部技能 / 已启用）+ 单列 compact 列表；底部计数 + 完成 |
 | 520–619px | 窄态：隐藏左栏，顶部改「分类」下拉；列表单列；底部按钮不变 |
 | 最小拖拽宽 520px | 窄态，不允许再拖窄；`scrollWidth <= clientWidth` |
 | 视口 < 768px（`SkillSelector` 与 `SkillManagerDrawer` 的 `SideDrawer` 外壳） | 抽屉占满视口宽度（沿用 `SideDrawer` 自身移动端行为）；内部仍按上表容器宽度走宽/窄态 |
@@ -730,11 +728,11 @@ interface ImportCommitResponse {
 - [ ] 删除 `SkillMarketDrawer.vue` 的 owner/repo 手填区、折叠状态与文案；市场卡片只展示 GitHub 星数；市场排序 星数 / 最近更新 / 名称。
 - [ ] 新增 `SkillImportDialog.vue` 与后端 `POST /api/skills/import/preview`、`POST /api/skills/import`；P0 支持单个 `SKILL.md` 与多选 `.md`；默认停用；重名/副本/覆盖/相同内容规则按 §8.5。
 - [ ] 左栏改为「全部技能 / 8 个创作环节 / 全局技能」单轴；来源与状态只留工具条筛选。
-- [ ] 全页改三区工作台，摘要条替代 4 张 Stat 卡；页头按钮 `[发现技能]`、`[导入技能]`；能力中心面包屑与连接器入口（只做入口）。
-- [ ] 管理器抽屉：保留 `SideDrawer size="lg"`（720px）与可拖拽 + 记忆；新增最小宽 520；容器查询宽/窄态；隐藏 Stat 卡与 PageHeader；compact 单列；主从详情；底部「已启用 N / 共 M · 导入技能 · 完成」。
+- [ ] 全页改为两区列表 + 右侧详情抽屉，摘要条替代 4 张 Stat 卡；页头按钮 `[发现技能]`、`[导入技能]`；能力中心面包屑与连接器入口（只做入口）。
+- [ ] 管理器抽屉：保留 `SideDrawer size="lg"`（720px）与可拖拽 + 记忆；新增最小宽 520；容器查询宽/窄态；隐藏 Stat 卡与 PageHeader；compact 单列；主从详情；底部「已启用 N / 共 M · 完成」，创作页就地管理不提供导入。
 - [ ] `SideDrawer.vue` 统一 ESC 栈与焦点回退。
 - [ ] `SkillDetailInspector.vue`：摘要 / 正文预览（折叠）/ 挂载开关 / 来源与校验 / 注入效果预览（复用 `/api/skills/inject-preview`）；JSON 放折叠区；操作后回写列表、计数与摘要条。
-- [ ] `SkillSelector.vue` 抽屉底部加「导入技能」，结果页提供「启用并挂载到<当前环节>」；勾选语义不变。
+- [ ] `SkillSelector.vue` 抽屉底部去掉「导入技能」，保留「管理全部技能 → / 完成」；勾选语义不变。
 - [ ] 修复双层 padding、搜索框挤压、长内容溢出；`SkillCard` 去 id 与重复汇总、Switch `@click.stop`、卡片键盘可达。
 
 ### P1：体验增强
@@ -770,17 +768,17 @@ interface ImportCommitResponse {
 | AC-04 | 导入负向用例 | 超过 512KB、非 `.md`、空文件、非法 UTF-8、超过 20 个文件：前端或 preview 给出明确原因且不落库；preview 前后 `GET /skills` 列表与数量不变 |
 | AC-05 | 重名、副本、覆盖 | 与本地技能同名冲突时默认「另存副本」，生成 `local-<slug>-2` 新 id，原技能 id / 挂载 / 启用不变；选「覆盖」保留原 id、`enabled`、挂载，只更新内容与 sha256；与内置/GitHub 冲突时不提供覆盖，强行提交返回 `failed` |
 | AC-06 | 相同内容重复导入 | 与现有技能 sha256 相同的候选默认「跳过（内容相同）」，可改为另存副本；选跳过时提交结果 `outcome: skipped`，列表无新增 |
-| AC-07 | 导入挂载与启用 | 预览可逐条勾挂载、全局勾「立即启用」（默认关）；导入后对应环节（已启用时）`SkillSelector` 可见；从 `SkillSelector` 内导入默认停用，结果页「启用并挂载到<当前环节>」点击后才出现在该选择器 |
+| AC-07 | 导入挂载与启用 | 预览可逐条勾挂载、全局勾「立即启用」（默认关）；导入后对应环节（已启用时）`SkillSelector` 可见；创作页入口无导入按钮，导入只在 `/skills` 全页完成 |
 | AC-08 | 结果语义 | 批量中一条失败不影响其他条；`status = ok` 仅当无 `failed`；全部失败为 `failed`；响应带逐条 `outcome` 与 `reason`；token 过期返回 410 并提示重新选文件 |
 | AC-09 | 市场一键安装 | 卡片 `+` 安装成功 toast「已安装「XX」，默认停用」并带「去挂载」；市场卡片只展示 GitHub 星数，全页与抽屉不出现使用量/安装量/更新时间 |
 | AC-10 | 启停、卸载分离与回写 | 停用后技能保留列表；卸载二次确认后移除；启停/挂载/卸载成功后卡片、底部计数「已启用 N / 共 M」、摘要条同步；详情打开的技能被卸载时关闭详情并定位相邻卡片 |
-| AC-11 | 管理器不是选择器 | `SkillManagerDrawer` 内无「已选 x/y」、无勾选计数；底部为「已启用 N / 共 M · 导入技能 · 完成」；「完成」只关闭抽屉，不发请求 |
+| AC-11 | 管理器不是选择器 | `SkillManagerDrawer` 内无「已选 x/y」、无勾选计数；底部为「已启用 N / 共 M · 完成」；「完成」只关闭抽屉，不发请求 |
 | AC-12 | 抽屉宽度与无溢出 | 1920×866、1280×800 下默认宽 720px；拖到 520px 进窄态（左栏隐藏、分类下拉），再拖不更窄；三种宽度下 `scrollWidth <= clientWidth`；抽屉内无 4 张 Stat 卡、无 PageHeader、无嵌套 Panel；刷新后保持拖拽宽度 |
 | AC-13 | ESC 分层 | 管理器详情视图第一次 ESC 返回列表、第二次关闭抽屉；导入 Dialog 打开时 ESC 先关 Dialog；每次关闭后焦点回到触发元素 |
 | AC-14 | 搜索与筛选 | 搜索 + 来源 + 状态 + 排序组合过滤正确，「清空筛选」一键恢复；左栏无来源、无已启用/已停用入口；市场无「我的来源」 |
-| AC-15 | 全页响应式 | 1024、1280、1440 三档符合 §12.1，无重叠、无横向滚动；1024–1279 详情为右侧浮出覆盖层，点外部或 ESC 关闭 |
+| AC-15 | 全页响应式 | 1024、1280、1440 三档无重叠、无横向滚动；详情在所有宽度下都是右侧 `SideDrawer`，点外部或 ESC 关闭 |
 | AC-16 | 键盘与开关 | Tab 可达全部操作，Space/Enter 可切换与进入详情；点卡片 Switch 不打开详情；拖拽区可键盘选文件 |
-| AC-17 | 详情可读与注入预览 | 摘要 / 正文 / 挂载 / 来源四块均有自然语言标签，JSON 在折叠区；注入效果预览能展示某已挂载环节的实际注入文本；长正文详情随页面滚动，仅正文块折叠，无嵌套滚动区 |
+| AC-17 | 详情可读与注入预览 | 摘要 / 正文 / 挂载 / 来源四块均有自然语言标签，JSON 在折叠区；注入效果预览能展示某已挂载环节的实际注入文本；详情在右侧抽屉内滚动，仅正文块折叠 |
 | AC-18 | 视觉一致（可测） | 未新增颜色变量、未引入新 ui 组件（只用现有 Button/Panel/Badge/Input/SideDrawer/Dialog）；无嵌套卡片、无双层 padding、无重复 PageHeader |
 | AC-19 | 数据量 | 本地构造 100+ 技能：全页与抽屉滚动、搜索、切换环节渲染正常，无卡死、无溢出（必要时虚拟化） |
 | AC-20 | 页头入口 | 「发现技能」打开 `SkillMarketDrawer`；「导入技能」打开 `SkillImportDialog`；能力中心连接器入口可跳转（只验入口可达） |

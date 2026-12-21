@@ -5,21 +5,13 @@
     和选题页 SourcesFilterControls 保持同一套交互口径。
   -->
   <div class="grid gap-3.5" data-library-filter-controls>
-    <label class="relative block">
-      <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-      <Input
-        :model-value="keyword"
-        size="sm"
-        class="pl-8"
-        placeholder="搜索标题、作者或链接"
-        smart
-        target-id="library.keyword"
-        :supports-ai="false"
-        field-hint="素材库关键词过滤"
-        data-testid="library-keyword"
-        @update:model-value="emit('update:keyword', String($event ?? ''))"
-      />
-    </label>
+    <SearchBox
+      :model-value="keyword"
+      size="sm"
+      placeholder="搜索标题、作者或链接"
+      test-id="library-keyword"
+      @update:model-value="emit('update:keyword', String($event ?? ''))"
+    />
 
     <section class="grid gap-1.5">
       <Label label="来源" />
@@ -99,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-import { Search, Star } from 'lucide-vue-next';
+import { Star } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { sourceColor } from './shared';
 import type { FavoriteFilter, LibraryFilters, RangeFilter, SideTreeGroup } from './shared';

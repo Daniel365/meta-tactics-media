@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
 import { MODELS } from '../common/catalog/catalog';
@@ -12,6 +12,7 @@ import {
 } from '../common/catalog/route-keys';
 import type { DiscoveredModel, LlmModelGroupRow, LlmModelGroupView, LlmModelRow, LlmModelView, ModelMode } from './models.entity';
 import { SecretsService } from './secrets.service';
+import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { ModelRegistry } from './registry.service';
 import { detectBridgeAgents, engineLabel, LOCAL_ENGINE_PLUGIN_ID } from '../plugins/local-engines';
 import { MODEL_KINDS, kindAllowed, parseKinds, readKindsInput, serializeKinds } from '../common/catalog/model-kinds';
@@ -33,7 +34,47 @@ export class ModelsService implements OnModuleInit {
     private readonly db: StorageService,
     private readonly secrets: SecretsService,
     private readonly registry: ModelRegistry,
+    // BYOK 功能开关（feature.byok_enabled）读取；Optional 防单测/脚本直构时缺失
+    @Optional() private readonly dynCfg?: DynamicConfigService,
   ) {}
+
+  /**
+   * BYOK 总开关（边界项 1）：后台配置中心 feature.byok_enabled，默认开。
+   * 关闭后禁止新建 BYOK 模型、禁止把存量模型切换为 BYOK；存量 BYOK 不受影响。
+   * 后台只管开关与聚合统计，永不读取/展示用户 Key（secret_ref 不出 service）。
+   */
+  private assertByokEnabled() {
+    if (this.dynCfg && !this.dynCfg.getBool('feature.byok_enabled', true)) {
+      throw new ForbiddenException('BYOK 自带 Key 功能已由管理员关闭');
+    }
+  }
+
+  /**
+   * BYOK 聚合统计（后台系统运维区段用）：只出次数/工作台数聚合，
+   * 绝不返回 secret_ref、endpoint 明细或任何 Key 相关字段。
+   * 注：当前无逐次调用计量表，route_refs 为场景路由引用数，非调用次数。
+   */
+  byokStats() {
+    const one = (sql: string) => Number(this.db.get<{ c: number }>(sql)?.c ?? 0);
+    const byProvider = this.db.all<{ provider: string; c: number }>(
+      `SELECT provider, count(*) c FROM llm_models WHERE mode='byok'
+       GROUP BY provider ORDER BY c DESC, provider`,
+    );
+    return {
+      enabled: this.dynCfg ? this.dynCfg.getBool('feature.byok_enabled', true) : true,
+      total: one(`SELECT count(*) c FROM llm_models WHERE mode='byok'`),
+      enabled_count: one(`SELECT count(*) c FROM llm_models WHERE mode='byok' AND enabled=1`),
+      workspace_count: one(
+        `SELECT count(DISTINCT workspace_id) c FROM llm_models WHERE mode='byok' AND workspace_id<>''`,
+      ),
+      global_count: one(`SELECT count(*) c FROM llm_models WHERE mode='byok' AND workspace_id=''`),
+      route_refs: one(
+        `SELECT count(*) c FROM llm_scene_routes r
+         WHERE EXISTS (SELECT 1 FROM llm_models m WHERE m.mode='byok' AND m.key=r.model_key)`,
+      ),
+      by_provider: byProvider.map((r) => ({ provider: r.provider || '未标注', count: Number(r.c) })),
+    };
+  }
 
   onModuleInit() {
     const err = routeKeyCoverageError();
@@ -160,7 +201,7 @@ export class ModelsService implements OnModuleInit {
         `INSERT INTO llm_models
          (id,key,label,mode,kind,provider,endpoint,model_id,secret_ref,capabilities,
           credit_multiplier,enabled,workspace_id,sort_order,source,created_at,updated_at)
-         VALUES (?,?,?,'builtin',?,?,?,?,?,'{}',1,1,'',?,'builtin-seed',?,?)`,
+         VALUES (?,?,?,'builtin',?,?,?,?,?,?,1,1,'',?,'builtin-seed',?,?)`,
         uid(),
         m.key,
         m.label,
@@ -169,6 +210,8 @@ export class ModelsService implements OnModuleInit {
         '',
         m.key,
         '',
+        // 能力表随种子下发（B2）：与 catalog 的 ratios/resolutions 一致，前端可直接消费
+        JSON.stringify({ ratios: m.ratios, resolutions: m.resolutions }),
         m.sortOrder,
         now(),
         now(),
@@ -190,6 +233,12 @@ export class ModelsService implements OnModuleInit {
       caps = JSON.parse(row.capabilities || '{}');
     } catch {
       /* 坏数据当空 */
+    }
+    // 存量内置行 capabilities 可能是旧的 '{}'：读取时用 catalog 能力表补齐，不改数据文件
+    const builtinDef = row.source === 'builtin-seed' ? MODELS.find((m) => m.key === row.key) : undefined;
+    if (builtinDef) {
+      if (!Array.isArray((caps as any).ratios)) (caps as any).ratios = builtinDef.ratios;
+      if (!Array.isArray((caps as any).resolutions)) (caps as any).resolutions = builtinDef.resolutions;
     }
     return {
       id: row.id,
@@ -256,6 +305,7 @@ export class ModelsService implements OnModuleInit {
     // byok 必须给 key；加密不可用就拒绝，不落明文
     let secretRef = '';
     if (mode === 'byok') {
+      this.assertByokEnabled();
       const apiKey = String(body?.api_key ?? '').trim();
       if (apiKey) {
         if (!this.secrets.available) {
@@ -309,6 +359,9 @@ export class ModelsService implements OnModuleInit {
           `模型 ${cur.key} 正被引用（${used.map((u) => u.surface).join('/')}），不能改 key`,
         );
       }
+    }
+    if (body?.mode !== undefined && String(body.mode) === 'byok' && cur.mode !== 'byok') {
+      this.assertByokEnabled();
     }
     let secretRef = cur.secret_ref;
     if (body?.api_key !== undefined) {

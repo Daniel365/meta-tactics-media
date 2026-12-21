@@ -120,12 +120,43 @@ export class SettingsController {
 
   @Get('announcements')
   announcements() {
-    return this.db.all('SELECT * FROM announcements ORDER BY created_at DESC');
+    // 后台停用的公告（enabled=0）不在前台展示；老库未补列时 enabled 为空按启用
+    return this.db.all(
+      'SELECT * FROM announcements WHERE COALESCE(enabled,1)=1 ORDER BY created_at DESC',
+    );
   }
 
   @Get('help')
   help() {
-    return HELP;
+    // 帮助手册后台编辑、前台只读：help_contents 有启用内容时读表组装
+    // （与公告同模式，维护在后台 /help-content，写接口 help:write + 审计）；
+    // 表未建 / 无启用内容时回退下方静态 HELP，前台形状不变（toc/faq/articles）。
+    try {
+      const rows = this.db.all<any>(
+        'SELECT * FROM help_contents WHERE COALESCE(enabled,1)=1 ORDER BY kind, sort_order, created_at',
+      );
+      const articles = rows.filter((r) => (r.kind ?? 'article') === 'article');
+      const faq = rows.filter((r) => r.kind === 'faq');
+      if (articles.length || faq.length) {
+        // 按区块回退：只维护了 FAQ 时章节仍用静态，反之亦然，避免半套内容把手册掏空
+        return {
+          source: 'admin',
+          toc: articles.length ? articles.map((r) => ({ id: r.slug || r.id, title: r.title })) : HELP.toc,
+          faq: faq.length ? faq.map((r) => ({ q: r.title, a: r.body })) : HELP.faq,
+          articles: articles.length
+            ? Object.fromEntries(
+                articles.map((r) => [
+                  r.slug || r.id,
+                  String(r.body ?? '').split(/\n+/).map((s: string) => s.trim()).filter(Boolean),
+                ]),
+              )
+            : HELP.articles,
+        };
+      }
+    } catch {
+      /* help_contents 未建表：回退静态 */
+    }
+    return { source: 'static', ...HELP };
   }
 }
 

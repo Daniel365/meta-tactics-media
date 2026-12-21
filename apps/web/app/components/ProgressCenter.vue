@@ -195,12 +195,15 @@ const finishedTasks = computed(() => tasks.value.filter((t) => !isRunning(t.stat
 const runningCount = computed(() => runningTasks.value.length);
 const route = useRoute();
 /**
- * 当前位置卡跟随正在看的这条线：URL 带 ?content= 时从 pipeline.data 里取该线，
- * 不再永远显示主推 focus（否则在别的线上生成，进度还停在旧线文案）。
- * 无 content 时回落 summary.focus。两处数据由 usePipeline 同轮刷新。
+ * 当前位置卡跟随正在看的这条线（B6）：以 summary 接口的 current 为准
+ * （usePipeline 按 URL ?content= 带 threadId 拉取）。
+ * summary 还没跟上切线时，暂用 pipeline.data 派生兜底，避免闪回主推线；
+ * 无 content 时 current 即主推 focus。
  */
 const focus = computed(() => {
   const cid = String(route.query.content ?? '');
+  const current = (pipeline.summary.value as any)?.current ?? null;
+  if (current && (!cid || current.threadId === cid)) return current;
   if (cid) {
     const t = pipeline.data.value?.active.find((x) => x.threadId === cid || x.contentId === cid);
     if (t) {
@@ -222,6 +225,9 @@ const enabledKeyList = computed<StageKey[]>(() => {
 const focusStageState = (key: StageKey): StageState => {
   const f = focus.value;
   if (!f) return 'todo';
+  // summary.current 自带各段状态（B6），优先用它；旧接口/派生兜底时再读 pipeline.data
+  const fromSummary = (f as any).stages?.[key];
+  if (fromSummary) return fromSummary as StageState;
   const s = pipeline.data.value?.active.find((t) => t.threadId === f.threadId)?.stages?.[key];
   if (s) return s.state;
   if (f.currentStage === key) return f.currentState ?? 'todo';
@@ -335,7 +341,7 @@ const handleTransitions = async (next: UnifiedTask[]) => {
 const refresh = async () => {
   const wid = wsId.value;
   const [lib, jbs, prods] = await Promise.all([
-    api.get<any[]>('/library/tasks').catch(() => []),
+    wid ? api.get<any[]>(`/workspaces/${wid}/library/tasks`).catch(() => []) : Promise.resolve([]),
     wid ? api.get<any[]>(`/workspaces/${wid}/jobs`).catch(() => []) : Promise.resolve([]),
     wid ? api.get<any[]>(`/workspaces/${wid}/production/jobs`).catch(() => []) : Promise.resolve([]),
   ]);
@@ -350,7 +356,7 @@ const refreshAll = async () => { await Promise.all([refresh(), pipeline.refresh(
 
 const cancel = async (task: UnifiedTask) => {
   try {
-    if (task.source === 'library') await api.post(`/library/tasks/${task.id}/cancel`, {});
+    if (task.source === 'library' && wsId.value) await api.post(`/workspaces/${wsId.value}/library/tasks/${task.id}/cancel`, {});
     else if (task.source === 'job' && wsId.value) await api.post(`/workspaces/${wsId.value}/jobs/${task.id}/cancel`, {});
     await refresh();
   } catch { /* 静默刷新即可 */ }

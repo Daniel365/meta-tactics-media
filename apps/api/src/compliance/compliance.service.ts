@@ -88,10 +88,32 @@ export class ComplianceService {
     private readonly content: ContentRepository,
   ) {}
 
-  /** 内置规则 + 运营自定义规则（DB 里 enabled=1 的行） */
+  /**
+   * 内置规则（后台覆盖生效）+ 运营自定义规则（DB 里 enabled=1 的行）。
+   * 内置覆盖表 compliance_builtin_overrides 由后台合规规则库维护：
+   * enabled=0 停用该内置规则，level 非空覆盖命中动作。表不存在（老库/未开过后台）按无覆盖。
+   */
   rules(workspaceId?: string): ComplianceRule[] {
     const custom = this.customRules(workspaceId);
-    return [...BUILTIN_RULES, ...custom];
+    let builtin: ComplianceRule[] = BUILTIN_RULES;
+    try {
+      const overrides = new Map(
+        this.db
+          .all<any>('SELECT * FROM compliance_builtin_overrides')
+          .map((r) => [r.rule_id, r]),
+      );
+      if (overrides.size) {
+        builtin = BUILTIN_RULES.filter((r) => overrides.get(r.id)?.enabled !== 0).map((r) => {
+          const level = overrides.get(r.id)?.level;
+          return level && ['block', 'warn', 'info'].includes(level)
+            ? { ...r, level: level as ComplianceLevel }
+            : r;
+        });
+      }
+    } catch {
+      /* 覆盖表未建：内置规则原样生效 */
+    }
+    return [...builtin, ...custom];
   }
 
   private customRules(workspaceId?: string): ComplianceRule[] {
@@ -103,8 +125,9 @@ export class ComplianceService {
       return rows.map((r) => ({
         id: r.id,
         category: r.category ?? 'custom',
-        label: r.category ?? '自定义规则',
-        level: (r.level ?? 'warn') as ComplianceLevel,
+        // 后台维护的规则带 label（中文名）；历史行无 label 列值时回退 category
+        label: r.label || r.category || '自定义规则',
+        level: (r.action ?? r.level ?? 'warn') as ComplianceLevel,
         words: r.is_regex
           ? undefined
           : String(r.pattern ?? '')
@@ -440,7 +463,11 @@ export class ComplianceService {
     return this.check(workspaceId, text, { platforms, contentId });
   }
 
-  /** 运营追加自定义规则：words 用逗号/换行分隔，is_regex=true 时 pattern 当正则 */
+  /**
+   * @deprecated 规则维护已迁后台（AdminBoundaryService，AdminGuard+RBAC+审计），
+   * 前台控制器不再暴露写接口。保留方法仅防未知内部调用方，勿再挂路由。
+   * 运营追加自定义规则：words 用逗号/换行分隔，is_regex=true 时 pattern 当正则
+   */
   addCustomRule(workspaceId: string, body: any) {
     const pattern = String(body?.pattern ?? '').trim();
     if (!pattern) return { ok: false, message: 'pattern 不能为空' };

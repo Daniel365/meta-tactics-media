@@ -5,16 +5,36 @@
       <div class="grid gap-1">
         <h1 class="font-serif text-[24px] font-bold leading-[1.2] sm:text-[28px]">选题</h1>
         <p class="max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
-          {{ searchQuery ? `搜索“${searchQuery}”的结果 · 命中 ${filtered.length} 条素材` : '挑选参考内容，提取全文，再进入成稿。' }}
+          {{ searchQuery ? (listLoading && !items.length ? `正在搜索“${searchQuery}”…` : `搜索“${searchQuery}”的结果 · 命中 ${filtered.length} 条素材`) : '挑选参考内容，提取全文，再进入成稿。' }}
           <a href="/help" class="ml-1 underline decoration-border underline-offset-4 transition-colors hover:text-foreground">查看行业创作者使用手册 ↗</a>
         </p>
       </div>
       <!-- 新建流水线引导：从 /today「新建流水线」进来时，明确告诉用户这条线停在哪、下一步干嘛 -->
-      <div v-if="newPipelineId" class="flex flex-wrap items-center gap-2 rounded-[10px] border border-accent/40 bg-accent/5 px-3 py-2 text-[12px]" data-new-pipeline-hint>
-        <span class="font-semibold text-accent">新流水线已创建</span>
-        <span class="text-muted-foreground">这条线停在「选题」段，选一条素材，或直接写个标题立项。</span>
-        <Button size="sm" variant="outline" @click="navigateTo(toWriting('mode=original'))">写个标题立项</Button>
-        <span class="font-mono text-[10.5px] text-muted-foreground/70">线 ID {{ newPipelineId.slice(0, 8) }}</span>
+      <div v-if="newPipelineId" class="grid w-full min-w-0 gap-2 sm:w-auto sm:min-w-[420px]">
+        <div class="flex flex-wrap items-center gap-2 rounded-[10px] border border-accent/40 bg-accent/5 px-3 py-2 text-[12px]" data-new-pipeline-hint>
+          <span class="font-semibold text-accent">新流水线已创建</span>
+          <span class="text-muted-foreground">这条线停在「选题」段，选一条素材，或直接写个标题立项。</span>
+          <!-- #4：与顶栏 Dialog 同名入口一致——先展开标题输入、立项点亮选题段，再去成稿，不再点了直跳 -->
+          <Button size="sm" variant="outline" :aria-expanded="titleFormOpen" aria-controls="sources-title-form" @click="titleFormOpen = !titleFormOpen">写个标题立项</Button>
+          <span class="font-mono text-[10.5px] text-muted-foreground/70">线 ID {{ newPipelineId.slice(0, 8) }}</span>
+        </div>
+        <form v-if="titleFormOpen" id="sources-title-form" class="grid gap-2 rounded-[10px] border border-border bg-card px-3 py-3" @submit.prevent="submitTitleProject">
+          <label class="text-[12px] font-medium" for="sources-pipeline-title">标题</label>
+          <Input
+            id="sources-pipeline-title"
+            v-model="manualTitle"
+            autofocus
+            maxlength="160"
+            placeholder="例如：为什么你的口播留不住人"
+            @input="titleError = ''"
+          />
+          <p class="text-[11px] leading-relaxed text-muted-foreground">已有想法先定标题，选题段直接点亮，再去成稿写正文。</p>
+          <p v-if="titleError" class="text-[11.5px] text-destructive" role="alert">{{ titleError }}</p>
+          <div class="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" :disabled="titleBusy" @click="titleFormOpen = false">收起</Button>
+            <Button size="sm" variant="primary" type="submit" :disabled="titleBusy">{{ titleBusy ? '立项中…' : '立项并去成稿' }}</Button>
+          </div>
+        </form>
       </div>
       <!-- 素材库入口只在下方 SOURCE 卡里保留一个：标题区不再重复放「打开素材库」 -->
       <div v-if="searchQuery" class="flex flex-wrap items-center gap-2">
@@ -26,7 +46,7 @@
     <!-- ② SOURCE · 选题来源 + 4 张等宽白卡（参考站形态：粗体标题 + 一行灰字，无图标） -->
     <div class="grid gap-1.5">
       <p class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">SOURCE · 选题来源</p>
-      <div class="grid grid-cols-2 gap-2.5 lg:grid-cols-3">
+      <div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <button
           v-for="s in sourceCards"
           :key="s.key"
@@ -34,14 +54,21 @@
           :aria-pressed="s.active"
           :class="cn(
             'grid content-start gap-0.5 rounded-xl border bg-card px-3 py-2.5 text-left transition-all',
-            s.active ? 'border-foreground/70 shadow-sm ring-1 ring-foreground/10' : 'border-border hover:border-ring/60',
+            s.active ? 'border-foreground bg-secondary/40 shadow-sm ring-2 ring-foreground/15' : 'border-border hover:border-ring/60',
           )"
           @click="onSourceCard(s.key)"
         >
-          <strong class="text-[13px] font-semibold leading-snug">{{ s.label }}</strong>
+          <span class="flex items-center justify-between gap-2">
+            <strong class="text-[13px] font-semibold leading-snug">{{ s.label }}</strong>
+            <span v-if="s.active" class="shrink-0 rounded-full bg-foreground px-1.5 py-0.5 text-[10px] font-medium leading-none text-background">当前</span>
+          </span>
           <span class="text-[11px] leading-snug text-muted-foreground">{{ s.desc }}</span>
         </button>
       </div>
+      <!-- #6/#7：选中态确认文案，四个入口（含雷达内的今日选题推荐）统一走这一行 -->
+      <p class="text-[12px] leading-relaxed text-muted-foreground" aria-live="polite">
+        当前：<b class="font-semibold text-foreground">{{ currentEntry.label }}</b> · {{ currentEntry.desc }}
+      </p>
     </div>
 
     <!-- ③ 两个胶囊 tab（仅在选题雷达视图下出现；其余视图给一个返回入口） -->
@@ -51,13 +78,16 @@
         :key="v.key"
         type="button"
         :aria-pressed="view === v.key"
+        :title="v.desc"
         :class="cn(
           'rounded-full px-3 py-1.5 text-[12.5px] transition-colors',
           view === v.key ? 'bg-foreground font-medium text-background' : 'border border-border bg-card text-muted-foreground hover:text-foreground',
         )"
         @click="view = v.key"
       >{{ v.label }}</button>
-      <span v-if="view === 'board'" class="ml-auto text-[10.5px] text-muted-foreground/80">{{ collectQuote?.credits ?? 0 }} 积分 / 次采集</span>
+      <span class="text-[11.5px] leading-snug text-muted-foreground">{{ currentView?.desc }}</span>
+      <!-- 报价没回来前不显示占位的「0 积分」 -->
+      <span v-if="view === 'board' && collectQuote?.credits != null" class="ml-auto text-[10.5px] text-muted-foreground/80">{{ collectQuote.credits }} 积分 / 次采集</span>
     </div>
     <div v-else class="flex flex-wrap items-center gap-2 text-[12.5px]">
       <button
@@ -72,8 +102,29 @@
 
     <!-- ④ 热点与采集结果（选题雷达视图） -->
     <template v-if="tab === 'radar' && view === 'board'">
-      <!-- 决策层：飙升选题面板（骨架预览在组件内部，不再走白板） -->
+      <!--
+        决策层：飙升选题面板。#12：数据没回来前（rising 仍为 null 或正在拉取）
+        只显示不可点击的骨架灰块，不渲染组件内部的占位假选题，避免用户点到假数据。
+      -->
+      <div
+        v-if="risingLoading || !rising"
+        class="grid gap-2.5 rounded-xl border border-border bg-card p-3.5"
+        aria-busy="true"
+        role="status"
+        aria-label="正在加载飙升选题"
+        data-rising-skeleton
+      >
+        <div class="h-4 w-36 animate-pulse rounded bg-secondary/70" aria-hidden="true" />
+        <div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4" aria-hidden="true">
+          <div v-for="i in 4" :key="i" class="grid gap-2 rounded-lg border border-border p-3">
+            <div class="aspect-video w-full animate-pulse rounded bg-secondary/70" />
+            <div class="h-3.5 w-4/5 animate-pulse rounded bg-secondary/70" />
+            <div class="h-3 w-3/5 animate-pulse rounded bg-secondary/50" />
+          </div>
+        </div>
+      </div>
       <RisingTopicCard
+        v-else
         :data="{ ...rising, topics: topicsForCard }"
         :loading="risingLoading"
         @refresh="loadRising"
@@ -85,7 +136,10 @@
         选题页不做左侧常驻筛选栏——筛选控件全部在右侧抽屉里，由这一条的「筛选」按钮打开。
       -->
       <div class="sticky top-0 z-20 -mx-1 bg-background/95 px-1 py-1 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+        <!-- 首拉未回来时不显示「共 0 条」假计数，先占位骨架条 -->
+        <div v-if="listLoading && !items.length" class="h-9 animate-pulse rounded-lg bg-secondary/60" aria-busy="true" role="status" aria-label="正在加载选题列表" />
         <SourceFilterBar
+          v-else
           :active-count="activeCount"
           :total="items.length"
           :visible="boardItems.length"
@@ -102,7 +156,7 @@
       <CollapsibleModule
         title="热点与采集结果"
         description="按关键词与规则采集后的素材在这里排序、筛选并加入选题篮。"
-        :badge="`${boardItems.length} 条`"
+        :badge="listLoading && !items.length ? '加载中…' : `${boardItems.length} 条`"
       >
         <template #actions>
           <Button size="sm" :disabled="busy" @click="refresh">刷新</Button>
@@ -112,7 +166,8 @@
           判定口径说明。门槛来自工作台采集规则，必须摆出来——
           否则用户看到角标不出现，会以为是采集坏了，其实是自己把门槛调高了。
         -->
-        <p class="mb-2 flex items-start gap-1.5 rounded-lg bg-secondary/40 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-muted-foreground" data-board-explainer>
+        <!-- 采集规则没回来前不摆默认门槛数字冒充真实规则 -->
+        <p v-if="collectQuote?.rules" class="mb-2 flex items-start gap-1.5 rounded-lg bg-secondary/40 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-muted-foreground" data-board-explainer>
           <span aria-hidden="true">ⓘ</span>
           <span>
             <b class="text-foreground">低粉爆款</b>：0 &lt; 粉丝 ≤ {{ fmtNum(collectQuote?.rules?.low_fans_max ?? 10000) }}、点赞 ≥ {{ fmtNum(collectQuote?.rules?.low_fans_min_likes ?? 1000) }}，且赞粉比 ≥ 1（点赞 ÷ 粉丝）。
@@ -138,7 +193,13 @@
             <Button size="sm" variant="ghost" class="h-7 text-[11.5px]" @click="batchIds = []">清空选择</Button>
           </div>
 
-          <SkeletonCards v-if="showListSkeleton" :count="9" :cols-class="cn('grid-cols-2 sm:grid-cols-3', gridColsClass())" />
+          <!--
+            #12：首拉期间（含 useDeferredLoading 延迟窗内）只要还没数据就显示骨架，
+            不先闪真实空状态；已有数据刷新时保留列表，不整屏换骨架。
+          -->
+          <div v-if="(listLoading || showListSkeleton) && !boardItems.length" aria-busy="true" role="status" aria-label="正在加载选题列表">
+            <SkeletonCards :count="9" :cols-class="cn('grid-cols-2 sm:grid-cols-3', gridColsClass())" />
+          </div>
           <template v-else>
             <!-- 低密度大封面卡：手机 2 列、平板 3 列、桌面列数取自工作台设置（默认 6，可在设置里改） -->
             <div v-if="boardItems.length" :class="cn('grid grid-cols-2 gap-3 sm:grid-cols-3', gridColsClass())" data-board>
@@ -155,7 +216,30 @@
                 @batch="toggleBatch"
               />
             </div>
-            <Empty v-else mark="题" title="暂时没有符合筛选的选题" description="调整筛选条件，或按规则采集一批新的选题。" />
+            <Empty
+              v-else
+              :mark="items.length ? '筛' : '题'"
+              :title="listError ? '选题加载失败' : items.length ? '没有符合筛选条件的选题' : '这个工作台还没有选题数据'"
+              :description="listError
+                ? '点上方「重试」重新加载；若一直失败，检查 API 是否正常运行。'
+                : items.length
+                  ? '有采集结果，但被当前筛选条件全部排除了。'
+                  : '选题雷达要先用采集规则告诉它抓什么，再到系统设置确认采集通道可用；两步完成后点「按规则采集」就会显示抓到的素材。'"
+            >
+              <div v-if="!listError && items.length" class="flex flex-wrap justify-center gap-2">
+                <Button size="sm" variant="outline" @click="resetFilters">清除筛选</Button>
+              </div>
+              <div v-else-if="!listError" class="grid justify-items-center gap-2">
+                <div class="flex flex-wrap justify-center gap-2">
+                  <Button size="sm" variant="dark" @click="goCollectRules">去配置采集规则</Button>
+                  <Button size="sm" variant="outline" @click="goCollectChannels">检查采集通道</Button>
+                  <Button size="sm" variant="ghost" :disabled="busy" @click="collect('rules')">按规则采集一批</Button>
+                </div>
+                <p v-if="!collectQuote?.rules?.keywords?.length" class="max-w-md text-[11px] leading-relaxed text-amber-600">
+                  当前工作台还没配采集关键词，直接采集只会抓热榜；建议先去「采集规则」填上关键词，并确认平台包含抖音。
+                </p>
+              </div>
+            </Empty>
           </template>
 
             <!-- 视频情报：降级为文字级次要入口，能力完整保留 -->
@@ -172,8 +256,11 @@
 
     <!-- ⑤ 今日选题推荐（同样挂在选题雷达下，与看板互斥） -->
     <template v-else-if="tab === 'radar' && view === 'topics'">
-      <Panel title="今日选题推荐" description="每天早 7 点更新，按本工作台的赛道与运营档案推荐。">
-        <SkeletonRows v-if="showTopicsSkeleton" :count="5" />
+      <Panel title="今日选题推荐" description="每天早 7 点更新，按本工作台的赛道与运营档案推荐，挑一条就能直接写稿。">
+        <!-- #12：首次拉取/刷新且还没推荐时只显示骨架，数据回来再显示真实空状态 -->
+        <div v-if="(topicBusy || showTopicsSkeleton || !topicsLoaded) && !topics.length" aria-busy="true" role="status" aria-label="正在加载今日选题推荐">
+          <SkeletonRows :count="5" />
+        </div>
         <template v-else>
           <ol v-if="topics.length" class="grid gap-2.5">
             <li v-for="(t, i) in topics" :key="t.id" class="grid gap-2 rounded-[12px] border border-border p-3.5 sm:grid-cols-[110px_minmax(0,1fr)]">
@@ -189,8 +276,7 @@
               </div>
             </li>
           </ol>
-          <!-- 首次拉取还没回来时不要先闪「今天还没有推荐选题」 -->
-          <SkeletonRows v-else-if="!topicsLoaded" :count="4" />
+          <!-- 走到这里说明已加载完成且确实没推荐，才显示真实空状态 -->
           <Empty v-else mark="荐" title="今天还没有推荐选题" description="每天早 7 点自动更新，先补齐运营档案以获得更贴合的推荐。" />
         </template>
       </Panel>
@@ -198,7 +284,22 @@
 
     <!-- 对标账号：01 赛道地图与对标博主发现 / 02 已监控账号作品与深度拆解 -->
     <template v-else-if="tab === 'accounts'">
-      <BenchmarkPanel :initial-view="benchmarkView" />
+      <!--
+        #15 密度：BenchmarkPanel 不在本组可改文件内，在页面层把区域字号/行高放大一档
+        （正文 12.5px、行高 1.75、按钮/输入最小高度、表格行上下内边距），不改其功能。
+      -->
+      <div
+        class="grid gap-2.5 text-[13.5px] leading-[1.7] [&_button]:min-h-9 [&_input]:min-h-9 [&_li]:leading-[1.75] [&_p]:text-[12.5px] [&_p]:leading-[1.75] [&_td]:py-2.5 [&_th]:py-2.5"
+        data-benchmark-density
+      >
+        <div class="grid gap-1">
+          <h2 class="text-[16px] font-semibold leading-snug">对标账号</h2>
+          <p class="max-w-2xl text-[12.5px] leading-relaxed text-muted-foreground">
+            「对标」就是看同类账号的爆款作品，学他们怎么选题、怎么开场，再把能借鉴的切口用到自己的账号。
+          </p>
+        </div>
+        <BenchmarkPanel :initial-view="benchmarkView" />
+      </div>
     </template>
 
     <!-- 素材库：与选题雷达/对标账号平级的切换组件（复用 LibraryBrowser） -->
@@ -210,7 +311,7 @@
     <template v-else-if="tab === 'videoIntel'">
       <Panel
         title="视频情报"
-        :description="`抖音视频情报 · 采集适配器 ${vi.adapter ?? '—'} · 共 ${viCount} 条。今日热榜、关键词跟踪、对标账号与粘贴链接四种入口。`"
+        :description="viLoading && !viCount ? '抖音视频情报加载中…今日热榜、关键词跟踪、对标账号与粘贴链接四种入口。' : `抖音视频情报 · 采集适配器 ${vi.adapter ?? '—'} · 共 ${viCount} 条。今日热榜、关键词跟踪、对标账号与粘贴链接四种入口。`"
       >
         <template #actions>
           <Button size="sm" :disabled="viBusy" @click="loadVideoIntel">刷新</Button>
@@ -261,8 +362,10 @@
         </div>
         <p v-if="viJob" class="mb-3 text-[11.5px] text-muted">采集任务 {{ viJob }}：<b :class="viJobDone ? 'text-accent' : 'text-muted'">{{ viJobDone ? '已完成' : '进行中…' }}</b></p>
 
-        <!-- 视频卡片列表 -->
-        <SkeletonCards v-if="showViSkeleton" :count="8" :cols-class="gridColsClass()" />
+        <!-- 视频卡片列表：首拉未回来前只显示骨架，不先闪空状态 -->
+        <div v-if="(viLoading || showViSkeleton) && !viList.length" aria-busy="true" role="status" aria-label="正在加载视频情报">
+          <SkeletonCards :count="8" :cols-class="gridColsClass()" />
+        </div>
         <template v-else>
           <!-- 与选题雷达、素材库共用同一张基础作品卡（media/BaseMediaItem） -->
           <div v-if="viList.length" :class="cn('grid grid-cols-2 gap-2.5 md:grid-cols-3', gridColsClass())" data-video-intel-list>
@@ -374,7 +477,8 @@ const view = ref(route.query.view === 'topics' ? 'topics' : 'board');
 /** 对标账号内部视图：01 赛道地图 / 02 已监控账号（URL ?view=02 可直达） */
 const benchmarkView = computed<'sector' | 'monitors'>(() => (String(route.query.view ?? '') === '02' ? 'monitors' : 'sector'));
 const busy = ref(false);
-const listLoading = ref(false);
+/* 初始即视为加载中：首拉回来前显示骨架，不先闪「0 条 / 空状态」 */
+const listLoading = ref(true);
 const listError = ref('');
 const showListSkeleton = useDeferredLoading(listLoading);
 const topicBusy = ref(false);
@@ -419,6 +523,47 @@ const toWriting = (query = '') => {
   return `/writing?${parts.filter(Boolean).join('&')}`;
 };
 
+/**
+ * #4 写个标题立项（与顶栏 Dialog 同名入口行为一致）：
+ * 点击只展开内联标题输入；保存时对当前线（route ?content=，即 newPipelineId）
+ * 调 completeSource title-only 立项、点亮选题段，成功才带 content+topic 去成稿，
+ * 失败 notify 并留在本页（表单与已填标题保留，可直接重试）。
+ * resolveWorkspaceId 定义在文件后段，闭包在点击时才求值，此时 setup 已完成。
+ */
+const titleFormOpen = ref(false);
+const manualTitle = ref('');
+const titleError = ref('');
+const titleBusy = ref(false);
+const submitTitleProject = async () => {
+  if (titleBusy.value) return;
+  const title = manualTitle.value.trim();
+  if (!title) {
+    titleError.value = '请先写个标题再立项。';
+    return;
+  }
+  titleBusy.value = true;
+  titleError.value = '';
+  try {
+    const wsId = await resolveWorkspaceId();
+    if (!wsId) {
+      notify('立项失败：未找到工作台，请重试');
+      return;
+    }
+    // completeSource 失败时后端返回 { ok:false }（HTTP 200），usePipeline 以空 id 表示失败，必须判空
+    const threadId = await usePipeline(wsId).completeSource({ threadId: newPipelineId.value, title });
+    if (!threadId) {
+      notify('标题立项失败，请重试');
+      return;
+    }
+    // topic 带入成稿页预填「选题或主题」，标题不用再敲一遍
+    await navigateTo(toWriting(`mode=original&content=${encodeURIComponent(threadId)}&topic=${encodeURIComponent(title)}`));
+  } catch (e: any) {
+    notify(e?.message ?? '标题立项失败，请重试');
+  } finally {
+    titleBusy.value = false;
+  }
+};
+
 /** 全局搜索回显：来源为 URL ?q=，跳页与刷新都能还原 */
 const searchQuery = ref(String(route.query.q ?? ''));
 const clearSearch = () => {
@@ -432,7 +577,8 @@ const rising = ref<any>(null);
 const risingLoading = ref(false);
 const loadRising = async () => {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
-  if (!id) return;
+  // 没工作台时也要结束骨架态（工作台就绪后 load() 会再拉一次），不能无限转圈
+  if (!id) { rising.value = { topics: [] }; return; }
   risingLoading.value = true;
   try {
     rising.value = await api.get(`/workspaces/${id}/sources/rising`);
@@ -443,7 +589,7 @@ const loadRising = async () => {
   }
 };
 
-/** 真实数据缺失时 RisingTopicCard 内部保留 TOP4/折线/黄金3秒 的骨架预览。 */
+/** 加载期间页面层先渲染骨架（见模板），数据回来后才把 topics 交给 RisingTopicCard。 */
 const topicsForCard = computed(() => rising.value?.topics ?? []);
 
 /** 三个出口：把当前选题的开场白/分镜/参考原作预填到下游步骤 */
@@ -471,12 +617,31 @@ const onRisingAction = ({ type, topic }: { type: string; topic: any }) => {
  * 来源卡。参考站是四张：选题雷达 / 对标账号 / 导入素材 / 素材库。
  * 「导入素材」我们原来藏在素材库内部，用户第一屏看不到自己贴链接的入口，这里补成平级卡。
  */
+/** #6/#7 四入口一句话用途说明：来源卡、当前确认行与雷达内胶囊 tab 共用同一份文案，避免漂移 */
+const ENTRY_DESC = {
+  radar: '发现热点与采集结果，挑一条素材进入成稿。',
+  topics: '每天早 7 点按你的赛道与运营档案推荐选题，挑一条直接写稿。',
+  accounts: '看同类账号的爆款作品，学他们怎么选题。',
+  import: '贴链接、粘文案或上传文件，把自己的素材收进库。',
+  library: '按账号整理已入库素材，复用全文与知识。',
+  videoIntel: '抓今日热榜、关键词与账号作品做视频情报。',
+} as const;
 const sourceCards = computed(() => [
-  { key: 'radar', label: '选题雷达', desc: '发现热点，查看推荐选题', active: tab.value === 'radar' },
-  { key: 'accounts', label: '对标账号', desc: '监测账号，采集热门作品', active: tab.value === 'accounts' },
-  { key: 'import', label: '导入素材', desc: '作品链接、文字与本地文件', active: false },
-  { key: 'library', label: '素材库', desc: '按账号整理素材与可复用知识', active: tab.value === 'library' },
+  { key: 'radar', label: '选题雷达', desc: ENTRY_DESC.radar, active: tab.value === 'radar' && !importOpen.value },
+  { key: 'accounts', label: '对标账号', desc: ENTRY_DESC.accounts, active: tab.value === 'accounts' && !importOpen.value },
+  { key: 'import', label: '导入素材', desc: ENTRY_DESC.import, active: importOpen.value },
+  { key: 'library', label: '素材库', desc: ENTRY_DESC.library, active: tab.value === 'library' && !importOpen.value },
 ]);
+/** 当前入口确认文案：导入抽屉打开时以导入为准，雷达内再细分今日选题推荐 */
+const currentEntry = computed(() => {
+  if (importOpen.value) return { label: '导入素材', desc: ENTRY_DESC.import };
+  if (tab.value === 'accounts') return { label: '对标账号', desc: ENTRY_DESC.accounts };
+  if (tab.value === 'library') return { label: '素材库', desc: ENTRY_DESC.library };
+  if (tab.value === 'videoIntel') return { label: '视频情报采集', desc: ENTRY_DESC.videoIntel };
+  return view.value === 'topics'
+    ? { label: '今日选题推荐', desc: ENTRY_DESC.topics }
+    : { label: '选题雷达', desc: ENTRY_DESC.radar };
+});
 const onSourceCard = (key: string) => {
   if (key === 'import') {
     importOpen.value = true;
@@ -497,7 +662,8 @@ const viViews = [
 const vi = ref<any>({});
 const viView = ref('hot');
 const viBusy = ref(false);
-const viLoading = ref(false);
+/* 初始即加载中：首拉回来前视频情报区显示骨架，不先闪空状态/0 条 */
+const viLoading = ref(true);
 const showViSkeleton = useDeferredLoading(viLoading);
 const viMax = ref(10);
 const viKeywords = ref('AI 自动化, 企业工作台');
@@ -552,9 +718,10 @@ const viList = computed(() => {
 const viSourceLabel = (s: string) => ({ hot_board: '热榜', keyword: '关键词', account: '账号', url: '链接' }[s] ?? s ?? '—');
 const fmtNum = (n: number) => n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0);
 const views = [
-  { key: 'board', label: '热点与采集结果' },
-  { key: 'topics', label: '今日选题推荐' },
+  { key: 'board', label: '热点与采集结果', desc: '按关键词采集的素材，在这里筛选、批选、提取全文。' },
+  { key: 'topics', label: '今日选题推荐', desc: ENTRY_DESC.topics },
 ];
+const currentView = computed(() => views.find((v) => v.key === view.value));
 
 /** 参考站式本地筛选：选题/来源/类型 + 平台多选 + 关键词含历史 + 三种排序；不改后端 */
 const { filters, filtered, activeChips, activeCount, platformLabel, countByPlatform, countByTaxonomy, removeChip, reset: resetFilters } = useSourcesFilter(items);
@@ -665,7 +832,8 @@ const load = async () => {
   if (inflight) return inflight;
   inflight = (async () => {
     const id = await resolveWorkspaceId();
-    if (!id) return;
+    // 没工作台时结束初始骨架态，不能让列表无限停在加载中
+    if (!id) { listLoading.value = false; return; }
     listLoading.value = true;
     listError.value = '';
     try {
@@ -693,6 +861,10 @@ const load = async () => {
 };
 
 const refresh = async () => { busy.value = true; await load(); busy.value = false; notify('已刷新选题雷达'); };
+
+/** 空态引导：直达配置页，别让用户对着空列表发懵 */
+const goCollectRules = () => navigateTo('/settings?tab=rules');
+const goCollectChannels = () => notify('采集通道由平台管理员在后台「系统运维」维护，如持续无数据请联系管理员'); 
 
 const collect = async (mode: 'rules' | 'hot' = 'rules') => {
   const ws = await ensureWorkspace();
@@ -863,6 +1035,8 @@ const refreshTopics = async () => {
     topics.value = res.topics ?? [];
     topicsLoaded.value = true;
   } catch (e: any) {
+    // 失败也要结束骨架态并落到真实空状态，不能因 topicsLoaded 恒 false 无限转圈
+    topicsLoaded.value = true;
     notify(e.message ?? '刷新失败');
   } finally {
     topicBusy.value = false;
@@ -881,7 +1055,7 @@ watch([() => tab.value, () => view.value, () => workspace.value?.id], ([t, v]) =
 
 const loadVideoIntel = async () => {
   const id = workspace.value?.id;
-  if (!id) return;
+  if (!id) { viLoading.value = false; return; }
   viLoading.value = true;
   try { vi.value = await api.get(`/workspaces/${id}/video-intel/feed`); } catch { vi.value = {}; }
   finally { viLoading.value = false; }

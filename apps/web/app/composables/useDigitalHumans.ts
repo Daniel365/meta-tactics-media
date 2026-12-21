@@ -37,6 +37,29 @@ export interface DigitalHuman {
   updated_at: string;
 }
 
+/** 平台数字人：网关供给，只读展示，驱动/可用状态由平台维护 */
+export interface PlatformDigitalHuman {
+  id: string;
+  external_id: string;
+  name: string;
+  provider: string;
+  source: 'gateway';
+  status: string;
+  available: boolean;
+  basic: boolean;
+  preview_url: string;
+  image_url?: string;
+  driver?: string;
+  driver_available?: boolean;
+  driver_reason?: string;
+  gender: string;
+  description: string;
+  ratios: string[];
+  drive_mode: string;
+  note: string;
+  synced_at: string;
+}
+
 export interface DigitalHumanDriverInfo {
   key: string;
   label: string;
@@ -64,6 +87,7 @@ export const useDigitalHumans = () => {
   const api = useApi();
 
   const avatars = ref<DigitalHuman[]>([]);
+  const platformAvatars = ref<PlatformDigitalHuman[]>([]);
   const drivers = ref<DigitalHumanDriverInfo[]>([]);
   const defaultAvatar = ref<DigitalHumanDefault>({ id: '', name: '', source: 'none' });
   const loading = ref(false);
@@ -79,11 +103,12 @@ export const useDigitalHumans = () => {
     const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '';
     try {
       const [list, def, drv] = await Promise.all([
-        api.get<{ items: DigitalHuman[] }>(`/digital-humans${qs}`),
+        api.get<{ items: DigitalHuman[]; platform_items?: PlatformDigitalHuman[] }>(`/digital-humans${qs}`),
         api.get<DigitalHumanDefault>(`/digital-humans/default${qs}`),
         api.get<{ items: DigitalHumanDriverInfo[] }>('/digital-humans/drivers'),
       ]);
       avatars.value = list.items ?? [];
+      platformAvatars.value = list.platform_items ?? [];
       if (def) defaultAvatar.value = def;
       drivers.value = drv.items ?? [];
     } catch (e: any) {
@@ -93,8 +118,39 @@ export const useDigitalHumans = () => {
     }
   };
 
-  /** 出片页可选形象：启用的 + 已授权的。没授权的选进去也是 400，不如直接不给选 */
-  const selectable = computed(() => avatars.value.filter((v) => v.enabled && v.consent));
+  /**
+   * 出片页可选形象：我的（启用 + 已授权）+ 平台可用（available 以后端真实可出片为准）。
+   * 平台条目映射成与我的同形的选项，source='gateway' 供成片页标注「平台 · 形象合成」；
+   * 维护中/下架的平台条目不进下拉（数字人页仍明示状态与原因）。
+   */
+  const selectable = computed(() => [
+    ...avatars.value.filter((v) => v.enabled && v.consent),
+    ...platformAvatars.value
+      .filter((v) => v.available)
+      .map((v) => ({
+        id: v.id,
+        workspace_id: '',
+        name: v.name,
+        gender: v.gender,
+        description: v.description,
+        image_url: v.image_url || v.preview_url || undefined,
+        image_w: 0,
+        image_h: 0,
+        voice_key: '',
+        driver: v.driver || 'local',
+        driver_available: v.driver_available !== false,
+        driver_reason: v.driver_reason || '',
+        consent: true,
+        consent_note: '平台内置形象',
+        consent_at: '',
+        enabled: true,
+        is_default: false,
+        sort_order: 0,
+        source: 'gateway',
+        created_at: '',
+        updated_at: '',
+      }) as DigitalHuman),
+  ]);
 
   /** 可用驱动（给表单下拉用） */
   const availableDrivers = computed(() => drivers.value.filter((d) => d.available));
@@ -134,6 +190,7 @@ export const useDigitalHumans = () => {
 
   return {
     avatars,
+    platformAvatars,
     drivers,
     availableDrivers,
     defaultAvatar,

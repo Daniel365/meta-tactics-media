@@ -283,14 +283,15 @@ export async function launch(suite = 'ego') {
 }
 
 export async function ensureLogin(page) {
-  const r = await fetch(`${API}/api/auth/login`, {
+  // 统一走「邮箱登录即注册」：API 已禁止无密码免登，旧 /auth/login 入口要求账号先存在。
+  const r = await fetch(`${API}/api/auth/email/login`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email: 'demo@metadream.local' }),
+    body: JSON.stringify({ email: 'demo@metadream.local', password: 'demo123456' }),
   });
   const body = await r.json().catch(() => ({}));
   const sid = body.sid;
-  if (!sid) throw new Error(`demo login 未拿到 sid: status=${r.status()} body=${JSON.stringify(body)}`);
+  if (!sid) throw new Error(`demo login 未拿到 sid: status=${r.status} body=${JSON.stringify(body)}`);
   await page.cdp('Network.enable');
   await page.cdp('Network.setCookie', { name: 'sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
   return sid;

@@ -930,8 +930,8 @@ export function ratiosForGenerator(g: string): RatioDef[] {
   return RATIOS.filter((r) => r.generators.includes(g as RatioGenerator)).sort(bySortOrder);
 }
 
-/** 封面默认比例：从 cover 用途目录首项派生（9:16），不再写死 3:4 */
-export const DEFAULT_COVER_RATIO: RatioKey = ratiosFor('cover')[0]?.key ?? DEFAULT_RATIO;
+/** 封面默认比例：与 SCENE_CONFIG.cover.defaults 一致的 3:4（默认出图模型支持；4:5 不在即梦生图枚举内） */
+export const DEFAULT_COVER_RATIO: RatioKey = '3:4';
 
 export function ratioOptions(usage: RatioUsage): Array<{ key: string; label: string }> {
   return ratiosFor(usage).map((r) => ({ key: r.key, label: r.label }));
@@ -1200,9 +1200,9 @@ export interface ModelDef {
   sortOrder: number;
   /** 默认模型（每个 usage 恰有一个 true）：视频 Seedance 2.5，图片 Seedream 5.5 */
   default?: boolean;
-  /** 能力覆盖：缺省 = 继承所属 media 的全集（截图口径）；已知差异才显式写 */
-  ratios?: readonly RatioKey[];
-  resolutions?: readonly ResolutionKey[];
+  /** 能力表：每个内置模型都显式声明（B2），前端禁用与服务端校验共用；未知能力保守声明并在 note 标注假设 */
+  ratios: readonly RatioKey[];
+  resolutions: readonly ResolutionKey[];
   description: string;
   note?: string;
   evidence: 'jimeng-ui-screenshot' | 'official' | 'third-party';
@@ -1213,47 +1213,55 @@ export const MODELS: readonly ModelDef[] = [
   { key: 'seedance-2-5-flash', label: 'Seedance 2.5 Flash', alias: ['seedance flash', '2.5 flash'],
     usage: 'video', tier: 'flash', provider: 'jimeng', sortOrder: 10,
     description: 'Seedance 2.5 轻量档，出片更快',
-    note: '比例/清晰度支持差异未查到，继承视频全集', evidence: 'jimeng-ui-screenshot' },
+    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p'],
+    note: '假设：轻量档不超过 2.5 标准档官方口径（480p/720p），保守不开放 1080P；比例按即梦视频枚举', evidence: 'jimeng-ui-screenshot' },
   { key: 'seedance-2-5-sample', label: 'Seedance 2.5（样片模式）', alias: ['样片模式', 'seedance 2.5 sample'],
     usage: 'video', tier: 'preview', provider: 'jimeng', sortOrder: 11,
     description: 'Seedance 2.5 样片试拍档',
-    note: '样片产出规格官方未定义；继承视频全集，待验证', evidence: 'jimeng-ui-screenshot' },
+    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p'],
+    note: '假设：样片试拍保守按 2.5 标准档官方口径（480p/720p），不开放 1080P，待供应商确认', evidence: 'jimeng-ui-screenshot' },
   { key: 'seedance-2-5', label: 'Seedance 2.5', alias: ['seedance 2.5', 'seedance2.5'],
     usage: 'video', tier: 'standard', provider: 'jimeng', sortOrder: 12, default: true,
     description: 'Seedance 2.5 标准档，官方手册：输出 480p/720p，时长 -1 & [4,30]',
-    resolutions: ['auto', '480p', '720p'],
+    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p'],
     evidence: 'jimeng-ui-screenshot' },
   { key: 'seedance-2-0-mini', label: 'Seedance 2.0 mini', alias: ['2.0 mini', 'seedance mini'],
     usage: 'video', tier: 'mini', provider: 'jimeng', sortOrder: 13,
     description: 'Seedance 2.0 低成本档',
-    note: '第三方称仅 480p/720p；官方未查到，以截图为准', evidence: 'jimeng-ui-screenshot' },
+    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p'],
+    note: '第三方称仅 480p/720p，保守不开放 1080P；比例按即梦视频枚举', evidence: 'third-party' },
   { key: 'seedance-2-0-fast-vip', label: 'Seedance 2.0 Fast VIP', alias: ['2.0 fast', 'fast vip'],
     usage: 'video', tier: 'fast-vip', provider: 'jimeng', sortOrder: 14,
     description: 'Seedance 2.0 快速 VIP 档',
-    note: 'VIP 权益与可用清晰度官方未查到，继承视频全集', evidence: 'jimeng-ui-screenshot' },
+    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p', '1080p'],
+    note: '假设：截图面板的 1080P 由 VIP 档开放（官方未查到），故保留 1080P；比例按即梦视频枚举', evidence: 'jimeng-ui-screenshot' },
 
   // ── 图片（截图 2） ──
   { key: 'seedream-5-5', label: 'Seedream 5.5', alias: ['seedream 5.5', '5.5'],
     usage: 'image', tier: 'standard', provider: 'jimeng', sortOrder: 20, default: true,
     description: 'Seedream 5.5 标准档',
-    note: '第三方称支持 1K/1.5K/2K/3K；官方页面未列枚举，继承图片全集', evidence: 'jimeng-ui-screenshot' },
+    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '1.5k', '2k', '3k'],
+    note: '第三方称支持 1K/1.5K/2K/3K，目录无 1K 档故开放 1.5K 起；比例按即梦图片枚举（不含 4:5）', evidence: 'third-party' },
   { key: 'seedream-5-0-pro', label: 'Seedream 5.0 Pro', alias: ['5.0 pro'],
     usage: 'image', tier: 'pro', provider: 'jimeng', sortOrder: 21,
     description: 'Seedream 5.0 专业档',
-    evidence: 'jimeng-ui-screenshot' },
+    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '1.5k', '2k', '3k'],
+    note: '假设：专业档不低于同代 Lite 官方口径（2K/3K）且含截图 1.5K；比例按即梦图片枚举', evidence: 'jimeng-ui-screenshot' },
   { key: 'seedream-5-0-flash', label: 'Seedream 5.0 Flash', alias: ['5.0 flash'],
     usage: 'image', tier: 'flash', provider: 'jimeng', sortOrder: 22,
     description: 'Seedream 5.0 快速档',
-    evidence: 'jimeng-ui-screenshot' },
+    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '1.5k', '2k'],
+    note: '假设：快速档保守不开放 3K（官方未查到）；比例按即梦图片枚举', evidence: 'jimeng-ui-screenshot' },
   { key: 'seedream-5-0-lite', label: 'Seedream 5.0 Lite', alias: ['5.0 lite', 'seedream lite'],
     usage: 'image', tier: 'lite', provider: 'jimeng', sortOrder: 23,
     description: 'Seedream 5.0 轻量档',
-    resolutions: ['auto', '2k', '3k'],
+    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '2k', '3k'],
     evidence: 'official' },
   { key: 'seedream-4-7', label: 'Seedream 4.7', alias: ['4.7', 'seedream 4.7'],
     usage: 'image', tier: 'legacy', provider: 'jimeng', sortOrder: 24,
     description: 'Seedream 4.7 存量档',
-    note: '清晰度支持官方未查到，继承图片全集', evidence: 'jimeng-ui-screenshot' },
+    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '1.5k', '2k'],
+    note: '假设：存量档保守不开放 3K（官方未查到）；比例按即梦图片枚举', evidence: 'jimeng-ui-screenshot' },
 ] as const satisfies readonly ModelDef[];
 
 export const MODELS_BY_USAGE = (u: ModelUsage): ModelDef[] =>
@@ -1277,15 +1285,11 @@ export function modelLabel(key: string): string {
 }
 
 export function modelAllowsRatio(m: ModelDef, r: RatioKey): boolean {
-  const base = m.ratios ?? ratiosForGenerator(m.usage === 'video' ? 'jimeng-video' : 'jimeng-image').map((x) => x.key);
-  return base.includes(r);
+  return m.ratios.includes(r);
 }
 
 export function modelAllowsResolution(m: ModelDef, k: ResolutionKey): boolean {
-  const base = (m.usage === 'video'
-    ? resolutionsFor('video', 'video')
-    : resolutionsFor('image', 'image')).map((r) => r.key);
-  return (m.resolutions ?? base).includes(k);
+  return m.resolutions.includes(k);
 }
 
 /** 自定义模型判定：builtin === false */
@@ -1542,14 +1546,19 @@ export function effectiveScene(
     if (pool.includes(fallback)) return fallback;
     return pool[0] ?? fallback;
   };
+  const model = pickDef(ov.defaults?.model, base.defaults.model, models);
+  // 存量纠正（读取时）：默认比例/清晰度必须与默认模型兼容，如旧 cover 默认 4:5 + Seedream 5.5 → 回落 3:4。
+  const def = resolveModelDef(model, customModels);
+  const ratioPool = def ? ratios.filter((r) => modelAllowsRatioFor(def, r, scene)) : ratios;
+  const resPool = def ? allRes.filter((r) => modelAllowsResolutionFor(def, r, scene)) : allRes;
   return {
     ratios,
     resolutions,
     models,
     defaults: {
-      ratio: pickDef(ov.defaults?.ratio, base.defaults.ratio, ratios),
-      resolution: pickDef(ov.defaults?.resolution, base.defaults.resolution, allRes),
-      model: pickDef(ov.defaults?.model, base.defaults.model, models),
+      ratio: pickDef(ov.defaults?.ratio, base.defaults.ratio, ratioPool.length ? ratioPool : ratios),
+      resolution: pickDef(ov.defaults?.resolution, base.defaults.resolution, resPool.length ? resPool : allRes),
+      model,
     },
   };
 }

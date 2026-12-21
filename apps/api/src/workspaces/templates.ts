@@ -250,7 +250,15 @@ export function rulesFromTemplate(t: WorkspaceTemplate) {
     repurpose_rules,
     review_rules: { ...t.review },
     display_rules: { grid_columns: DEFAULT_GRID_COLUMNS },
-    // 工作台统一平台配置：采集平台 ∪ 一稿多吃产出平台（归一为 catalog key）
-    platform_config: normalizePlatformConfig({ collect: collect_rules, repurpose: repurpose_rules }),
+    // 工作台统一平台配置：采集平台 ∪ 一稿多吃产出平台（归一为 catalog key）；
+    // 封面默认显式落种子：比例取模板首项（均为默认出图模型支持值，如 3:4），避免存量 4:5 式漂移
+    platform_config: {
+      ...normalizePlatformConfig({ collect: collect_rules, repurpose: repurpose_rules }),
+      scene: {
+        cover: {
+          defaults: { ratio: t.cover.ratios[0] as any, resolution: 'auto' as const, model: 'seedream-5-5' as const },
+        },
+      },
+    },
   };
 }

@@ -1,7 +1,8 @@
 import { normalizePlatform, platformLabel, platformsFor } from '~/constants/catalog';
 
 export interface LibraryItem {
-  id: number;
+  /** sources.id（TEXT 主键）；素材库是当前工作台 sources 的视图，id 与 sources 行一致 */
+  id: string;
   title: string;
   url: string;
   source: string;

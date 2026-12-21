@@ -145,15 +145,6 @@ const actionCommands: AppCommand[] = [
     run: () => getCommandBridge().openImport(),
   },
   {
-    id: 'page.plugins',
-    title: '打开插件中心',
-    subtitle: '查看本机 Agent 与 manifest 插件',
-    group: '页面操作',
-    icon: PlugZap,
-    keywords: ['插件中心', 'plugins', '插件'],
-    run: () => getCommandBridge().openPlugins(),
-  },
-  {
     id: 'page.account',
     title: '打开账户信息',
     subtitle: '查看账号资料与绑定情况',

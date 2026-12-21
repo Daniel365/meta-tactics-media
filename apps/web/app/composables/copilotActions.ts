@@ -185,6 +185,10 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
     async run(params) {
       const path = value(params.path);
       if (!path.startsWith('/')) return { ok: false, error: 'navigate.path 必须是应用内路径' };
+      // 已迁后台的管理面：副驾不再导航过去（前台只剩迁移说明页）
+      if (/^\/(system\/settings|models|skills|plugins)(\/|$|\?)/.test(path)) {
+        return { ok: false, error: '该功能已迁移到后台管理（3102），前台不再开放' };
+      }
       await bridge().navigate(path);
       return { ok: true, data: { path } };
     },

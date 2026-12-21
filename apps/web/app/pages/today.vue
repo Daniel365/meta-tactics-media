@@ -1,6 +1,6 @@
 <template>
   <div class="page-stack">
-    <PageHeader :eyebrow="todayLabel" title="今天从哪开始" description="从选题开始，或接着完成上次的项目。" size="lg">
+    <PageHeader :eyebrow="todayLabel" title="今天从哪开始" description="主路径看下方工作台流程条，按一条线往下走；左导航去任意页面，右上「新建」开新线。" size="lg">
       <template #actions>
         <Button variant="primary" size="lg" :disabled="creating" @click="startNewPipeline"><Plus class="h-4 w-4" />{{ creating ? '新建中…' : '新建流水线' }}</Button>
       </template>
@@ -62,6 +62,28 @@
         <span class="text-muted" aria-hidden="true">↗</span>
       </button>
     </div>
+
+    <!-- 首次进入 3 步引导：localStorage 记住已看，只在第一次显示，可随时跳过 -->
+    <Dialog v-model="onboardingOpen" title="三步走完一条内容线" :description="`第 ${onboardingStep + 1} / ${onboardingSteps.length} 步`">
+      <div class="grid gap-3">
+        <div class="flex gap-1.5" aria-hidden="true">
+          <span
+            v-for="(s, i) in onboardingSteps"
+            :key="s.title"
+            class="h-1 flex-1 rounded-full"
+            :class="i <= onboardingStep ? 'bg-primary' : 'bg-secondary'"
+          />
+        </div>
+        <h3 class="text-[15px] font-semibold">{{ onboardingSteps[onboardingStep].title }}</h3>
+        <p class="text-[12.5px] leading-relaxed text-muted">{{ onboardingSteps[onboardingStep].body }}</p>
+      </div>
+      <template #footer>
+        <Button variant="ghost" @click="finishOnboarding('skipped')">跳过</Button>
+        <Button v-if="onboardingStep > 0" variant="ghost" @click="onboardingStep -= 1">上一步</Button>
+        <Button v-if="onboardingStep < onboardingSteps.length - 1" variant="primary" @click="onboardingStep += 1">下一步</Button>
+        <Button v-else variant="primary" @click="finishOnboarding('done')">完成，开始用</Button>
+      </template>
+    </Dialog>
   </div>
 </template>
 
@@ -129,4 +151,40 @@ const load = async () => {
 
 watch(() => workspace.value?.id, load);
 onMounted(load);
+
+/** 首次引导：key 不存在才显示；跳过 / 完成 / 点遮罩关闭都记已看，不打扰老用户 */
+const ONBOARDING_KEY = 'metadream:onboarding:v1';
+const onboardingOpen = ref(false);
+const onboardingStep = ref(0);
+const onboardingSteps = [
+  {
+    title: '① 从选题 / 写标题立项',
+    body: '一条内容线从这里开始：去「选题」挑素材，或点右上「新建 → 写个标题立项」，先定标题再往下走。',
+  },
+  {
+    title: '② 成稿定稿',
+    body: '成稿 = 把选题写成口播稿。核对、改顺后保存定稿，流程条的「成稿」段随之点亮。',
+  },
+  {
+    title: '③ 成片 + 封面，发布',
+    body: '成片 = 配音拼画面出视频；再做封面、用「一稿多吃」把定稿改成多平台版本，最后发布复盘。顺着流程条点「下一步」走，不必在左导航里找入口。',
+  },
+];
+const markOnboardingSeen = (status: 'done' | 'skipped' | 'closed') => {
+  // 先到先得：跳过/完成已写入时，关闭 watch 不再覆盖成 closed
+  try { if (!localStorage.getItem(ONBOARDING_KEY)) localStorage.setItem(ONBOARDING_KEY, status); } catch { /* 隐私模式写不了也不阻塞 */ }
+};
+const finishOnboarding = (status: 'done' | 'skipped') => {
+  markOnboardingSeen(status);
+  onboardingOpen.value = false;
+};
+/** 点遮罩 / 关闭钮关掉也算已看，避免每次进今天页都弹 */
+watch(onboardingOpen, (v, prev) => {
+  if (prev && !v) markOnboardingSeen('closed');
+});
+onMounted(() => {
+  try {
+    if (!localStorage.getItem(ONBOARDING_KEY)) onboardingOpen.value = true;
+  } catch { /* 读不了就当老用户，不弹 */ }
+});
 </script>

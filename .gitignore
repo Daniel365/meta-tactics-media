@@ -13,6 +13,7 @@ dist/
 # 运行时数据（SQLite 库、种子数据按需提交，这里排除 db 二进制）
 apps/api/data/*.db
 apps/api/data/*.db-*
+apps/api/data/*.db.bak-*
 apps/api/data/*.sqlite3
 apps/api/data/*.sqlite3-*
 apps/api/data/covers/

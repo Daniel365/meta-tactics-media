@@ -12,12 +12,9 @@
       </template>
     </PageHeader>
 
-    <!-- ===== 嵌入式顶部：计数 + 导入 ===== -->
+    <!-- ===== 嵌入式顶部：就地管理说明 ===== -->
     <div v-else-if="!detailSkill" class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
       <p class="text-[11.5px] text-muted-foreground">按环节管理启停与挂载</p>
-      <Button size="sm" variant="ghost" @click="importOpen = true">
-        <Upload class="mr-1 h-3.5 w-3.5" />导入技能
-      </Button>
     </div>
 
     <!-- ===== 摘要条（全页一行 chips，替代 4 张 Stat） ===== -->
@@ -31,14 +28,14 @@
       <span>本地导入 <strong class="ml-0.5 font-mono text-[13px] font-semibold text-foreground">{{ localCount }}</strong></span>
     </div>
 
-    <!-- ===== 主体：左栏 + 内容 + 详情 ===== -->
+    <!-- ===== 主体：左栏 + 内容；详情走右侧抽屉 ===== -->
     <div
       :class="
         cn(
           'grid min-w-0 gap-4',
           embedded
             ? '@min-[620px]:grid-cols-[176px_minmax(0,1fr)] gap-2.5'
-            : 'min-[1024px]:grid-cols-[208px_minmax(0,1fr)] min-[1440px]:grid-cols-[224px_minmax(0,1fr)_340px]',
+            : 'min-[1024px]:grid-cols-[208px_minmax(0,1fr)]',
         )
       "
     >
@@ -143,7 +140,7 @@
           </template>
           <template v-else>
             <div class="flex flex-wrap justify-center gap-2">
-              <Button size="sm" variant="primary" @click="importOpen = true">导入 SKILL.md</Button>
+              <Button v-if="!embedded" size="sm" variant="primary" @click="importOpen = true">导入 SKILL.md</Button>
               <Button size="sm" variant="secondary" @click="marketOpen = true">发现技能</Button>
             </div>
           </template>
@@ -162,36 +159,41 @@
         </div>
       </section>
 
-      <!-- 全页详情：≥1440 常驻列，<1440 右侧浮出覆盖层 -->
-      <template v-if="!embedded && detailSkill">
-        <div class="fixed inset-0 z-[124] bg-black/30 min-[1440px]:hidden" @click="closeDetail" />
-        <aside
-          class="fixed right-0 top-0 z-[125] h-screen w-full max-w-[360px] overflow-hidden rounded-l-lg border border-border bg-popover p-3 shadow-2xl min-[1440px]:static min-[1440px]:z-auto min-[1440px]:h-fit min-[1440px]:w-auto min-[1440px]:max-w-none min-[1440px]:rounded-lg min-[1440px]:p-3 min-[1440px]:shadow-none"
-        >
-          <SkillDetailInspector
-            :skill="detailSkill"
-            @back="closeDetail"
-            @toggle-enabled="toggleEnabled"
-            @toggle-mount="toggleMount"
-            @remove="remove"
-          />
-        </aside>
-      </template>
     </div>
+
+    <!-- ===== 全页详情：统一右侧 SideDrawer ===== -->
+    <SideDrawer
+      v-if="!embedded"
+      v-model="detailOpen"
+      size="sm"
+      :min-width="360"
+      :max-width="520"
+      storage-key="skill-detail"
+      title="技能详情"
+      :description="detailSkill?.name ?? '选择一个技能查看正文与挂载'"
+      :padded="false"
+      body-class="p-3 overflow-hidden"
+    >
+      <SkillDetailInspector
+        v-if="detailSkill"
+        :skill="detailSkill"
+        @back="closeDetail"
+        @toggle-enabled="toggleEnabled"
+        @toggle-mount="toggleMount"
+        @remove="remove"
+      />
+    </SideDrawer>
 
     <!-- ===== 嵌入式底部 sticky 操作栏 ===== -->
     <div v-if="embedded" class="sticky bottom-0 z-10 mt-3 flex items-center justify-between gap-2 border-t border-border bg-background/95 py-2.5 backdrop-blur">
       <span class="text-[11.5px] text-muted-foreground">已启用 {{ enabledCount }} / 共 {{ all.length }}</span>
       <div class="flex items-center gap-1.5">
-        <Button size="sm" variant="secondary" @click="importOpen = true">
-          <Upload class="mr-1 h-3.5 w-3.5" />导入技能
-        </Button>
         <Button size="sm" variant="primary" @click="emit('done')">完成</Button>
       </div>
     </div>
 
     <SkillMarketDrawer v-model="marketOpen" @installed="onInstalled" />
-    <SkillImportDialog v-model="importOpen" @imported="onImported" />
+    <SkillImportDialog v-if="!embedded" v-model="importOpen" @imported="onImported" />
   </div>
 </template>
 
@@ -303,9 +305,18 @@ const mountedSurfaceCount = computed(() => {
 });
 
 const emptyTitle = computed(() => (hasFilter.value ? '没有匹配当前条件的技能' : all.value.length ? '这个分类下还没有技能' : '还没有技能'));
-const emptyDescription = computed(() =>
-  hasFilter.value ? '换个关键词，或清空筛选。' : all.value.length ? '换个环节看看，或导入一个。' : '导入一个 SKILL.md，或去市场挑一个。',
-);
+const emptyDescription = computed(() => {
+  if (hasFilter.value) return '换个关键词，或清空筛选。';
+  if (all.value.length) return '换个环节看看，或去市场挑一个。';
+  return props.embedded ? '去市场挑一个，或到技能页导入。' : '导入一个 SKILL.md，或去市场挑一个。';
+});
+
+const detailOpen = computed({
+  get: () => !!detailId.value,
+  set: (open: boolean) => {
+    if (!open) detailId.value = null;
+  },
+});
 
 function clearFilters() {
   keyword.value = '';

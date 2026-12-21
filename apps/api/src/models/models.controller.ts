@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { AdminGuard, RequirePermission } from '../admin/admin.guard';
 import { ModelsService } from './models.service';
 import { ModelRegistry } from './registry.service';
 import type { ModelKind, ModelMode } from './models.entity';
@@ -36,6 +37,8 @@ export class ModelsController {
   }
 
   @Put('scene-routes')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   setSceneRoute(
     @Body() body: { workspace_id?: string; surface: string; kind: string; model_key: string },
   ) {
@@ -43,6 +46,8 @@ export class ModelsController {
   }
 
   @Delete('scene-routes/:surface/:kind')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   clearSceneRoute(
     @Param('surface') surface: string,
     @Param('kind') kind: string,
@@ -52,6 +57,8 @@ export class ModelsController {
   }
 
   @Post('scene-routes/batch')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   batch(@Body() body: { workspace_id?: string; model_key: string; surfaces?: string[] }) {
     return this.svc.batchSetSceneRoutes(body?.workspace_id ?? '', body?.model_key, {
       surfaces: body?.surfaces,
@@ -71,6 +78,8 @@ export class ModelsController {
    * body.models 可选：只开放勾选的 modelId（其余进组但停用）；不传 = 全部开放。
    */
   @Post('groups')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   attach(@Body() body: { engine?: string; workspace_id?: string; models?: string[] }) {
     const enabled = Array.isArray(body?.models) ? body.models.map((m) => String(m)) : null;
     return this.svc.attachEngine(String(body?.engine ?? '').trim(), String(body?.workspace_id ?? ''), enabled);
@@ -78,12 +87,16 @@ export class ModelsController {
 
   /** 重新拉目录，增量同步（:key 形如 engine:codex） */
   @Post('groups/:key/sync')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   syncGroup(@Param('key') key: string) {
     return this.svc.syncGroup(key);
   }
 
   /** 移除分组：分组行 + 组内模型一起删（引用的路由会降级；key 稳定，重新接入即恢复） */
   @Delete('groups/:key')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   removeGroup(@Param('key') key: string) {
     return this.svc.removeGroup(key);
   }
@@ -102,22 +115,30 @@ export class ModelsController {
   }
 
   @Post()
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   create(@Body() body: any) {
     return this.svc.create(String(body?.workspace_id ?? ''), body);
   }
 
   @Put(':id')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   update(@Param('id') id: string, @Body() body: any) {
     return this.svc.update(id, body);
   }
 
   @Delete(':id')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   remove(@Param('id') id: string) {
     return this.svc.remove(id);
   }
 
   /** 连通性探测 + （bridge/byok）顺带返回发现到的模型目录 */
   @Post(':id/probe')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   async probe(@Param('id') id: string) {
     const resolved = this.registry.findModel(this.svc.detail(id).key, this.svc.detail(id).workspace_id);
     if (!resolved) return { probe: { ok: false, latencyMs: 0, detail: '模型不存在' } };
@@ -130,6 +151,8 @@ export class ModelsController {
    * body: { mode: 'bridge'|'byok', endpoint?, provider?, api_key? }
    */
   @Post('discover')
+  @UseGuards(AdminGuard)
+  @RequirePermission('models:write')
   async discover(@Body() body: { mode?: string; endpoint?: string; provider?: string; api_key?: string }) {
     const mode = (body?.mode === 'byok' ? 'byok' : 'bridge') as 'bridge' | 'byok';
     const fake = {

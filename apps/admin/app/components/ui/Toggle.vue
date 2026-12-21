@@ -1,0 +1,36 @@
+<script setup lang="ts">
+import { Toggle as RekaToggle } from 'reka-ui'
+import { cva, type VariantProps } from 'class-variance-authority'
+import { cn } from '~/lib/utils'
+
+const toggleVariants = cva(
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 cursor-pointer',
+  {
+    variants: {
+      variant: {
+        default: 'bg-transparent',
+        outline: 'border border-input bg-[var(--field)] shadow-sm hover:bg-accent',
+      },
+      size: {
+        default: 'h-9 px-3',
+        sm: 'h-8 px-2.5',
+        lg: 'h-10 px-4',
+      },
+    },
+    defaultVariants: { variant: 'default', size: 'default' },
+  },
+)
+
+type ToggleProps = VariantProps<typeof toggleVariants>
+const props = withDefaults(
+  defineProps<{ class?: string; variant?: ToggleProps['variant']; size?: ToggleProps['size']; disabled?: boolean }>(),
+  { variant: 'default', size: 'default' },
+)
+const model = defineModel<boolean>({ default: false })
+</script>
+
+<template>
+  <RekaToggle v-model="model" :disabled="disabled" :class="cn(toggleVariants({ variant, size }), props.class)">
+    <slot />
+  </RekaToggle>
+</template>

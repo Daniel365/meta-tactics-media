@@ -16,7 +16,7 @@
     <div v-if="showHelpSkeleton" class="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
       <SkeletonRows :count="6" />
     </div>
-    <div v-else-if="!help" class="text-[12.5px] text-muted">手册暂时不可用。</div>
+    <div v-else-if="!help || (!help.toc?.length && !help.faq?.length)" class="text-[12.5px] text-muted">手册暂时不可用，请稍后刷新重试。</div>
     <div v-else class="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
       <nav class="grid content-start gap-1 lg:sticky lg:top-20 lg:self-start">
         <a v-for="t in help.toc" :key="t.id" :href="`#${t.id}`" class="rounded-[10px] px-2.5 py-1.5 text-[12.5px] text-muted hover:bg-selected hover:text-ink">{{ t.title }}</a>
@@ -32,7 +32,7 @@
           <p v-else class="text-[12.5px] text-muted">暂无匹配内容。</p>
         </Panel>
 
-        <Panel title="常见问题">
+        <Panel v-if="help.faq?.length" title="常见问题">
           <div class="grid gap-2">
             <details v-for="f in filteredFaq" :key="f.q" class="rounded-[10px] border border-border px-3.5 py-2.5">
               <summary class="cursor-pointer text-[13px] font-semibold">{{ f.q }}</summary>
@@ -49,6 +49,11 @@
 <script setup lang="ts">
 import { Search } from 'lucide-vue-next';
 
+/**
+ * 帮助与产品手册（前台只读）：内容由后台「帮助手册」维护（help_contents 表），
+ * 接口 /workspaces/:id/help 有启用内容时返回后台内容（source=admin），
+ * 无内容时后端回退内置静态手册（source=static），前台无编辑入口。
+ */
 const api = useApi();
 const help = ref<any>(null);
 const helpLoading = ref(false);

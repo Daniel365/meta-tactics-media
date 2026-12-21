@@ -129,13 +129,15 @@ export const useTtsVoices = () => {
   };
 
   const update = async (id: string, body: Record<string, any>) => {
-    const row = await api.put<TtsVoice>(`/tts-voices/${id}`, body);
+    // 带当前工作台做 owner 校验：全局音色后端只认管理员，私有音色只认本工作台
+    const row = await api.put<TtsVoice>(`/tts-voices/${id}`, { ...body, workspace_id: currentWs.value });
     await load(currentWs.value);
     return row;
   };
 
   const remove = async (id: string) => {
-    const res = await api.del(`/tts-voices/${id}`);
+    const qs = currentWs.value ? `?workspace_id=${encodeURIComponent(currentWs.value)}` : '';
+    const res = await api.del(`/tts-voices/${id}${qs}`);
     await load(currentWs.value);
     return res;
   };

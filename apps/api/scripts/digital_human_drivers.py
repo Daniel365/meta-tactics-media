@@ -34,7 +34,7 @@ from pathlib import Path
 
 try:
     import numpy as np
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
 except Exception as exc:  # pragma: no cover
     print("FATAL: Pillow/numpy 不可用: %s" % exc, flush=True)
     sys.exit(2)
@@ -120,32 +120,63 @@ def mouth_envelope(wav_path, fps=25):
 
 
 def detect_face_region(frame):
-    """在已经裁好的画幅里找肤色区域，返回 (cx, cy, half_w, half_h) 或 None。
+    """在已经裁好的画幅里找脸区，返回 (cx, mouth_cy, half_w, half_h) 或 None。
 
     为什么不用写死的比例：竖版口播形象的构图差异很大——半身、胸像、全身，
     脸在画面里的位置从 0.25 到 0.55 都有。写死「脸中心 = 0.42H」在真实素材上
     会把嘴部变形贴到脖子或背景上，看起来像画面在抽动。
-    这里用肤色掩码取外接框：拿不到（黑白图、极端打光、无人像）就返回 None，
-    由调用方退回按比例估计的位置。
+
+    做法：中央带（22%~78% 宽）内逐行取最长连续肤色段宽，平滑后以宽度剖面定脸：
+    宽行起点 ≈ 发际线，峰值后宽度持续收窄处 ≈ 下颌；脸高再以 1.28×脸宽封顶，
+    避免脖颈/胸口肤色把下颌拖到胸口。暖色背景（货架/灯光）靠中央带 + 较严的
+    肤色阈值排除。拿不到（黑白图、极端打光、无人像）返回 None，调用方退回比例估计。
     """
     try:
         a = np.asarray(frame.convert("RGB")).astype(np.int16)
         r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
-        # 常见肤色区间，放宽一点；再要求 R>G>B 排除大面积暖色背景误判
-        skin = (r > 95) & (g > 40) & (b > 20) & (r > g) & (g >= b) & (r - g > 15) & (r > 120)
-        if int(skin.sum()) < frame.width * frame.height * 0.01:
+        skin = (r > 110) & (g > 55) & (b > 25) & (r > g) & (g >= b) & (r - g > 28) & (r - b > 45)
+        h, w = skin.shape
+        skin[int(h * 0.72):, :] = False
+        skin[:, :int(w * 0.22)] = False
+        skin[:, int(w * 0.78):] = False
+        if int(skin.sum()) < w * h * 0.005:
             return None
-        ys, xs = np.nonzero(skin)
-        x0, x1 = int(xs.min()), int(xs.max())
-        y0, y1 = int(ys.min()), int(ys.max())
-        cx = (x0 + x1) // 2
-        cy = (y0 + y1) // 2
-        # 脸宽当基准：嘴部横向不超过脸宽的 60%，纵向以脸高的下半部为主
-        half_w = max(8, int((x1 - x0) * 0.30))
-        face_h = y1 - y0
-        # 嘴在脸的下半部：中心落在脸框 62% 高度处
-        mouth_cy = y0 + int(face_h * 0.62)
-        half_h = max(4, int(face_h * 0.10))
+        widths = np.zeros(h)
+        centers = np.zeros(h)
+        for y in range(h):
+            row = skin[y]
+            if not row.any():
+                continue
+            d = np.diff(np.concatenate(([0], row.view(np.int8), [0])))
+            starts = np.where(d == 1)[0]
+            ends = np.where(d == -1)[0]
+            i = int(np.argmax(ends - starts))
+            widths[y] = ends[i] - starts[i]
+            centers[y] = (starts[i] + ends[i]) / 2
+        # 61 行滑动均值平滑：眼睛/刘海造成的宽度凹陷不该被当成下颌
+        sm = np.convolve(widths, np.ones(61) / 61, mode="same")
+        maxw = float(sm.max())
+        if maxw < w * 0.08:
+            return None
+        peak = int(np.argmax(sm))
+        top = int(np.where(sm > maxw * 0.45)[0][0])
+        bottom, gap = peak, 0
+        for y in range(peak, int(h * 0.72)):
+            if sm[y] > maxw * 0.62:
+                bottom, gap = y, 0
+            else:
+                gap += 1
+                if gap > 80:
+                    break
+        # 脸高封顶：脖颈/胸口肤色连成一片时 bottom 会一路拖到胸口
+        bottom = min(bottom, int(top + 1.28 * maxw))
+        if bottom - top < h * 0.06:
+            return None
+        sel = sm[top:bottom + 1] > maxw * 0.6
+        cx = int(np.median(centers[top:bottom + 1][sel])) if sel.any() else w // 2
+        mouth_cy = int(top + 0.78 * (bottom - top))
+        half_w = max(8, int(maxw * 0.24))
+        half_h = max(4, int((bottom - top) * 0.09))
         return cx, mouth_cy, half_w, half_h
     except Exception:
         return None
@@ -254,25 +285,47 @@ def render_local(spec):
     except Exception as exc:
         return {"ok": False, "error": "无法启动 ffmpeg：%s" % exc}
 
+    # 呼吸缩放：预放大一圈，每帧按正弦在 1.00~1.05 间裁切回画幅，
+    # 静态形象也有轻微生命感（不是真口型/真动作，产物角标如实标注）。
+    import math
+    big = base.resize((int(width * 1.08), int(height * 1.08)), Image.BILINEAR)
     try:
         for f in range(n_frames):
-            frame = base.copy()
+            zoom = 1.0 + 0.025 + 0.025 * math.sin(2 * math.pi * f / (fps * 4.0))
+            cw = int(big.width / zoom)
+            ch = int(big.height / zoom)
+            left = (big.width - cw) // 2
+            top = (big.height - ch) // 2
+            frame = big.crop((left, top, left + cw, top + ch)).resize((width, height), Image.BILINEAR)
+            # 嘴部坐标从 base 坐标系换算到本帧（裁切偏移 + 缩放）
+            fx = width / cw
+            fy = height / ch
+            m_cx = int((face_cx * 1.08 - left) * fx)
+            m_cy = int((face_cy * 1.08 - top) * fy)
+            m_w = max(8, int(mouth_w * 1.08 * fx))
+            m_h = max(4, int(mouth_h * 1.08 * fy))
             amp = env[f] if f < len(env) else 0.0
 
             # 嘴部近似：从脸区下半部取一条横向切片，按音量纵向缩放后贴回。
             # 音量小的时候缩放≈1（几乎不动），避免静音段嘴一直在抖。
             if amp > 0.02:
-                cy = face_cy
-                box = (max(0, face_cx - mouth_w // 2), max(0, cy - mouth_h // 2),
-                       min(width, face_cx + mouth_w // 2), min(height, cy + mouth_h // 2))
+                cy = m_cy
+                box = (max(0, m_cx - m_w // 2), max(0, cy - m_h // 2),
+                       min(width, m_cx + m_w // 2), min(height, cy + m_h // 2))
                 if box[2] > box[0] and box[3] > box[1]:
                     patch = frame.crop(box)
-                    stretch = 1.0 + 0.35 * amp
+                    stretch = 1.0 + 0.28 * amp
                     ph = max(1, int(patch.height * stretch))
                     patch = patch.resize((patch.width, ph), Image.BILINEAR)
-                    # 以原区域中线为基准对齐，避免下巴整体上移
+                    # 以原区域中线为基准对齐，避免下巴整体上移；
+                    # 椭圆羽化遮罩贴回，避免写实人像上出现矩形贴片边
                     oy = box[1] + (patch.height - ph) // 2
-                    frame.paste(patch, (box[0], oy))
+                    mask = Image.new("L", patch.size, 0)
+                    md = ImageDraw.Draw(mask)
+                    inset = max(4, patch.width // 10)
+                    md.ellipse([inset, 2, patch.width - inset, patch.height - 2], fill=255)
+                    mask = mask.filter(ImageFilter.GaussianBlur(radius=max(3, patch.width // 24)))
+                    frame.paste(patch, (box[0], oy), mask)
 
             draw = ImageDraw.Draw(frame)
             # 字幕：底部安全区，和纯文稿段落的烧录字幕位置接近
@@ -287,7 +340,7 @@ def render_local(spec):
                     y += int(width * 0.042)
 
             # 右下角驱动角标：让降级产物在任何截图里都看得出不是真口型模型
-            draw.text((width * 0.04, height * 0.955), "本地降级驱动", font=sub_font, fill=MUTED)
+            draw.text((width * 0.04, height * 0.955), "形象合成 · 非真口型驱动", font=sub_font, fill=MUTED)
 
             proc.stdin.write(frame.tobytes())
     finally:
@@ -304,7 +357,7 @@ def render_local(spec):
     return {
         "ok": True,
         "degraded": True,
-        "detail": "本地降级驱动：形象图 + 振幅近似张嘴 + 字幕烧录（无音轨，音轨由上层统一总装）",
+        "detail": "本地形象合成：形象图 + 呼吸缩放 + 振幅近似张嘴 + 字幕烧录（非真口型驱动；无音轨，音轨由上层统一总装）",
     }
 
 

@@ -11,7 +11,7 @@
       v-model="drawerOpen"
       :size="size"
       :title="drawerTitle"
-      description="勾选的技能会随请求以 skills[] 传给后端。"
+      description="勾选即挂载：这一步生成时会按这些技能的写法来做，不额外扣积分。"
     >
       <div data-skill-quick-picker class="grid gap-2">
         <div v-if="!loading && skills.length" class="flex items-center justify-between text-[11.5px] text-muted-foreground">
@@ -28,7 +28,7 @@
 
         <div v-else-if="!skills.length" class="rounded-md border border-dashed border-border px-3 py-8 text-center">
           <p class="text-[12.5px] text-muted-foreground">{{ surfaceLabel }} 环节还没有挂载任何已启用技能。</p>
-          <NuxtLink to="/skills" class="mt-2 inline-block text-[12.5px] text-accent hover:underline">去技能市场挑选 →</NuxtLink>
+          <p class="mt-2 text-[12.5px] text-muted-foreground">请联系管理员在后台「技能中心」启用或安装。</p>
         </div>
 
         <!-- ChipGroup 不支持 per-chip 属性透传：每个 skill 单独一个 ChipGroup，外层 wrapper 挂 data-skill-id / data-skill-enabled -->
@@ -51,12 +51,9 @@
       </div>
 
       <template #footer>
-        <button type="button" class="mr-auto text-[12px] text-accent hover:underline" @click="onManage">管理全部技能 →</button>
-        <Button size="sm" variant="ghost" @click="importOpen = true"><Upload class="mr-1 h-3.5 w-3.5" />导入技能</Button>
         <Button size="sm" variant="secondary" @click="drawerOpen = false">完成</Button>
       </template>
     </SideDrawer>
-    <SkillImportDialog v-model="importOpen" :surface="props.surface" @imported="onImported" @enable-mount="onEnableAndMount" />
   </template>
 
   <!-- variant=inline：直接铺在页面里（如 writing「更多改稿选项」内部） -->
@@ -64,7 +61,6 @@
     <div class="flex flex-wrap items-center gap-2 text-[12px] text-muted">
       {{ label || '技能' }}
       <span class="font-mono text-[10.5px] opacity-70">{{ selectedIds.length }}/{{ skills.length }}</span>
-      <button type="button" class="ml-auto text-[11.5px] text-accent hover:underline" @click="onManage">管理 →</button>
     </div>
 
     <div v-if="loading" class="space-y-2">
@@ -72,7 +68,7 @@
     </div>
 
     <div v-else-if="!skills.length" class="text-[11.5px] text-muted">
-      {{ surfaceLabel }} 环节还没有可用技能，去<NuxtLink to="/skills" class="text-accent hover:underline">技能管理</NuxtLink>启用或安装。
+      {{ surfaceLabel }} 环节还没有可用技能，请联系管理员在后台「技能中心」启用或安装。
     </div>
 
     <div v-else class="flex flex-wrap gap-1.5" data-skill-list>
@@ -95,8 +91,8 @@
 </template>
 
 <script setup lang="ts">
-import { Sparkles, Upload } from 'lucide-vue-next';
-import { SURFACE_LABEL, type SkillItem, type SkillSurface, type ImportCommitResult } from '~/composables/useSkills';
+import { Sparkles } from 'lucide-vue-next';
+import { SURFACE_LABEL, type SkillItem, type SkillSurface } from '~/composables/useSkills';
 
 const props = withDefaults(
   defineProps<{
@@ -112,7 +108,6 @@ const props = withDefaults(
   { size: 'md', variant: 'button', label: '', noDefault: false },
 );
 
-const emit = defineEmits<{ manage: [] }>();
 /** v-model:skills —— 勾选的技能 id 数组，随请求以 skills[] 传给后端 */
 const skillsModel = defineModel<string[]>('skills', { default: () => [] });
 
@@ -125,7 +120,6 @@ const selectedIds = computed<string[]>({
 
 const api = useSkills();
 const drawerOpen = ref(false);
-const importOpen = ref(false);
 const loading = ref(false);
 const skills = ref<SkillItem[]>([]);
 const initialized = ref(false);
@@ -175,27 +169,5 @@ function clearAll() {
 }
 function onChipsChange(v: string | string[]) {
   selectedIds.value = Array.isArray(v) ? v : v ? [v] : [];
-}
-function onManage() {
-  drawerOpen.value = false;
-  emit('manage');
-}
-
-/** 导入完成后刷新当前环节候选（新技能默认停用，不会立刻出现） */
-function onImported(_results: ImportCommitResult[]) {
-  load();
-}
-
-/** 结果页「启用并挂载到当前环节」：显式启用 + 挂载，然后打开管理器定位 */
-async function onEnableAndMount(id: string) {
-  try {
-    await api.setEnabled(id, true);
-    await api.setMount(id, props.surface, true);
-    importOpen.value = false;
-    notify(`已启用并挂载到${SURFACE_LABEL[props.surface]}环节`);
-    emit('manage');
-  } catch (e: any) {
-    notify(`启用失败：${e?.message ?? '未知错误'}`);
-  }
 }
 </script>

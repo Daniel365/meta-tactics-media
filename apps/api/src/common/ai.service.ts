@@ -369,44 +369,75 @@ export class AiService {
       `一条视频讲透${seed}`,
       `为什么高手做${seed}这么快`,
       `我把${seed}拆成了可复制的步骤`,
+      `${seed}做不好，先检查这三处`,
+      `没人告诉你的${seed}真相`,
+      `${seed}，越简单越有效`,
+      `普通人做${seed}的正确顺序`,
     ];
-    const fallback = () => tpl.slice(0, Math.max(1, Math.min(12, count))).map((t, i) => ({
-      id: i + 1,
-      title: t.slice(0, 18),
-      hook: hooks[i % hooks.length],
-    }));
+    // count 可能是 NaN/小数（调用方 Number(body.count)）：先规整再 clamp，保证条数可预期
+    const n = Math.max(1, Math.min(12, Math.floor(Number(count)) || 5));
+    type TitleItem = { id: number; title: string; hook: string; source: 'model' | 'fallback' };
+    // 去重键：去空白与标点，避免「标题！」与「标题」被当成两条
+    const keyOf = (t: string) => t.replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+    const parseLines = (out: string, into: TitleItem[]) => {
+      const seen = new Set(into.map((t) => keyOf(t.title)));
+      for (const rawLine of String(out ?? '').split(/\r?\n/)) {
+        if (into.length >= n) break;
+        const line = rawLine.trim().replace(/^[-*•]\s*/, '').replace(/^\d+[.、)]\s*/, '');
+        if (!line) continue;
+        const [titlePart, hookPart] = line.split(/[|｜]/);
+        const title = String(titlePart ?? '').replace(/\*\*/g, '').trim().slice(0, 18);
+        if (!title || seen.has(keyOf(title))) continue;
+        seen.add(keyOf(title));
+        into.push({
+          id: into.length + 1,
+          title,
+          hook: String(hookPart ?? '').trim().slice(0, 12) || hooks[(into.length) % hooks.length],
+          source: 'model',
+        });
+      }
+      return into;
+    };
+    // 模板补齐：跳过与已有标题重复的模板，保证最终恰好 n 条（模板池 > n 上限）
+    const fillWithFallback = (into: TitleItem[]) => {
+      const seen = new Set(into.map((t) => keyOf(t.title)));
+      for (const t of tpl) {
+        if (into.length >= n) break;
+        const title = t.slice(0, 18);
+        if (seen.has(keyOf(title))) continue;
+        seen.add(keyOf(title));
+        into.push({ id: into.length + 1, title, hook: hooks[(into.length) % hooks.length], source: 'fallback' });
+      }
+      return into.slice(0, n).map((t, i) => ({ ...t, id: i + 1 }));
+    };
     const input = String(text ?? '').trim();
-    if (!input) return fallback();
+    if (!input) return fillWithFallback([]);
+    const ask = (need: number, exclude: string[]) => this.chat(
+      [
+        `根据下面的文稿，产出恰好 ${need} 个短视频封面标题，不多不少。`,
+        '每行一个标题，格式严格为：标题文字|钩子类型',
+        '标题不超过 18 个字，钩子类型用一个短语；只输出这些行，不要编号、解释或 Markdown。',
+        '每个标题的切入角度必须不同，不得互相重复或只改几个字。',
+        ...(exclude.length ? [`不要与以下已有标题重复或相近：${exclude.join('；')}`] : []),
+        '',
+        input.slice(0, 1200),
+      ].join('\n'),
+      '你是短视频封面标题编辑，标题要具体、有钩子、不说空话。',
+      'cover',
+      picked,
+      workspaceId,
+    );
     try {
-      const n = Math.max(1, Math.min(12, count));
-      const out = await this.chat(
-        [
-          `根据下面的文稿，产出 ${n} 个短视频封面标题。`,
-          '每行一个标题，格式严格为：标题文字|钩子类型',
-          '标题不超过 18 个字，钩子类型用一个短语；只输出这些行，不要编号、解释或 Markdown。',
-          '',
-          input.slice(0, 1200),
-        ].join('\n'),
-        '你是短视频封面标题编辑，标题要具体、有钩子、不说空话。',
-        'cover',
-        picked,
-        workspaceId,
-      );
-      const lines = String(out ?? '')
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .slice(0, n);
-      const parsed = lines
-        .map((line, i) => {
-          const [titlePart, hookPart] = line.split('|');
-          const title = String(titlePart ?? '').trim().replace(/^\d+[.、)]\s*/, '').slice(0, 18);
-          return title ? { id: i + 1, title, hook: String(hookPart ?? '').trim().slice(0, 12) || hooks[i % hooks.length] } : null;
-        })
-        .filter(Boolean) as Array<{ id: number; title: string; hook: string }>;
-      return parsed.length ? parsed : fallback();
+      const items = parseLines(await ask(n, []), []);
+      if (items.length < n) {
+        // 模型常少给（实测只要 5 条只回 2 条）：重试一次，只补剩余条数并排除已有的
+        try {
+          parseLines(await ask(n - items.length, items.map((t) => t.title)), items);
+        } catch { /* 重试失败走模板补齐，不让用户空手 */ }
+      }
+      return fillWithFallback(items);
     } catch {
-      return fallback();
+      return fillWithFallback([]);
     }
   }
 

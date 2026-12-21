@@ -34,10 +34,18 @@ import { ComplianceModule } from './compliance/compliance.module';
 import { AgenticModule } from './agentic/agentic.module';
 import { TraceModule } from './trace';
 import { McpModule } from './mcp/mcp.module';
+import { DomainEventsModule } from './common/domain-events';
+import { ConfigCenterModule } from './config-center/config-center.module';
+import { AdminModule } from './admin/admin.module';
+import { PaymentModule } from './payment/payment.module';
 
 @Module({
   imports: [
     StorageModule,
+    DomainEventsModule,
+    ConfigCenterModule,
+    AdminModule,
+    PaymentModule,
     ContentModule,
     PipelineModule,
     ModelsModule,

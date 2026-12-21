@@ -57,7 +57,10 @@ export const fetchPreviewDetail = async (
   route: PreviewRoute,
   workspaceId?: string,
 ): Promise<any> => {
-  if (route === 'library') return api.get(`/library/${item.id}/detail`);
+  if (route === 'library') {
+    if (!item?.id || !workspaceId) return null;
+    return api.get(`/workspaces/${encodeURIComponent(workspaceId)}/library/${encodeURIComponent(item.id)}/detail`);
+  }
   if (route === 'video-intel') {
     if (!item?.id || !workspaceId) return null;
     const base = `/workspaces/${workspaceId}/video-intel/videos/${item.id}/preview`;

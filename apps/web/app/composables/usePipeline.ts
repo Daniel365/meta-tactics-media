@@ -10,7 +10,10 @@ let sharedTimer: ReturnType<typeof setInterval> | null = null;
 
 export function usePipeline(workspaceId: MaybeRef<string>) {
   const api = useApi();
+  const route = useRoute();
   const id = computed(() => unref(workspaceId));
+  /** 当前正在看的线：URL ?content=（兼容 ?threadId=），summary 按此线返回 current（B6） */
+  const currentThreadId = computed(() => String(route.query.content ?? route.query.threadId ?? ''));
   const data = useState<PipelineData | null>('pipeline-data', () => null);
   const summary = useState<PipelineSummary | null>('pipeline-summary', () => null);
   const loading = ref(false);
@@ -34,10 +37,16 @@ export function usePipeline(workspaceId: MaybeRef<string>) {
     }
   }
 
+  let summarySeq = 0;
   async function refreshSummary() {
     if (!id.value) return;
+    const seq = ++summarySeq;
+    const threadId = currentThreadId.value;
+    const qs = threadId ? `?threadId=${encodeURIComponent(threadId)}` : '';
     try {
-      summary.value = await api.get<PipelineSummary>(`${base.value}/summary`);
+      const next = await api.get<PipelineSummary>(`${base.value}/summary${qs}`);
+      // 切线后旧请求晚回来不能覆盖新线的 summary
+      if (seq === summarySeq) summary.value = next;
     } catch { /* 某一轮失败沿用上次数据，不阻塞任务列表 */ }
   }
 
@@ -140,6 +149,8 @@ export function usePipeline(workspaceId: MaybeRef<string>) {
     void refresh();
     void refreshSummary();
   });
+  // 切到另一条线（URL content 变化）立刻按新线拉 summary，不等下一轮轮询
+  watch(currentThreadId, () => { void refreshSummary(); });
 
   return {
     data, summary, loading, error,

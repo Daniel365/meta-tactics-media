@@ -1,0 +1,146 @@
+import type { AdminMenu } from '~/types/admin'
+
+/**
+ * 侧边栏目录定义（前端分类映射，后端菜单表保持扁平一级、种子兼容）。
+ * 分类：概览 / 用户与会员 / 交易与财务 / 供给与资产 / 系统设置。
+ * 渲染优先按 auth/me 的 menus（RBAC 已授权的页面菜单）取条目，
+ * 再按 path 映射到下面的分类；未知 path 归入「其他」。
+ * 无 menus 时按 permissions 兜底。无权限的条目不显示，整组为空时整组隐藏。
+ */
+export interface NavItem {
+  path: string
+  name: string
+  icon: string
+  permissions: string[]
+  /** 顶部栏一句话说明：这页是干什么的，不写口号 */
+  description: string
+}
+
+export interface NavGroup {
+  name: string
+  items: NavItem[]
+}
+
+export const NAV_GROUPS: NavGroup[] = [
+  {
+    name: '概览',
+    items: [
+      { path: '/', name: '概览看板', icon: 'LayoutDashboard', description: '今日经营与待办，一眼看清', permissions: ['dashboard:read', 'system:read'] },
+    ],
+  },
+  {
+    name: '用户与会员',
+    items: [
+      { path: '/users', name: '用户管理', icon: 'Users', description: '查用户、调积分、改会员状态', permissions: ['users:read'] },
+      { path: '/products', name: '商品套餐', icon: 'Package', description: '会员套餐与积分包的定价和上下架', permissions: ['products:read', 'system:read'] },
+      { path: '/benefits', name: '会员权益', icon: 'Gift', description: '会员权益版本发布与回滚', permissions: ['benefits:read', 'system:read'] },
+      { path: '/feature-prices', name: '扣分表', icon: 'Tags', description: '各功能每次扣多少积分', permissions: ['prices:read', 'pricing:read', 'feature-prices:read', 'config:read'] },
+    ],
+  },
+  {
+    name: '交易与财务',
+    items: [
+      { path: '/orders', name: '订单管理', icon: 'Receipt', description: '支付订单查询、退款与关单', permissions: ['orders:read'] },
+      { path: '/ledger', name: '积分账本', icon: 'BookOpen', description: '积分流水对账', permissions: ['ledger:read', 'finance:read', 'orders:read'] },
+      { path: '/referral', name: '邀请分佣', icon: 'Share2', description: '邀请关系、佣金明细与结算打款', permissions: ['referral:read'] },
+      { path: '/coupons', name: '兑换码', icon: 'Ticket', description: '兑换码批次生成与核销查询', permissions: ['coupons:read', 'referral:read', 'system:read'] },
+    ],
+  },
+  {
+    name: '供给与资产',
+    items: [
+      { path: '/gateway-assets', name: '网关资产', icon: 'Boxes', description: '网关供给的模型、音色与数字人目录', permissions: ['gateway:read', 'system:read'] },
+      { path: '/user-assets', name: '用户资产审核', icon: 'ShieldCheck', description: '用户提交资产的审核队列', permissions: ['assets:read', 'user-assets:read', 'system:read'] },
+      { path: '/model-center', name: '模型中心', icon: 'Cpu', description: '平台模型、场景路由与供应商分组', permissions: ['models:read'] },
+      { path: '/skill-center', name: '技能中心', icon: 'Sparkles', description: '技能启停、环节挂载与注入预览', permissions: ['skills:read'] },
+      { path: '/voice-center', name: '音色中心', icon: 'Mic', description: '平台全局音色增删改与启停', permissions: ['voices:read'] },
+    ],
+  },
+  {
+    name: '系统设置',
+    items: [
+      { path: '/payment', name: '支付配置', icon: 'CreditCard', description: '微信与支付宝商户参数', permissions: ['payment:read', 'config:read'] },
+      { path: '/configs', name: '配置中心', icon: 'Settings2', description: '全站动态配置，改完即时生效', permissions: ['config:read'] },
+      { path: '/announcements', name: '公告管理', icon: 'Megaphone', description: '面向用户的公告发布', permissions: ['announcements:read', 'system:read'] },
+      { path: '/compliance', name: '合规规则库', icon: 'ShieldAlert', description: '敏感词规则、分类与命中动作', permissions: ['compliance:read'] },
+      { path: '/help-content', name: '帮助手册', icon: 'BookOpenText', description: '前台帮助与产品手册内容', permissions: ['help:read'] },
+      { path: '/system-ops', name: '系统运维', icon: 'Wrench', description: '环境配置、采集通道与自动采集调度', permissions: ['system:read'] },
+      { path: '/plugin-center', name: '插件中心', icon: 'Blocks', description: '插件启停、安装卸载与本地桥接', permissions: ['plugins:read'] },
+      { path: '/task-center', name: '任务中心', icon: 'ListTodo', description: '跨工作台任务查询与取消', permissions: ['tasks:read'] },
+      { path: '/storage', name: '存储治理', icon: 'HardDrive', description: '文件用量、配额与临时文件清理', permissions: ['storage:read'] },
+      { path: '/audit', name: '审计日志', icon: 'ScrollText', description: '管理员操作留痕查询', permissions: ['audit:read', 'system:read'] },
+    ],
+  },
+]
+
+export function hasPermission(granted: string[], wanted: string | string[]): boolean {
+  const list = Array.isArray(wanted) ? wanted : [wanted]
+  return list.some((w) =>
+    granted.some((g) => g === '*' || g === w || (g.endsWith(':*') && w.startsWith(g.slice(0, -1)))),
+  )
+}
+
+const DEF_BY_PATH: Record<string, NavItem> = Object.fromEntries(
+  NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.path, i])),
+)
+
+/**
+ * 由 menus 生成分类侧栏：menus 决定「能看哪些页」（RBAC），
+ * NAV_GROUPS 决定「分到哪一组、组内顺序、图标与文案」。
+ * 后端将来新增页面未登记分类时归入「其他」，不会丢菜单。
+ * 返回 null 表示 menus 无可用 menu 行，调用方应走 permissions 兜底。
+ */
+export function navFromMenus(menus: AdminMenu[], permissions: string[]): NavGroup[] | null {
+  const visible = (menus ?? []).filter((m) => m.visible === 1 || m.visible === true)
+  const menuRows = visible.filter((m) => m.type === 'menu' && m.path)
+  if (!menuRows.length) return null
+  const allowed = menuRows
+    .filter((m) => !m.permission || hasPermission(permissions, m.permission))
+    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+  const allowedPaths = new Set(allowed.map((m) => String(m.path)))
+  const groups: NavGroup[] = NAV_GROUPS
+    .map((g) => ({ name: g.name, items: g.items.filter((i) => allowedPaths.has(i.path)) }))
+    .filter((g) => g.items.length)
+  const known = new Set(Object.keys(DEF_BY_PATH))
+  const seen = new Set<string>()
+  const orphans = allowed
+    .filter((m) => !known.has(String(m.path)) && !seen.has(String(m.path)) && seen.add(String(m.path)))
+    .map((m) => ({
+      path: String(m.path),
+      name: m.name,
+      icon: 'Circle',
+      description: '',
+      permissions: m.permission ? [m.permission] : [],
+    }))
+  if (orphans.length) groups.push({ name: '其他', items: orphans })
+  return groups.length ? groups : null
+}
+
+export function navFromPermissions(permissions: string[]): NavGroup[] {
+  return NAV_GROUPS
+    .map((g) => ({ name: g.name, items: g.items.filter((i) => hasPermission(permissions, i.permissions)) }))
+    .filter((g) => g.items.length)
+}
+
+/** 不在侧栏里的页面（顶部栏面包屑/标题用） */
+export const EXTRA_PAGES: Record<string, { group: string; name: string; description: string }> = {
+  '/change-password': { group: '系统设置', name: '修改密码', description: '修改当前管理员登录密码' },
+}
+
+export interface NavContext { group: string; item: NavItem | null; name: string; description: string }
+
+/** 当前路由在导航中的位置：分组 / 页名 / 说明（面包屑与顶部栏共用） */
+export function navContext(groups: NavGroup[], path: string): NavContext {
+  for (const g of groups) {
+    const hit = g.items.find((i) => i.path === path)
+    if (hit) return { group: g.name, item: hit, name: hit.name, description: hit.description }
+  }
+  const extra = EXTRA_PAGES[path]
+  if (extra) return { group: extra.group, item: null, name: extra.name, description: extra.description }
+  // 权限过滤后不在菜单里、但 NAV_GROUPS 有登记的页，仍给正确标题
+  for (const g of NAV_GROUPS) {
+    const hit = g.items.find((i) => i.path === path)
+    if (hit) return { group: g.name, item: hit, name: hit.name, description: hit.description }
+  }
+  return { group: '', item: null, name: '后台管理', description: '' }
+}

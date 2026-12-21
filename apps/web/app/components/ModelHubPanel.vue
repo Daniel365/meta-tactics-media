@@ -10,7 +10,10 @@
  *      组头可「同步」（增量刷新目录）/「移除」（整组连同模型删除）。
  * 见 docs/LOCAL_AGENT_MODEL_GROUP_PLAN.md。
  */
-import { RefreshCw, Plus, Trash2, Plug, ChevronDown, Terminal } from 'lucide-vue-next';
+import {
+  RefreshCw, Plus, Trash2, Plug, ChevronDown, MoreHorizontal, ListChecks, Unplug, Sparkles, KeyRound, Pencil, Cloud,
+} from 'lucide-vue-next';
+import { cn } from '~/lib/utils';
 import {
   useModels, MODE_LABEL, KIND_LABEL, LOCAL_ENGINE_PLUGIN_ID,
   type ModelMode, type ModelKind, type ModelView, type ModelGroupView, type EngineView,
@@ -32,6 +35,10 @@ const discovering = ref(false);
 const candidates = ref<Array<{ modelId: string; label: string; contextWindow?: number }>>([]);
 const candidateHint = ref('');
 const probing = ref('');
+/** 模型行「更多」下拉当前展开的模型 id；同一时刻只开一个 */
+const menuId = ref('');
+/** 正在切换开关的模型 id（模型清单与引擎卡片共用，防止连点重复提交） */
+const togglingModel = ref('');
 const form = reactive({
   key: '',
   label: '',
@@ -180,11 +187,15 @@ const submit = async () => {
 
 /** 启停：停用不删数据，路由会自动降级到上一级并标记 degraded */
 const toggleEnabled = async (m: ModelView) => {
+  if (togglingModel.value) return;
+  togglingModel.value = m.id;
   try {
     await update(m.id, { enabled: !m.enabled });
     candidateHint.value = `「${m.label}」已${m.enabled ? '停用' : '启用'}`;
   } catch (e: any) {
     candidateHint.value = e?.message ?? '操作失败';
+  } finally {
+    togglingModel.value = '';
   }
 };
 
@@ -253,6 +264,12 @@ const expandedEngines = ref<Record<string, boolean>>({});
 
 /** 已安装的引擎（含暂未接入调用的桌面应用，如 Claude Desktop：只展示、不可开放） */
 const installedEngines = computed(() => engineList.value.filter((e) => e.installed));
+/** 已安装且支持非交互调用的引擎（= 可以「开放模型」的卡片） */
+const openableEngines = computed(() => installedEngines.value.filter((e) => e.chat !== false));
+/** 桥接模型里当前开放的数量（顶部汇总用） */
+const enabledBridgeModels = computed(() => models.value.filter((m) => m.mode === 'bridge' && m.enabled).length);
+/** 模型清单当前启用总数（顶部汇总用） */
+const enabledModelCount = computed(() => models.value.filter((m) => m.enabled).length);
 
 const loadEngines = async () => {
   enginesLoading.value = true;
@@ -276,6 +293,23 @@ const modelsOfEngine = (engineId: string) => {
   return g ? models.value.filter((m) => m.group_key === g.key) : [];
 };
 const enabledCountOfEngine = (engineId: string) => modelsOfEngine(engineId).filter((m) => m.enabled).length;
+/** 当前展开了模型开关面板的已开放引擎（面板统一渲染在卡片网格下方，卡片本身不挪位） */
+const expandedEngineList = computed(() =>
+  installedEngines.value.filter((e) => e.chat !== false && expandedEngines.value[e.id] && groupOfEngine(e.id)),
+);
+/** 卡片里已经写明引擎名，模型名去掉「引擎名 · 」前缀，避免重复占宽 */
+const engineModelLabel = (label: string, engineLabel: string) => {
+  const prefix = `${engineLabel} · `;
+  return label.startsWith(prefix) ? label.slice(prefix.length) : label;
+};
+
+const toggleMenu = (id: string) => {
+  menuId.value = menuId.value === id ? '' : id;
+};
+const closeMenu = () => {
+  menuId.value = '';
+};
+const onWindowClick = () => closeMenu();
 
 const toggleExpand = (engineId: string) => {
   expandedEngines.value = { ...expandedEngines.value, [engineId]: !expandedEngines.value[engineId] };
@@ -379,11 +413,15 @@ const doSync = async (g: ModelGroupView) => {
 
 /** 按模型开关（开放 / 未开放） */
 const toggleEngineModel = async (m: ModelView) => {
+  if (togglingModel.value) return;
+  togglingModel.value = m.id;
   try {
     await update(m.id, { enabled: !m.enabled });
     candidateHint.value = `「${m.label}」已${m.enabled ? '停用' : '开放'}`;
   } catch (err: any) {
     candidateHint.value = err?.message ?? '操作失败';
+  } finally {
+    togglingModel.value = '';
   }
 };
 
@@ -400,7 +438,12 @@ const dropGroup = async (g: ModelGroupView) => {
   }
 };
 
-onMounted(() => { void load(props.workspaceId); void loadEngines(); });
+onMounted(() => {
+  void load(props.workspaceId);
+  void loadEngines();
+  window.addEventListener('click', onWindowClick);
+});
+onBeforeUnmount(() => window.removeEventListener('click', onWindowClick));
 watch(() => props.workspaceId, (id) => load(id));
 
 </script>
@@ -428,63 +471,146 @@ watch(() => props.workspaceId, (id) => load(id));
         <NuxtLink :to="`/plugins/${LOCAL_ENGINE_PLUGIN_ID}`" class="text-accent underline">插件中心 → 本地桥接</NuxtLink>
         安装 / 检测。
       </div>
-      <div v-else class="grid gap-2">
-        <div v-for="e in installedEngines" :key="e.id" class="rounded-[10px] border border-border">
-          <!-- 引擎行：装没装、能不能调用、开没开放 -->
-          <div class="flex flex-wrap items-center gap-2 px-3 py-2.5">
-            <Terminal class="size-3.5 shrink-0 text-muted-foreground" />
-            <span class="truncate text-[13px] font-medium">{{ e.label }}</span>
-            <span class="text-[11px] text-muted-foreground">{{ e.vendor }}{{ e.version ? ` · ${e.version}` : '' }}</span>
-            <!-- 桌面应用等没有非交互调用方式：只展示，不能开放 -->
-            <span
-              v-if="e.chat === false"
-              class="rounded-full border border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground"
-              title="桌面应用没有可调用的非交互接口，暂不能作为模型引擎开放"
-            >暂未接入调用</span>
-            <span v-else-if="groupOfEngine(e.id)" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10.5px] text-primary">
-              已开放 {{ enabledCountOfEngine(e.id) }}/{{ modelsOfEngine(e.id).length }} 个模型
-            </span>
-            <span v-else class="rounded-full border border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground">未开放</span>
+      <div v-else class="grid gap-2.5">
+        <!-- 一眼看清：装了几个、几个能调用、实际开放了多少桥接模型 -->
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="size-1.5 rounded-full bg-success" />
+            <span><strong class="font-semibold text-foreground">{{ installedEngines.length }}</strong> 个已安装</span>
+          </span>
+          <span class="text-border">/</span>
+          <span><strong class="font-semibold text-foreground">{{ openableEngines.length }}</strong> 个可调用</span>
+          <span class="text-border">/</span>
+          <span><strong class="font-semibold text-foreground">{{ enabledBridgeModels }}</strong> 个桥接模型已开放</span>
+        </div>
 
-            <div class="ml-auto flex items-center gap-1.5">
-              <template v-if="e.chat !== false">
-                <template v-if="groupOfEngine(e.id)">
-                  <Button size="sm" variant="ghost" :disabled="busyEngine === e.id" @click="toggleExpand(e.id)">
-                    {{ expandedEngines[e.id] ? '收起模型' : '管理模型' }}
-                  </Button>
-                  <Button size="sm" variant="ghost" :disabled="busyEngine === e.id" @click="doSync(groupOfEngine(e.id)!)">
-                    {{ busyEngine === e.id ? '处理中…' : '同步' }}
-                  </Button>
-                  <Button size="sm" variant="ghost" class="text-destructive" :disabled="busyEngine === e.id" @click="closeEngine(e)">关闭</Button>
-                </template>
-                <Button v-else size="sm" variant="primary" :disabled="busyEngine === e.id" @click="startOpenEngine(e)">
-                  {{ busyEngine === e.id ? '读取模型…' : '开放' }}
+        <div class="grid items-start gap-2.5 md:grid-cols-2">
+          <div
+            v-for="e in installedEngines"
+            :key="e.id"
+            :class="
+              cn(
+                'rounded-xl border border-border bg-background transition-colors hover:border-primary/20',
+                groupOfEngine(e.id) && expandedEngines[e.id] && 'border-primary/35 bg-background ring-1 ring-primary/10',
+              )
+            "
+          >
+            <!-- 引擎卡：品牌图标 + 名称 + 供应商/版本 + 状态 -->
+            <div class="flex items-start gap-3 p-3">
+              <EngineLogo
+                :engine-id="e.id"
+                :label="e.label"
+                :muted="e.chat === false || !groupOfEngine(e.id)"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span class="truncate text-[13px] font-semibold leading-5">{{ e.label }}</span>
+                  <!-- 桌面应用等没有非交互调用方式：只展示，不能开放 -->
+                  <span
+                    v-if="e.chat === false"
+                    class="rounded-full border border-border px-2 py-0.5 text-[10.5px] text-muted-foreground"
+                    title="桌面应用没有可调用的非交互接口，暂不能作为模型引擎开放"
+                  >仅检测</span>
+                  <span
+                    v-else-if="groupOfEngine(e.id)"
+                    class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary"
+                  >已开放 {{ enabledCountOfEngine(e.id) }}/{{ modelsOfEngine(e.id).length }}</span>
+                  <span v-else class="rounded-full border border-border px-2 py-0.5 text-[10.5px] text-muted-foreground">未开放</span>
+                </div>
+                <div class="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-4 text-muted-foreground">
+                  <span>{{ e.vendor }}</span>
+                  <template v-if="e.version">
+                    <span class="text-border">·</span>
+                    <span class="truncate font-mono text-[10.5px]">{{ e.version }}</span>
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <!-- 操作栏：已开放 → 管理模型 / 同步 / 关闭；未开放 → 开放模型 -->
+            <div v-if="e.chat !== false" class="flex flex-wrap items-center gap-1 border-t border-border/70 px-2.5 py-1.5">
+              <template v-if="groupOfEngine(e.id)">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  :disabled="busyEngine === e.id"
+                  :aria-expanded="!!expandedEngines[e.id]"
+                  @click="toggleExpand(e.id)"
+                >
+                  <ListChecks class="mr-1 size-3.5" />{{ expandedEngines[e.id] ? '收起模型' : '管理模型' }}
+                  <ChevronDown :class="cn('ml-0.5 size-3 transition-transform', expandedEngines[e.id] && 'rotate-180')" />
                 </Button>
+                <div class="ml-auto flex items-center gap-0.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    :disabled="busyEngine === e.id"
+                    title="重新拉取目录，增量刷新"
+                    @click="doSync(groupOfEngine(e.id)!)"
+                  >
+                    <RefreshCw :class="cn('mr-1 size-3.5', busyEngine === e.id && 'animate-spin')" />{{ busyEngine === e.id ? '处理中…' : '同步' }}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    class="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    :disabled="busyEngine === e.id"
+                    title="关闭引擎并移除分组"
+                    @click="closeEngine(e)"
+                  >
+                    <Unplug class="mr-1 size-3.5" />关闭
+                  </Button>
+                </div>
               </template>
+              <Button v-else size="sm" variant="primary" class="ml-auto" :disabled="busyEngine === e.id" @click="startOpenEngine(e)">
+                <Plus class="mr-1 size-3.5" />{{ busyEngine === e.id ? '读取模型…' : '开放模型' }}
+              </Button>
             </div>
           </div>
-
-          <!-- 该引擎下的模型：勾选 = 开放，取消勾选 = 停用（模型还在组里，可随时再开） -->
-          <div v-if="groupOfEngine(e.id) && expandedEngines[e.id]" class="border-t border-border px-3 py-2">
-            <ul class="grid gap-0.5">
-              <li v-for="m in modelsOfEngine(e.id)" :key="m.id" class="flex items-center gap-2 py-1">
-                <input
-                  type="checkbox"
-                  class="size-3.5 accent-[var(--accent)]"
-                  :checked="m.enabled"
-                  :aria-label="`开放 ${m.label}`"
-                  @change="toggleEngineModel(m)"
-                />
-                <span
-                  class="min-w-0 flex-1 truncate text-[12px]"
-                  :class="m.enabled ? '' : 'text-muted-foreground line-through'"
-                >{{ m.label }}</span>
-                <span v-if="!m.enabled" class="shrink-0 text-[10.5px] text-muted-foreground">未开放</span>
-              </li>
-            </ul>
-            <p v-if="!modelsOfEngine(e.id).length" class="text-[11.5px] text-muted-foreground">该引擎下还没有模型。</p>
-          </div>
         </div>
+
+        <!-- 展开的模型开关放在卡片网格下方：卡片原地不动，展开也不会把后面的卡片挤走 -->
+        <div
+          v-for="e in expandedEngineList"
+          :key="`models-${e.id}`"
+          class="rounded-xl border border-primary/25 bg-background p-3 shadow-sm"
+        >
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/70 pb-2">
+            <EngineLogo :engine-id="e.id" :label="e.label" size="sm" />
+            <span class="text-[13px] font-semibold">{{ e.label }}</span>
+            <span class="rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
+              已开放 {{ enabledCountOfEngine(e.id) }} / {{ modelsOfEngine(e.id).length }}
+            </span>
+            <span class="text-[11px] text-muted-foreground">打开开关即开放调用；关掉只停用，模型仍留在分组里。</span>
+            <Button size="sm" variant="ghost" class="ml-auto" @click="toggleExpand(e.id)">
+              收起模型<ChevronDown class="ml-0.5 size-3 rotate-180" />
+            </Button>
+          </div>
+          <ul class="mt-1.5 grid gap-x-3 gap-y-0.5 sm:grid-cols-2 xl:grid-cols-3">
+            <li
+              v-for="m in modelsOfEngine(e.id)"
+              :key="m.id"
+              class="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-secondary/50"
+            >
+              <Switch
+                :model-value="m.enabled"
+                size="sm"
+                :disabled="busyEngine === e.id || togglingModel === m.id"
+                :label="`${m.enabled ? '停用' : '开放'} ${m.label}`"
+                @update:model-value="toggleEngineModel(m)"
+              />
+              <span
+                class="min-w-0 flex-1 truncate text-[12px]"
+                :class="m.enabled ? 'text-foreground' : 'text-muted-foreground'"
+              >{{ engineModelLabel(m.label, e.label) }}</span>
+              <span class="shrink-0 text-[10.5px]" :class="m.enabled ? 'text-primary' : 'text-muted-foreground'">
+                {{ m.enabled ? '已开放' : '未开放' }}
+              </span>
+            </li>
+          </ul>
+          <p v-if="!modelsOfEngine(e.id).length" class="text-[11.5px] text-muted-foreground">该引擎下还没有模型。</p>
+        </div>
+
         <p class="text-[11px] text-muted-foreground">
           没装引擎？去
           <NuxtLink :to="`/plugins/${LOCAL_ENGINE_PLUGIN_ID}`" class="text-accent underline">插件中心 → 本地桥接</NuxtLink>
@@ -499,7 +625,9 @@ watch(() => props.workspaceId, (id) => load(id));
       description="内置、自带 Key、本地引擎三种来源，同一张表管理。本地引擎在「插件中心 → 本地桥接」配置与检测；页面上方「本地引擎」里决定开放哪些引擎、哪些模型。"
     >
       <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-[12px] text-muted-foreground">共 {{ models.length }} 个模型</span>
+        <span class="text-[12px] text-muted-foreground">
+          共 {{ models.length }} 个模型<template v-if="models.length"> · {{ enabledModelCount }} 个已启用</template>
+        </span>
         <div class="flex flex-wrap gap-2">
           <Button size="sm" variant="ghost" title="刷新清单" @click="load(workspaceId)"><RefreshCw class="mr-1 size-3.5" />刷新</Button>
           <Button size="sm" variant="outline" @click="openForm"><Plus class="mr-1 size-3.5" />新增模型</Button>
@@ -512,6 +640,7 @@ watch(() => props.workspaceId, (id) => load(id));
           <!-- 组头：引擎分组有名称/状态/同步/移除；预置、手动添加只是分区标题 -->
           <header class="flex flex-wrap items-center gap-2">
             <template v-if="sec.kind === 'group' && sec.group">
+              <EngineLogo :engine-id="sec.group.provider" :label="sec.label" size="sm" :muted="!sec.group.installed" />
               <span class="text-[13px] font-semibold">{{ sec.label }}</span>
               <span
                 v-if="sec.group.installed"
@@ -530,7 +659,15 @@ watch(() => props.workspaceId, (id) => load(id));
               </div>
             </template>
             <template v-else>
-              <span class="text-[12px] font-medium text-muted-foreground">{{ sec.label }}</span>
+              <span
+                class="grid size-6 shrink-0 place-items-center rounded-md border border-border/60 bg-muted/50"
+                :class="sec.key === '__preset__' ? 'text-primary/80' : 'text-muted-foreground'"
+              >
+                <Sparkles v-if="sec.key === '__preset__'" class="size-3.5" />
+                <KeyRound v-else-if="sec.key === '__manual__'" class="size-3.5" />
+                <span v-else class="size-1.5 rounded-full bg-muted-foreground" />
+              </span>
+              <span class="text-[13px] font-semibold">{{ sec.label }}</span>
               <span class="text-[11.5px] text-muted-foreground">{{ sec.models.length }} 个</span>
             </template>
           </header>
@@ -545,9 +682,9 @@ watch(() => props.workspaceId, (id) => load(id));
           </p>
 
           <ul class="divide-y divide-border rounded-[10px] border border-border px-3">
-            <li v-for="m in sec.models" :key="m.id" class="flex flex-wrap items-center gap-2 py-2.5">
+            <li v-for="m in sec.models" :key="m.id" class="flex flex-wrap items-center gap-x-3 gap-y-2 py-2">
               <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
+                <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                   <span class="truncate text-[13px] font-medium">{{ m.label }}</span>
                   <span class="rounded-full border border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground">{{ MODE_LABEL[m.mode] }}</span>
                   <span
@@ -561,30 +698,102 @@ watch(() => props.workspaceId, (id) => load(id));
                     对内置模型两者都为真，所以这里不能也写「内置」——会和左边的 mode 徽标重复。
                   -->
                   <span v-if="m.builtin" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10.5px] text-primary">预置</span>
-                </div>
-                <div class="mt-0.5 truncate text-[11px] text-muted-foreground">
-                  {{ m.provider }}<template v-if="m.model_id"> · {{ m.model_id }}</template>
-                  <template v-if="m.secret_hint"> · key ****{{ m.secret_hint }}</template>
-                  <template v-if="m.mode === 'bridge'"> · 失败{{ m.fallback === 'builtin' ? '回落内置' : '不降级' }}</template>
+                  <!-- 供应商 / 模型 id / 失败策略收进同一行，行高更紧凑 -->
+                  <span class="inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+                    <span class="text-border">·</span>
+                    <span class="min-w-0 truncate">
+                      {{ m.provider }}<template v-if="m.model_id"> · {{ m.model_id }}</template>
+                      <template v-if="m.secret_hint"> · key ****{{ m.secret_hint }}</template>
+                    </span>
+                    <template v-if="m.mode === 'bridge'">
+                      <span class="text-border">·</span>
+                      <span
+                        :class="m.fallback === 'builtin' ? 'font-medium text-destructive' : ''"
+                        :title="
+                          m.fallback === 'builtin'
+                            ? '本机失败时会把内容发到云端，可在「更多」里改为不降级'
+                            : '本机失败时不降级；可在「更多」里允许回落云端'
+                        "
+                      >{{ m.fallback === 'builtin' ? '失败回落云端' : '失败不降级' }}</span>
+                    </template>
+                  </span>
                 </div>
               </div>
-              <Button
-                v-if="m.mode === 'bridge'"
-                size="sm"
-                :variant="m.fallback === 'builtin' ? 'destructive' : 'ghost'"
-                :title="m.fallback === 'builtin' ? '本机失败时会把内容发到云端，点击改为不降级' : '点击允许本机失败时回落云端内置通道'"
-                @click="toggleFallback(m)"
-              >
-                {{ m.fallback === 'builtin' ? '失败回落云端' : '失败不降级' }}
-              </Button>
-              <Button size="sm" variant="ghost" :disabled="probing === m.id" @click="runProbe(m.id)">
-                <Plug class="mr-1 size-3.5" />{{ probing === m.id ? '探测中' : '探测' }}
-              </Button>
-              <Button size="sm" variant="ghost" @click="fillAll(m.key)">铺满</Button>
-              <Button size="sm" variant="ghost" @click="openEdit(m)">编辑</Button>
-              <Button size="sm" variant="ghost" @click="toggleEnabled(m)">{{ m.enabled ? '停用' : '启用' }}</Button>
-              <!-- 分组模型不给单个删除：要删就移除整组（或停用单个） -->
-              <Button v-if="!m.group_key" size="sm" variant="ghost" title="删除模型" @click="drop(m.id, m.label)"><Trash2 class="size-3.5" /></Button>
+              <!-- 主操作只有两个：启停开关、探测；其余收纳进「更多」 -->
+              <div class="flex shrink-0 items-center gap-1">
+                <Switch
+                  :model-value="m.enabled"
+                  size="sm"
+                  :disabled="togglingModel === m.id"
+                  :label="`${m.enabled ? '停用' : '启用'} ${m.label}`"
+                  @update:model-value="toggleEnabled(m)"
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  :disabled="probing === m.id"
+                  :title="`探测 ${m.label}`"
+                  @click="runProbe(m.id)"
+                >
+                  <Plug :class="cn('mr-1 size-3.5', probing === m.id && 'animate-pulse')" />{{ probing === m.id ? '探测中' : '探测' }}
+                </Button>
+                <div class="relative">
+                  <button
+                    type="button"
+                    class="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    :aria-label="`更多操作：${m.label}`"
+                    aria-haspopup="menu"
+                    :aria-expanded="menuId === m.id"
+                    @click.stop="toggleMenu(m.id)"
+                  >
+                    <MoreHorizontal class="size-4" />
+                  </button>
+                  <div
+                    v-if="menuId === m.id"
+                    role="menu"
+                    class="absolute right-0 top-8 z-20 grid w-48 gap-0.5 rounded-lg border border-border bg-popover p-1 shadow-lg"
+                    @click.stop
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] text-foreground transition-colors hover:bg-secondary"
+                      @click="closeMenu(); fillAll(m.key)"
+                    >
+                      <ListChecks class="size-3.5 text-muted-foreground" />铺满所有环节
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] text-foreground transition-colors hover:bg-secondary"
+                      @click="closeMenu(); openEdit(m)"
+                    >
+                      <Pencil class="size-3.5 text-muted-foreground" />编辑模型
+                    </button>
+                    <button
+                      v-if="m.mode === 'bridge'"
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] text-foreground transition-colors hover:bg-secondary"
+                      @click="closeMenu(); toggleFallback(m)"
+                    >
+                      <Cloud class="size-3.5 text-muted-foreground" />{{ m.fallback === 'builtin' ? '改为失败不降级' : '允许失败回落云端' }}
+                    </button>
+                    <!-- 分组模型不给单个删除：要删就移除整组（或停用单个） -->
+                    <template v-if="!m.group_key">
+                      <div class="my-0.5 border-t border-border/70" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] text-destructive transition-colors hover:bg-destructive/10"
+                        @click="closeMenu(); drop(m.id, m.label)"
+                      >
+                        <Trash2 class="size-3.5" />删除模型
+                      </button>
+                    </template>
+                  </div>
+                </div>
+              </div>
             </li>
           </ul>
         </section>

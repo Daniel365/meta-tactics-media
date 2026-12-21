@@ -1,8 +1,8 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { ContentRepository } from '../content/content.repository';
 import {
-  SCENE_CONFIG, RATIOS, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
+  SCENE_CONFIG, RATIOS, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef, resolutionLabel,
   type ModelKey, type RatioKey, type ResolutionKey,
 } from '../common/catalog/catalog';
 import { WorkspacesService } from '../workspaces/workspaces.service';
@@ -11,7 +11,12 @@ import { DigitalHumanService } from '../digital-human/digital-human.service';
 import { AiService } from '../common/ai.service';
 import { ModelRegistry } from '../models/registry.service';
 import { parseKinds } from '../common/catalog/model-kinds';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { BillingService } from '../billing/billing.service';
+import {
+  assetAccess, assertPriceUnchanged, estimateDigitalMinutes, estimateTtsChars, quoteForUser, resolveTier,
+} from '../common/entitlements';
+import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -42,6 +47,12 @@ export interface CreateProductionDto {
   skills?: string[];
   /** 渲染路线：'openfilm' = 可编辑 film 工程 + MP4 + timeline.json；缺省走 legacy */
   render_mode?: 'legacy' | 'openfilm';
+  /**
+   * 是否烧录字幕，缺省 true（原行为）。显式 false = 画面不烧字幕、也不提供字幕轨/.srt。
+   * 数字人路径暂不支持关闭（驱动侧无此参数），传 avatar_id + subtitles:false 会被拒绝；
+   * openfilm 路径暂不支持关闭，false 时自动回落 legacy 并在结果 warnings 里说明。
+   */
+  subtitles?: boolean;
 }
 
 interface JobRow {
@@ -65,11 +76,34 @@ interface JobRow {
   result: string;
   created_at: string;
   updated_at: string;
+  /** 是否烧录字幕（video JSON 顶层）；旧任务无此字段，按 true 理解 */
+  subtitles?: boolean;
+  /** 以下字段存 video JSON 顶层（无表结构变更）：阶段与积分明细 */
+  stage?: string;
+  stage_label?: string;
+  credits_cost?: number;
+  credits_refunded?: boolean;
+  balance_after?: number;
+  /** 额度制（默认）：本次扣的数字人分钟 / TTS 字数与计费模式，失败按任务 id 退额度 */
+  billing_mode?: 'quota' | 'credits';
+  quota_minutes?: number;
+  quota_tts_chars?: number;
+  quote_snapshot?: Record<string, any>;
 }
+
+export type ProductionStage = 'queued' | 'subtitle' | 'voice' | 'render' | 'done' | 'failed' | 'cancelled';
+const STAGE_LABEL: Record<ProductionStage, string> = {
+  queued: '排队中', subtitle: '字幕断句', voice: '配音与分段渲染', render: '总装渲染',
+  done: '已完成', failed: '生成失败', cancelled: '已取消',
+};
 
 @Injectable()
 export class ProductionService implements OnModuleInit {
   private readonly logger = new Logger(ProductionService.name);
+
+  private readonly billing: BillingService;
+  /** 进行中任务的进程句柄，取消时用来真正停掉渲染子进程 */
+  private readonly running = new Map<string, { child?: ChildProcess; cancelled: boolean }>();
 
   constructor(
     private readonly db: StorageService,
@@ -79,7 +113,16 @@ export class ProductionService implements OnModuleInit {
     private readonly digitalHumans: DigitalHumanService,
     private readonly registry: ModelRegistry,
     private readonly ai: AiService,
-  ) {}
+    // ProductionModule 尚未 import BillingModule：可选注入，未注入时用同一 StorageService
+    // 构造无状态的 BillingService（账本事务仍走 db.tx，与注入实例等价）。
+    // 后续在 production.module.ts imports 里加 BillingModule 即可走正式注入，删掉兜底。
+    @Optional() billing?: BillingService,
+    @Optional() config?: DynamicConfigService,
+  ) {
+    // 配置中心是全局模块：即使 BillingModule 未注入，兜底实例也带上配置，
+    // 保证额度/计费模式开关与后台一致
+    this.billing = billing ?? new BillingService(db, config);
+  }
 
   onModuleInit() {
     // 统一流水线：成片任务真相在 content_threads.video（JSON），不再有 production_jobs 表。
@@ -96,7 +139,7 @@ export class ProductionService implements OnModuleInit {
         if (output && fs.existsSync(output) && fs.statSync(output).size > 100_000) {
           // 产物其实已经渲染完了，只是没来得及写库：直接补成成功，别让用户白等。
           this.patch(job.workspace_id, job.id, {
-            status: 'success',
+            status: 'success', stage: 'done', stage_label: STAGE_LABEL.done,
             progress: 100,
             error: '',
             result: JSON.stringify({ recovered: true, output }),
@@ -104,9 +147,13 @@ export class ProductionService implements OnModuleInit {
           marked += 1;
           continue;
         }
+        const row = this.content.getProductionJob(job.workspace_id, job.id) as JobRow | undefined;
+        const refunded = row ? this.refundOnce(row, '服务重启中断自动退分') : undefined;
         this.patch(job.workspace_id, job.id, {
-          status: 'failed',
-          error: '渲染进程在任务进行中被重启，这条任务已中断。请重新发起成片（脚本与素材仍在）。',
+          status: 'failed', stage: 'failed', stage_label: STAGE_LABEL.failed,
+          error: '渲染进程在任务进行中被重启，这条任务已中断。请重新发起成片（脚本与素材仍在）。'
+            + (refunded ? '积分已退回。' : row && Number(row.quota_minutes || 0) > 0 ? '额度已退回。' : ''),
+          ...(refunded ? { credits_refunded: true, balance_after: refunded } : row && Number(row.quota_minutes || 0) > 0 ? { credits_refunded: true } : {}),
         });
         marked += 1;
       }
@@ -130,7 +177,7 @@ export class ProductionService implements OnModuleInit {
 
   create(workspaceId: string, body: CreateProductionDto) {
     const script = String(body?.script ?? '').trim();
-    if (!script) throw new Error('口播稿不能为空');
+    if (!script) throw new BadRequestException('口播稿不能为空，请先填写口播稿再生成。');
     const id = uid();
 
     /**
@@ -143,6 +190,12 @@ export class ProductionService implements OnModuleInit {
     const avatarId = String(body?.avatar_id ?? '').trim();
     const avatarRow = avatarId ? this.digitalHumans.assertUsable(workspaceId, avatarId) : null;
     const scene: 'video' | 'avatar' = avatarRow ? 'avatar' : 'video';
+    // 字幕开关：只有显式 false 才关（缺省/其它值一律按原行为烧录）。
+    // 数字人驱动没有无字幕参数，静默忽略会让用户以为关了却仍烧字幕，故在扣分前明确拒绝。
+    const subtitles = body?.subtitles !== false;
+    if (avatarRow && !subtitles) {
+      throw new BadRequestException('数字人成片暂不支持关闭字幕，请开启字幕，或切换到文稿画面后再关闭。');
+    }
 
     // 有效场景 = 目录全集 ∩ 工作台 platform_config.scene 收窄；缺省取工作台默认值
     const videoScene = this.workspaces.effectiveScene(workspaceId, scene);
@@ -153,7 +206,7 @@ export class ProductionService implements OnModuleInit {
       : String(body.ratio).trim();
     const ratio = rawRatio as RatioKey;
     if (!videoScene.ratios.includes(ratio)) {
-      throw new BadRequestException(`ratio 不支持：${rawRatio}。可选：${videoScene.ratios.join(' / ')}`);
+      throw new BadRequestException(`当前不支持画幅 ${rawRatio}，请改选 ${videoScene.ratios.join(' / ')} 中的画幅。`);
     }
     const rawResolution = body.resolution === undefined || body.resolution === null || String(body.resolution).trim() === ''
       ? videoScene.defaults.resolution
@@ -161,7 +214,7 @@ export class ProductionService implements OnModuleInit {
     const resolution = rawResolution as ResolutionKey;
     const videoResolutions = videoScene.resolutions.video ?? [];
     if (!videoResolutions.includes(resolution)) {
-      throw new BadRequestException(`resolution 不支持：${rawResolution}。可选：${videoResolutions.join(' / ')}`);
+      throw new BadRequestException(`当前不支持清晰度 ${resolutionLabel(rawResolution, 'video')}，请改选 ${videoResolutions.map((r) => resolutionLabel(r, 'video')).join(' / ')}。`);
     }
     // avatar 场景的 models 是空集（驱动决定画面，不选生成模型），
     // 所以校验基准一律取 video 场景的开放模型；落库的 model 只用于任务卡展示。
@@ -172,15 +225,15 @@ export class ProductionService implements OnModuleInit {
     const customModels = this.workspaces.getCustomModels(workspaceId);
     const allowedModels = modelScene.models;
     if (!allowedModels.includes(modelKey)) {
-      throw new BadRequestException(`model 不支持：${rawModel}。可选：${allowedModels.join(' / ')}`);
+      throw new BadRequestException('所选模型当前不可用，请换一个模型后重试。');
     }
     const modelDef = resolveModelDef(modelKey, customModels);
-    if (!modelDef) throw new BadRequestException(`model 不支持：${rawModel}`);
+    if (!modelDef) throw new BadRequestException('所选模型当前不可用，请换一个模型后重试。');
     if (!modelAllowsRatioFor(modelDef, ratio, 'video')) {
-      throw new BadRequestException(`ratio 不支持：模型 ${modelDef.label} 不支持比例 ${ratio}`);
+      throw new BadRequestException(`模型「${modelDef.label}」不支持画幅 ${ratio}，请改选未划线的画幅，或先切换模型。`);
     }
     if (!modelAllowsResolutionFor(modelDef, resolution, 'video')) {
-      throw new BadRequestException(`resolution 不支持：模型 ${modelDef.label} 不支持清晰度 ${resolution}`);
+      throw new BadRequestException(`模型「${modelDef.label}」不支持清晰度 ${resolutionLabel(resolution, 'video')}，请改选未划线的清晰度（如 720P），或先切换模型。`);
     }
     const title = String(body.title ?? '').trim() || script.split(/\r?\n/)[0].slice(0, 30) || '未命名成片';
     /**
@@ -198,14 +251,80 @@ export class ProductionService implements OnModuleInit {
       || String(body.content_id ?? '').trim()
       || String(body.topic_id ?? '').trim();
     const ts = now();
-    this.content.insertProductionJob({
-      id, workspace_id: workspaceId, title, script, ratio, resolution,
-      model: modelKey, voice,
-      avatar_id: avatarRow?.id ?? '', avatar_name: avatarRow?.name ?? '', driver: avatarRow?.driver ?? '',
-      source_id: sourceId, status: 'queued', progress: 0,
-      output_name: `${id}.mp4`, srt_name: `${id}.srt`, error: '', result: '',
-      created_at: ts, updated_at: ts,
-    });
+    // 计费定版：数字人/音色不扣积分、会员免费供给（全库 + 月额度），非会员仅基础库；
+    // 默认额度制扣数字人分钟 + TTS 字数，配置可切回积分制（扣分表 15/18 × 旗舰档位系数）。
+    // 文稿画面本机合成免费、不扣额度。校验全部通过后才扣，失败/取消同口径退回（refundOnce）。
+    const owner = this.billing.ownerOfWorkspace(workspaceId);
+    const benefitState = this.billing.benefitState(owner);
+    if (avatarRow) {
+      for (const [kind, externalId, label] of [
+        // 平台数字人 id 是 gateway:<external_id>，基础库/会员校验必须用 external_id 查网关缓存，
+        // 否则 found=false 会绕过非会员基础库限制。
+        ['digital_human', avatarRow.external_id ?? avatarId.replace(/^gateway:/, ''), '数字人'],
+        ['voice', voice, '音色'],
+      ] as Array<['digital_human' | 'voice', string, string]>) {
+        const access = assetAccess(this.db, kind, externalId, benefitState.is_member);
+        if (access.found && !access.allowed) {
+          throw new BadRequestException(
+            access.stale
+              ? `所选${label}「${access.name ?? externalId}」已从网关目录下架，请换一个${label}。`
+              : `所选${label}「${access.name ?? externalId}」为会员全库资产，非会员仅可使用基础库${label}，开通会员后可用全库。`,
+          );
+        }
+      }
+    }
+    const billingMode = avatarRow ? this.billing.digitalBillingMode() : 'quota';
+    const quotaMinutes = avatarRow && billingMode === 'quota' ? estimateDigitalMinutes(script) : 0;
+    const quotaTtsChars = avatarRow && billingMode === 'quota' ? estimateTtsChars(script) : 0;
+    // 购物车：基础行（额度制 0 / 积分制 15·18）+ 技能商品 + 增值项（1080P/字幕）
+    const cartAddons = [
+      ...(Array.isArray(body.addons) ? body.addons : []),
+      ...(String(resolution).toLowerCase().includes('1080') ? ['resolution_1080p'] : []),
+      ...(subtitles ? ['subtitles'] : []),
+    ];
+    const quoteSnapshot = quoteForUser(this.db, owner, 'production', {
+      avatar: !!avatarRow,
+      quota_mode: !!avatarRow && billingMode === 'quota',
+      skills: Array.isArray(body.skills) ? body.skills : [],
+      addons: cartAddons,
+    }, { scene: 'production', modelExternalId: modelKey });
+    const cost = quoteSnapshot.credits;
+    // 不信任前端：预估价只核对（字数/分钟后端实测），扣费按后端重算购物车
+    assertPriceUnchanged(body.expected_credits, cost);
+    const idem = String(body.idempotency_key ?? '').trim().slice(0, 80);
+    if (idem && this.billing.alreadyCharged(idem, workspaceId)) {
+      throw new BadRequestException('该请求已提交，请勿重复点击');
+    }
+    let balanceAfter = this.billing.balanceForWorkspace(workspaceId).credits;
+    if (avatarRow && billingMode === 'quota') {
+      this.billing.consumeProductionQuota(owner, id, quotaMinutes, quotaTtsChars);
+    }
+    if (cost > 0) {
+      balanceAfter = this.billing.charge(
+        'digital_human', avatarRow ? '数字人口播成片' : '成片增值项', cost, id, workspaceId, undefined, quoteSnapshot.snapshot,
+      );
+    }
+    try {
+      this.content.insertProductionJob({
+        id, workspace_id: workspaceId, title, script, ratio, resolution,
+        model: modelKey, voice,
+        avatar_id: avatarRow?.id ?? '', avatar_name: avatarRow?.name ?? '', driver: avatarRow?.driver ?? '',
+        source_id: sourceId, status: 'queued', progress: 0,
+        subtitles,
+        stage: 'queued', stage_label: STAGE_LABEL.queued,
+        credits_cost: cost, credits_refunded: false, balance_after: balanceAfter,
+        billing_mode: billingMode, quota_minutes: quotaMinutes, quota_tts_chars: quotaTtsChars,
+        quote_snapshot: quoteSnapshot.snapshot,
+        output_name: `${id}.mp4`, srt_name: `${id}.srt`, error: '', result: '',
+        created_at: ts, updated_at: ts,
+      });
+    } catch (e) {
+      if (cost > 0) {
+        try { this.billing.refund('refund', '数字人口播成片创建失败退分', cost, id, workspaceId); } catch { /* 原错误优先 */ }
+      }
+      try { this.billing.refundProductionQuota(id); } catch { /* 原错误优先 */ }
+      throw e;
+    }
     const sourceMeta = {
       source_type: body.source_type || undefined,
       content_id: body.content_id || undefined,
@@ -216,12 +335,13 @@ export class ProductionService implements OnModuleInit {
         : [],
       // 渲染路线：显式 openfilm 才走可编辑工程链路（缺 CLI 时自动降级 legacy）
       render_mode: (body.render_mode === 'openfilm' ? 'openfilm' : 'legacy') as 'legacy' | 'openfilm',
+      subtitles,
     };
     setImmediate(() => {
       // runJob 现在是 async（文本模型断句要走 await）：未捕获的 rejection 不能把进程带走
       void this.runJob(workspaceId, id, sourceMeta).catch((e) => {
         const msg = e instanceof Error ? e.message : String(e);
-        this.patch(workspaceId, id, { status: 'failed', error: msg, progress: 0 });
+        this.failJob(workspaceId, id, msg);
         this.logger.error(`production job ${id} 未预期异常: ${msg}`);
       });
     });
@@ -240,11 +360,163 @@ export class ProductionService implements OnModuleInit {
     return this.serialize(row);
   }
 
+  /**
+   * 生成前报价：前端标注的唯一口径，与 create 实际扣分/扣额度同源。
+   * 额度制 credits=0 并明示本次分钟/字数与剩余额度、会员全库/非会员基础库；
+   * 积分制明示旗舰档位系数与实际扣分。
+   */
+  quoteFor(
+    workspaceId: string,
+    body: { avatar_id?: string; voice?: string; model?: string; script?: string } = {},
+  ) {
+    const owner = this.billing.ownerOfWorkspace(workspaceId);
+    const avatarId = String(body?.avatar_id ?? '').trim();
+    const state = this.billing.benefitState(owner);
+    const mode = this.billing.digitalBillingMode();
+    const tier = resolveTier(this.db, 'production', body?.model ?? null);
+    const script = String(body?.script ?? '');
+    const minutes = avatarId ? estimateDigitalMinutes(script) : 0;
+    const ttsChars = avatarId ? estimateTtsChars(script) : 0;
+    const q = quoteForUser(this.db, owner, 'production', {
+      avatar: !!avatarId,
+      quota_mode: !!avatarId && mode === 'quota',
+      skills: Array.isArray((body as any)?.skills) ? (body as any).skills : [],
+      addons: [
+        ...(Array.isArray((body as any)?.addons) ? (body as any).addons : []),
+        ...(String((body as any)?.resolution ?? '').toLowerCase().includes('1080') ? ['resolution_1080p'] : []),
+        ...((body as any)?.subtitles ? ['subtitles'] : []),
+      ],
+    }, { scene: 'production', modelExternalId: body?.model ?? null });
+    const avatarAccess = avatarId
+      ? assetAccess(this.db, 'digital_human', avatarId.replace(/^gateway:/, ''), state.is_member)
+      : null;
+    const voiceAccess = body?.voice
+      ? assetAccess(this.db, 'voice', String(body.voice), state.is_member)
+      : null;
+    const quotaMode = !!avatarId && mode === 'quota';
+    return {
+      ...q,
+      credits: q.credits,
+      breakdown: q.breakdown,
+      balance: this.billing.balanceForWorkspace(workspaceId).credits,
+      billing_mode: avatarId ? mode : 'quota',
+      is_member: state.is_member,
+      feature_access: state.feature_access,
+      quotas: state.quotas,
+      quota_cost: avatarId ? { digital_human_minutes: minutes, tts_chars: ttsChars } : null,
+      tier,
+      flagship: tier.flagship,
+      tier_coefficient: tier.coefficient,
+      asset_access: { digital_human: avatarAccess, voice: voiceAccess },
+      basic_only_hint: state.is_member
+        ? null
+        : '非会员仅可使用基础库数字人/音色，开通会员解锁全库并提升月额度',
+    };
+  }
+
+  /**
+   * 取消进行中的成片：停子进程、置 cancelled、按原扣分退回。
+   * 已完成/失败/取消的任务幂等返回现状，绝不重复退分。
+   */
+  cancel(workspaceId: string, jobId: string) {
+    const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
+    if (!row) throw new NotFoundException('成片任务不存在');
+    if (row.status === 'success' || row.status === 'failed' || row.status === 'cancelled') {
+      return this.detail(workspaceId, jobId);
+    }
+    const entry = this.running.get(jobId);
+    if (entry) {
+      entry.cancelled = true;
+      try { entry.child?.kill('SIGTERM'); } catch { /* 进程可能已退出 */ }
+    }
+    const refundedTo = this.refundOnce(row, '用户取消成片退分');
+    const cost = Number(row.credits_cost || 0);
+    this.patch(workspaceId, jobId, {
+      status: 'cancelled', stage: 'cancelled', stage_label: STAGE_LABEL.cancelled,
+      error: cost > 0 ? '已取消，积分已退回。' : Number(row.quota_minutes || 0) > 0 ? '已取消，额度已退回。' : '已取消，未扣积分。',
+      ...(refundedTo ? { credits_refunded: true, balance_after: refundedTo } : Number(row.quota_minutes || 0) > 0 ? { credits_refunded: true } : {}),
+    });
+    return this.detail(workspaceId, jobId);
+  }
+
+  /**
+   * 退回一次：积分制退分（cost>0 且未退过，返回退后余额）+ 额度制退额度
+   * （按任务 id 查 reservations，幂等，不依赖任务 JSON 字段是否还在）。
+   */
+  private refundOnce(row: JobRow, label: string): number | undefined {
+    try {
+      this.billing.refundProductionQuota(row.id);
+    } catch (e) {
+      this.logger.error(`成片退额度失败 job=${row.id}: ${(e as Error).message}`);
+    }
+    const cost = Number(row.credits_cost || 0);
+    if (cost <= 0 || row.credits_refunded) return undefined;
+    try {
+      return this.billing.refund('refund', label, cost, row.id, row.workspace_id);
+    } catch (e) {
+      this.logger.error(`成片退分失败 job=${row.id}: ${(e as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /** 失败收尾统一入口：退分 + 用户语言原因 + stage=failed；已取消/已成功不覆盖 */
+  private failJob(workspaceId: string, jobId: string, rawMsg: string) {
+    const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
+    if (!row || row.status === 'cancelled' || row.status === 'success') return;
+    const refundedTo = this.refundOnce(row, '数字人口播成片失败自动退分');
+    const cost = Number(row.credits_cost || 0);
+    this.patch(workspaceId, jobId, {
+      status: 'failed', stage: 'failed', stage_label: STAGE_LABEL.failed, progress: 0,
+      error: this.userError(rawMsg) + (cost > 0 ? (refundedTo ? '积分已退回。' : '退分未成功，请联系管理员核对账单。') : Number(row.quota_minutes || 0) > 0 ? '额度已退回。' : ''),
+      ...(refundedTo ? { credits_refunded: true, balance_after: refundedTo } : Number(row.quota_minutes || 0) > 0 ? { credits_refunded: true } : {}),
+    });
+  }
+
+  /** 技术错误 → 用户语言：不暴露路径/退出码/英文堆栈；已是中文业务提示则原样保留 */
+  private userError(msg: string): string {
+    const m = String(msg ?? '').trim();
+    if (!m) return '成片生成失败，请重试。';
+    if (/ENOENT|spawn|python/i.test(m)) return '本机合成环境暂时不可用，请稍后重试；若反复出现请检查本机运行环境。';
+    if (/ffmpeg|zoompan|libx264/i.test(m)) return '画面合成失败，请换一个画幅或缩短口播稿后重试。';
+    if (/退出码|exit code|Traceback|Error:|\/[A-Za-z0-9_.-]+\//i.test(m)) return '成片合成失败，请重试；若反复失败，请缩短口播稿或换一个音色再试。';
+    return m;
+  }
+
+  /** 旧任务无 stage 字段时按 status/progress 派生，前端永远有阶段可显示 */
+  private stageOf(r: JobRow): { stage: ProductionStage; stageLabel: string } {
+    if (r.status === 'success') return { stage: 'done', stageLabel: STAGE_LABEL.done };
+    if (r.status === 'failed') return { stage: 'failed', stageLabel: STAGE_LABEL.failed };
+    if (r.status === 'cancelled') return { stage: 'cancelled', stageLabel: STAGE_LABEL.cancelled };
+    if (r.stage && STAGE_LABEL[r.stage as ProductionStage]) {
+      return { stage: r.stage as ProductionStage, stageLabel: r.stage_label || STAGE_LABEL[r.stage as ProductionStage] };
+    }
+    if (r.status === 'queued') return { stage: 'queued', stageLabel: STAGE_LABEL.queued };
+    const p = Number(r.progress || 0);
+    return p >= 72
+      ? { stage: 'render', stageLabel: STAGE_LABEL.render }
+      : { stage: 'voice', stageLabel: STAGE_LABEL.voice };
+  }
+
   private serialize(r: JobRow) {
     return {
       id: r.id,
       title: r.title,
       status: r.status,
+      ...this.stageOf(r),
+      // 积分明细：cost 为本次实际扣分（文稿画面为 0），refunded 表示已退回
+      // 历史 run 的精简记录不带 credits_cost：宁可不给，也不谎报「未扣积分」
+      credits: r.credits_cost === undefined ? undefined : {
+        cost: Number(r.credits_cost || 0),
+        balanceAfter: r.balance_after ?? this.billing.balance().credits,
+        refunded: !!r.credits_refunded,
+      },
+      refunded: !!r.credits_refunded,
+      billing_mode: r.billing_mode ?? (Number(r.credits_cost || 0) > 0 ? 'credits' : 'quota'),
+      quota: r.quota_minutes === undefined && r.quota_tts_chars === undefined ? undefined : {
+        digital_human_minutes: Number(r.quota_minutes || 0),
+        tts_chars: Number(r.quota_tts_chars || 0),
+        refunded: !!r.credits_refunded,
+      },
       progress: Number(r.progress || 0),
       ratio: r.ratio,
       resolution: r.resolution || SCENE_CONFIG.video.defaults.resolution,
@@ -252,13 +524,16 @@ export class ProductionService implements OnModuleInit {
       voice: r.voice,
       avatar_id: r.avatar_id || undefined,
       avatar_name: r.avatar_name || undefined,
+      // 旧任务无 subtitles 字段：按原行为（烧录）报 true
+      subtitles: r.subtitles !== false,
       driver: r.driver || undefined,
       source_id: r.source_id || undefined,
       content_id: (r as any).content_id || undefined,
       output_name: r.output_name || undefined,
       srt_name: r.srt_name || undefined,
       output_url: r.status === 'success' ? `/api/workspaces/${r.workspace_id}/production/output/${r.output_name}` : undefined,
-      srt_url: r.status === 'success' ? `/api/workspaces/${r.workspace_id}/production/output/${r.srt_name}` : undefined,
+      // 关闭字幕的任务不提供字幕轨下载（渲染层亦不产出 .srt）
+      srt_url: r.status === 'success' && r.subtitles !== false ? `/api/workspaces/${r.workspace_id}/production/output/${r.srt_name}` : undefined,
       error: r.error || undefined,
       result: (() => {
         if (!r.result) return null;
@@ -325,6 +600,31 @@ export class ProductionService implements OnModuleInit {
   private avatarSpec(row: JobRow) {
     const id = String(row.avatar_id ?? '').trim();
     if (!id) return null;
+    // 平台数字人：形象图在平台资产里，驱动固定本地形象合成；入队后被下架/图丢失则明确失败并退额度。
+    if (id.startsWith('gateway:')) {
+      const platform = this.digitalHumans.resolvePlatform(id);
+      if (!platform) {
+        throw new Error(`平台数字人已不存在（${row.avatar_name || id}），请重新选择形象后再出片`);
+      }
+      if (!platform.renderable) {
+        throw new Error(
+          platform.status === 'offline' || platform.status === 'stale'
+            ? `平台数字人「${platform.row.name}」已下架/维护中，请换一个数字人再出片`
+            : !platform.image
+              ? `平台数字人「${platform.row.name}」的形象图尚未配置，维护中，暂不可出片`
+              : `平台数字人「${platform.row.name}」的本地驱动不可用：${platform.driver.reason ?? '未知原因'}`,
+        );
+      }
+      return {
+        id,
+        name: platform.row.name,
+        driver: 'local',
+        image: platform.image,
+        external_id: platform.row.external_id,
+        source: 'gateway',
+        drive_mode: 'local_composite',
+      };
+    }
     const avatar = this.digitalHumans.find(row.workspace_id, id);
     if (!avatar) {
       throw new Error(`数字人已不存在（${row.avatar_name || id}），请重新选择形象后再出片`);
@@ -345,7 +645,16 @@ export class ProductionService implements OnModuleInit {
   }
 
   private patch(workspaceId: string, jobId: string, fields: Record<string, any>) {
+    // cancelled 是终态：子进程迟到的 progress/success 回调不能把已取消任务复活
+    if (fields.status !== 'cancelled') {
+      const cur = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
+      if (cur?.status === 'cancelled') return;
+    }
     this.content.patchProductionJob(workspaceId, jobId, fields);
+  }
+
+  private isCancelled(jobId: string) {
+    return !!this.running.get(jobId)?.cancelled;
   }
 
   /**
@@ -359,6 +668,8 @@ export class ProductionService implements OnModuleInit {
   }): Promise<{ jianying_zip: string; jianying_url: string; subtitle_count: number } | null> {
     const { workspaceId, jobId, title, ratio, mp4, srt, duration } = params;
     if (!fs.existsSync(mp4)) return null;
+    // 关闭字幕的任务不产出 .srt：剪映草稿依赖字幕轨，直接跳过（调用方给出对应提示）
+    if (srt && !fs.existsSync(srt)) return null;
     const ratioDef = RATIOS.find((r) => r.key === ratio);
     const width = ratioDef?.displayPixel?.width || ratioDef?.width || 1080;
     const height = ratioDef?.displayPixel?.height || ratioDef?.height || 1920;
@@ -422,11 +733,14 @@ export class ProductionService implements OnModuleInit {
     jobId: string,
     sourceMeta: {
       source_type?: string; content_id?: string; topic_id?: string;
-      skills?: string[]; render_mode?: 'legacy' | 'openfilm';
+      skills?: string[]; render_mode?: 'legacy' | 'openfilm'; subtitles?: boolean;
     } = {},
   ): Promise<void> {
     const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
-    if (!row) return;
+    if (!row || row.status === 'cancelled') return;
+    // 字幕开关以落库值为准（sourceMeta 仅作同值透传）；旧任务无字段按烧录
+    const subtitles = row.subtitles !== false && sourceMeta.subtitles !== false;
+    this.running.set(jobId, { cancelled: false });
     const outDir = this.workspaceDir(workspaceId);
     const workDir = this.workDir(workspaceId, jobId);
     fs.mkdirSync(outDir, { recursive: true });
@@ -442,12 +756,15 @@ export class ProductionService implements OnModuleInit {
       avatar = this.avatarSpec(row);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      this.patch(workspaceId, jobId, { status: 'failed', error: msg, progress: 0 });
+      this.failJob(workspaceId, jobId, msg);
+      this.running.delete(jobId);
       this.logger.error(`production job ${jobId} 数字人不可用: ${msg}`);
       return;
     }
 
-    this.patch(workspaceId, jobId, { status: 'running', progress: 2 });
+    this.patch(workspaceId, jobId, {
+      status: 'running', progress: 2, stage: 'subtitle', stage_label: STAGE_LABEL.subtitle,
+    });
 
     /**
      * 成片选的模型是文本模型（本地引擎 / BYOK）时，用它把口播稿拆成字幕短句；
@@ -466,16 +783,23 @@ export class ProductionService implements OnModuleInit {
         segWarning = seg.reason || '';
       }
     }
+    if (this.isCancelled(jobId)) { this.running.delete(jobId); return; }
 
     /**
      * 方案 A：显式选 openfilm 且非数字人 → 走可编辑 film 工程链路（film/ + MP4 + timeline.json）。
      * CLI 不可用 / 渲染失败时降级下面的 legacy python 链路，用户无感。
+     * openfilm 渲染器暂无无字幕参数（字幕写进 film 工程）：关闭字幕时不走这条，
+     * 回落 legacy 并在结果 warnings 里说明，避免「关了字幕却仍烧录」。
      */
-    if (sourceMeta.render_mode === 'openfilm' && !avatar) {
+    let subtitleWarning = '';
+    if (sourceMeta.render_mode === 'openfilm' && !avatar && !subtitles) {
+      subtitleWarning = '已关闭字幕：可编辑工程暂不支持无字幕，本次已自动改用标准成片。';
+    }
+    if (sourceMeta.render_mode === 'openfilm' && !avatar && subtitles) {
       const probe = await probeOpenFilm();
       if (probe.ok) {
         try {
-          this.patch(workspaceId, jobId, { status: 'running', progress: 5 });
+          this.patch(workspaceId, jobId, { status: 'running', progress: 5, stage: 'render', stage_label: '渲染画面' });
           const ofResult = await renderWithOpenFilm({
             workspaceId,
             jobId,
@@ -491,9 +815,10 @@ export class ProductionService implements OnModuleInit {
             srt: path.join(outDir, `${jobId}.srt`),
             onProgress: (p) => this.patch(workspaceId, jobId, {
               progress: Math.max(3, Math.min(99, Math.round(p))),
+              stage: 'render', stage_label: '渲染画面',
             }),
           });
-          const result: any = { ...ofResult };
+          const result: any = { ...ofResult, subtitles };
           if (modelUse) result.model_use = modelUse;
           if (segWarning) result.warnings = [...(result.warnings || []), segWarning];
           const jy = await this.exportJianyingDraft({
@@ -505,13 +830,16 @@ export class ProductionService implements OnModuleInit {
           fs.writeFileSync(path.join(workDir, 'result.json'), JSON.stringify(result, null, 2), 'utf8');
           this.patch(workspaceId, jobId, {
             status: 'success', progress: 100, result: JSON.stringify(result), error: '',
+            stage: 'done', stage_label: STAGE_LABEL.done,
           });
+          this.running.delete(jobId);
           this.logger.log(`production job ${jobId} success (openfilm): ${ofResult.film_dir}`);
           return;
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           this.logger.warn(`production job ${jobId} openfilm 失败，降级 legacy: ${msg}`);
-          this.patch(workspaceId, jobId, { progress: 3 });
+          if (this.isCancelled(jobId)) { this.running.delete(jobId); return; }
+          this.patch(workspaceId, jobId, { progress: 3, stage: 'voice', stage_label: STAGE_LABEL.voice });
           // 继续走下面的 legacy python 链路
         }
       } else {
@@ -539,6 +867,9 @@ export class ProductionService implements OnModuleInit {
       topic_id: sourceMeta.topic_id || undefined,
       // 成片环节勾选的技能（渲染层可读，当前 python 脚本忽略）
       skills: sourceMeta.skills ?? [],
+      // 字幕开关（渲染契约）：false 时 python 须跳过帧图正文烧录与 write_srt，
+      // 即 make_frame 不画 body_lines、且不产出 .srt；true/缺省保持原行为。
+      subtitles,
       // 渲染路线记录（降级到 legacy 时这里是 legacy，便于审计）
       render_mode: 'legacy',
       output: path.join(outDir, `${jobId}.mp4`),
@@ -548,7 +879,10 @@ export class ProductionService implements OnModuleInit {
     const specFile = path.join(workDir, 'job.json');
     fs.writeFileSync(specFile, JSON.stringify(jobSpec, null, 2), 'utf8');
 
-    this.patch(workspaceId, jobId, { status: 'running', progress: 3 });
+    if (this.isCancelled(jobId)) { this.running.delete(jobId); return; }
+    this.patch(workspaceId, jobId, {
+      status: 'running', progress: 3, stage: 'voice', stage_label: STAGE_LABEL.voice,
+    });
     const script = path.resolve(__dirname, '../../scripts/production_render.py');
     const python = process.env.PYTHON_BIN || '/usr/bin/python3';
     const child = spawn(python, [script, specFile], {
@@ -556,6 +890,8 @@ export class ProductionService implements OnModuleInit {
       env: { ...process.env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    const entry = this.running.get(jobId);
+    if (entry) entry.child = child;
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
     child.stdout.on('data', (chunk) => {
@@ -563,14 +899,21 @@ export class ProductionService implements OnModuleInit {
         const m = line.match(/PROGRESS:(\d+)/);
         if (m) {
           const p = Math.max(3, Math.min(99, Number(m[1])));
-          this.patch(workspaceId, jobId, { progress: p });
+          // python 流水线：6~72 逐段配音+分段渲染，72 后总装（拼接/字幕/成片）
+          const stage: ProductionStage = p >= 72 ? 'render' : 'voice';
+          this.patch(workspaceId, jobId, { progress: p, stage, stage_label: STAGE_LABEL[stage] });
         }
       }
     });
     child.on('error', (e) => {
-      this.patch(workspaceId, jobId, { status: 'failed', error: e.message, progress: 0 });
+      const cancelled = this.isCancelled(jobId);
+      this.running.delete(jobId);
+      if (!cancelled) this.failJob(workspaceId, jobId, e.message);
     });
     child.on('close', (code) => {
+      const cancelled = this.isCancelled(jobId);
+      this.running.delete(jobId);
+      if (cancelled) return; // cancel() 已置终态并退分，迟到回调不覆盖
       let result: any = null;
       try {
         const f = path.join(workDir, 'result.json');
@@ -580,9 +923,11 @@ export class ProductionService implements OnModuleInit {
       }
       // 字幕断句模型的使用记录 / 回落原因，跟着结果一起返回给任务卡
       if (result) {
+        result.subtitles = subtitles;
         if (modelUse) result.model_use = modelUse;
-        if (segWarning) {
-          result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), segWarning];
+        const extraWarnings = [segWarning, subtitleWarning].filter(Boolean);
+        if (extraWarnings.length) {
+          result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), ...extraWarnings];
         }
       }
       if (code === 0 && result?.status === 'success') {
@@ -594,16 +939,20 @@ export class ProductionService implements OnModuleInit {
             duration: Number(result.duration) || 0,
           });
           if (jy) Object.assign(result, jy);
-          else result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), '剪映草稿导出不可用（未安装 pyJianYingDraft），可直接下载 MP4 剪辑'];
+          else result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []),
+            subtitles
+              ? '剪映草稿导出不可用（未安装 pyJianYingDraft），可直接下载 MP4 剪辑'
+              : '已关闭字幕，未生成剪映草稿字幕轨，可直接下载 MP4 剪辑'];
           try { fs.writeFileSync(path.join(workDir, 'result.json'), JSON.stringify(result, null, 2), 'utf8'); } catch { /* ignore */ }
           this.patch(workspaceId, jobId, {
             status: 'success', progress: 100, result: JSON.stringify(result), error: '',
+            stage: 'done', stage_label: STAGE_LABEL.done,
           });
           this.logger.log(`production job ${jobId} success: ${result.output}`);
         })();
       } else {
         const msg = result?.error || stderr.trim().slice(-800) || `合成进程退出码 ${code}`;
-        this.patch(workspaceId, jobId, { status: 'failed', error: msg, progress: 0 });
+        this.failJob(workspaceId, jobId, msg);
         this.logger.error(`production job ${jobId} failed: ${msg}`);
       }
     });

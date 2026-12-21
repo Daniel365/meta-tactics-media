@@ -59,11 +59,63 @@ export class DigitalHumanService {
     return d;
   }
 
-  /** 形象图绝对路径；image_name 为空（还没传图）返回 '' */
-  imagePath(row: Pick<DigitalHumanRow, 'workspace_id' | 'image_name'>): string {
+  /** 形象图绝对路径；image_name 为空（还没传图）返回 ''。平台行带 image_path 时优先用它。 */
+  imagePath(row: Pick<DigitalHumanRow, 'workspace_id' | 'image_name'> & { image_path?: string }): string {
+    if (row.image_path) return row.image_path;
     const name = String(row.image_name ?? '').trim();
     if (!name) return '';
     return path.join(this.imageDir(row.workspace_id), path.basename(name));
+  }
+
+  /**
+   * 平台数字人形象图：运营维护图（data/digital-human/_platform/<external_id>.*）优先，
+   * 其次随包内置图（apps/api/assets/digital-human/<external_id>.png）。
+   * 有图 + 本地驱动可用 = 真能出片（形象合成），这是 status=available 的依据，
+   * 不是把维护中的条目改个名字假装可用。
+   */
+  platformImagePath(externalId: string): string {
+    const safe = String(externalId ?? '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+    if (!safe) return '';
+    const dirs = [
+      path.join(this.dir, '_platform'),
+      path.resolve(__dirname, '../../assets/digital-human'),
+    ];
+    for (const dir of dirs) {
+      for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
+        const p = path.join(dir, safe + ext);
+        if (fs.existsSync(p)) return p;
+      }
+    }
+    return '';
+  }
+
+  /** 平台行（gateway_assets 同步缓存）按 external_id 查；id 可带 gateway: 前缀 */
+  private platformRow(idOrExternal: string): any | null {
+    const ext = String(idOrExternal ?? '').trim().replace(/^gateway:/, '');
+    if (!ext) return null;
+    try {
+      return this.db.get<any>(
+        "SELECT * FROM gateway_assets WHERE kind='digital_human' AND external_id=?", ext,
+      ) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 平台数字人出片解析：本地形象合成链路（形象图 + TTS + 字幕 + 呼吸缩放/近似张嘴）。
+   * 网关缓存 status 可能是旧种子的 maintenance（同步默认手动、未必已刷新），
+   * 只要形象图在、本地驱动可用就真能出片，按可用处理；offline/stale 是运营下架，硬拦。
+   * 返回 row 形状与我的数字人一致，成片侧不用分支。
+   */
+  resolvePlatform(idOrExternal: string) {
+    const row = this.platformRow(idOrExternal);
+    if (!row) return null;
+    const status = String(row.status || 'maintenance');
+    const image = this.platformImagePath(row.external_id);
+    const driver = this.drivers.available('local');
+    const renderable = !!image && driver.ok && status !== 'offline' && status !== 'stale';
+    return { row, status, image, driver, renderable };
   }
 
   /* ------------------------------ 读 ------------------------------ */
@@ -88,6 +140,60 @@ export class DigitalHumanService {
       `SELECT * FROM digital_humans WHERE enabled=1 AND (workspace_id='' OR workspace_id=?) ORDER BY sort_order, created_at`,
       workspaceId || '',
     );
+  }
+
+  /**
+   * 平台数字人：网关供给，读 gateway_assets 同步缓存（kind=digital_human）。
+   * maintenance 也要列出并明示状态，不能过滤掉——否则用户以为没对接。
+   * 只排除 stale（网关目录已消失）。
+   */
+  platformList() {
+    const rows = this.db.all<any>(
+      `SELECT external_id, name, provider, capabilities_json, status, basic, preview_url, meta_json, synced_at
+       FROM gateway_assets
+       WHERE kind='digital_human' AND status<>'stale'
+       ORDER BY basic DESC, name`,
+    );
+    const parse = (s: any) => { try { return JSON.parse(s || '{}'); } catch { return {}; } };
+    const localDriver = this.drivers.available('local');
+    return rows.map((r) => {
+      const caps = parse(r.capabilities_json);
+      const meta = parse(r.meta_json);
+      const rawStatus = String(r.status || 'maintenance');
+      // 可用性以真实可出片为准：有形象图 + 本地形象合成驱动可用即可选（见 resolvePlatform）。
+      // 网关缓存的 maintenance 多是旧种子/未同步，不再据此把能出片的条目锁死；
+      // offline/stale（运营下架）仍然不可用并明示。
+      const image = this.platformImagePath(r.external_id);
+      const renderable = !!image && localDriver.ok && rawStatus !== 'offline' && rawStatus !== 'stale';
+      const available = renderable || rawStatus === 'available' || rawStatus === 'active';
+      return {
+        id: `gateway:${r.external_id}`,
+        external_id: r.external_id,
+        name: r.name,
+        provider: r.provider || '',
+        source: 'gateway',
+        status: available ? 'available' : rawStatus,
+        available,
+        basic: r.basic === 1 || r.basic === true,
+        preview_url: r.preview_url || caps.preview_url || meta.preview_url || '',
+        image_url: image ? `/digital-humans/platform/${r.external_id}/image` : '',
+        driver: 'local',
+        driver_available: localDriver.ok,
+        driver_reason: localDriver.ok ? '' : (localDriver.reason ?? ''),
+        gender: caps.gender || meta.gender || '',
+        description: caps.style || caps.description || meta.style || meta.description || '',
+        ratios: caps.ratios || meta.ratios || [],
+        drive_mode: renderable ? 'local_composite' : (caps.drive_mode || meta.drive_mode || ''),
+        note: renderable
+          ? '本地形象合成出片（形象图 + 配音 + 字幕 + 轻动效），非真口型驱动'
+          : !image
+            ? '平台形象图尚未配置，维护中，暂不可出片'
+            : !localDriver.ok
+              ? `本地驱动不可用：${localDriver.reason ?? '未知原因'}`
+              : (caps.note || meta.note || '维护中，暂不可出片'),
+        synced_at: r.synced_at || '',
+      };
+    });
   }
 
   /** 在给定作用域里按 id 找：先本工作台私有，再全局 */
@@ -172,6 +278,14 @@ export class DigitalHumanService {
     } catch (e) {
       this.logger.warn(`删除形象图失败: ${(e as Error).message}`);
     }
+  }
+
+  /** 条目归属：'' = 全局（平台）条目，null = 不存在。供控制器做全局写保护。 */
+  workspaceOf(id: string): string | null {
+    const row = this.db.get<{ workspace_id: string }>(
+      'SELECT workspace_id FROM digital_humans WHERE id=?', id,
+    );
+    return row ? String(row.workspace_id ?? '') : null;
   }
 
   create(workspaceId: string, body: any) {
@@ -357,8 +471,45 @@ export class DigitalHumanService {
    * 成片落库前调用。三关：存在 / 启用 / 已授权，外加驱动可用性。
    * 报错风格对齐 tts.assertEnabled：`xxx 不支持：a。可选：b / c`。
    */
-  assertUsable(workspaceId: string, id: string): DigitalHumanRow {
+  assertUsable(
+    workspaceId: string,
+    id: string,
+  ): DigitalHumanRow & { external_id?: string; image_path?: string } {
     const k = String(id ?? '').trim();
+    // 平台数字人（gateway:<external_id>，或裸 external_id）：走本地形象合成链路。
+    // 维护中拦截文案必须准确：下架/无图/驱动不可用分别说明，不笼统报「维护中」。
+    const platform = k.startsWith('gateway:') || !this.find(workspaceId, k)
+      ? this.resolvePlatform(k)
+      : null;
+    if (platform) {
+      const { row, status, image, driver, renderable } = platform;
+      if (status === 'stale' || status === 'offline') {
+        throw new BadRequestException(`平台数字人「${row.name}」已下架/维护中，请换一个数字人。`);
+      }
+      if (!image) {
+        throw new BadRequestException(`平台数字人「${row.name}」的形象图尚未配置，维护中，暂不可出片，请换一个数字人。`);
+      }
+      if (!driver.ok) {
+        throw new BadRequestException(`平台数字人「${row.name}」的本地驱动不可用：${driver.reason ?? '未知原因'}`);
+      }
+      if (!renderable) {
+        throw new BadRequestException(`平台数字人「${row.name}」维护中，暂不可出片，请换一个数字人。`);
+      }
+      const ts = now();
+      return {
+        id: `gateway:${row.external_id}`,
+        external_id: row.external_id,
+        workspace_id: '',
+        name: row.name,
+        gender: '', description: '',
+        image_name: path.basename(image), image_path: image,
+        image_w: 0, image_h: 0,
+        voice_key: '', driver: 'local',
+        consent: 1, consent_note: '平台内置形象', consent_at: ts,
+        enabled: 1, is_default: 0, sort_order: 0,
+        source: 'gateway', created_at: ts, updated_at: ts,
+      };
+    }
     const hit = this.find(workspaceId, k);
     if (!hit) {
       const available = this.listEnabled(workspaceId).map((v) => v.id);
@@ -384,6 +535,17 @@ export class DigitalHumanService {
       throw new BadRequestException(`数字人 ${hit.name} 的形象图丢失，请重新上传后再出片`);
     }
     return hit;
+  }
+
+  /** 平台数字人形象图（运营维护图优先，其次随包内置图） */
+  servePlatformImage(externalId: string, res: Response) {
+    const file = this.platformImagePath(externalId);
+    if (!file || !fs.existsSync(file)) throw new NotFoundException('平台数字人形象图不存在');
+    const ext = path.extname(file).toLowerCase();
+    res.setHeader('content-type', ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png');
+    res.setHeader('cache-control', 'private, max-age=300');
+    res.setHeader('content-length', String(fs.statSync(file).size));
+    fs.createReadStream(file).pipe(res);
   }
 
   /** 流式返回形象图（前端列表缩略图 + 驱动读取都用它） */

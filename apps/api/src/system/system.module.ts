@@ -7,6 +7,7 @@ import { VideoIntelModule } from '../video-intel/video-intel.module';
 import { BenchmarkModule } from '../benchmark/benchmark.module';
 import { AiModule } from '../common/ai.module';
 import { CollectModule } from '../collect/collect.module';
+import { AdminModule } from '../admin/admin.module';
 
 /**
  * @Global：ConfigService 被 AiService / UpstreamProxyService / ApifyDouyinAdapter
@@ -21,6 +22,7 @@ import { CollectModule } from '../collect/collect.module';
   imports: [
     // CollectModule 不依赖 SystemModule，直接 import 即可，无需 forwardRef
     CollectModule,
+    AdminModule,
     forwardRef(() => VideoIntelModule),
     forwardRef(() => BenchmarkModule),
     AiModule,

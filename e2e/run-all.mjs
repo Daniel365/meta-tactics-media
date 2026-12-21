@@ -19,6 +19,7 @@ const SUITES = [
   ['resolve-mgmt-spec.mjs', 'ego'],
   ['bugfix-three-spec.mjs', 'ego'],
   ['smoke.mjs', 'ego'],
+  ['pipeline-context-responsive.mjs', 'ego'],
   ['skill-ui-spec.mjs', 'ego'],
   ['hmr-spec.mjs', 'ego'],
   ['dock-interaction.mjs', 'ego'],

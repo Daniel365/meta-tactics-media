@@ -19,13 +19,13 @@ export class AuthController {
 
   /** 邮箱登录即注册 */
   @Post('email/login')
-  emailLogin(@Body() body: { email?: string; password?: string }, @Res({ passthrough: true }) res: any) {
+  emailLogin(@Body() body: { email?: string; password?: string; ref?: string }, @Res({ passthrough: true }) res: any) {
     return this.auth.emailLogin(body, res);
   }
 
   /** 微信登录即注册（演示：前端生成 code，服务端派生稳定 openid） */
   @Post('wechat/login')
-  wechatLogin(@Body() body: { code?: string }, @Res({ passthrough: true }) res: any) {
+  wechatLogin(@Body() body: { code?: string; ref?: string }, @Res({ passthrough: true }) res: any) {
     return this.auth.wechatLogin(body, res);
   }
 

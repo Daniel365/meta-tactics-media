@@ -208,6 +208,9 @@ const FACET_PAGE_SIZE = 200;
 
 const api = useApi();
 const workspace = useWorkspace();
+/** 素材库接口一律带当前工作台：切换/重建工作台时旧请求必须作废 */
+const wsId = computed(() => String(workspace.value?.id ?? ''));
+const libBase = (wid: string) => `/workspaces/${encodeURIComponent(wid)}/library`;
 const route = useRoute();
 const keyword = ref(String(route.query.q ?? ''));
 const filters = ref<LibraryFilters>({ sources: [], favorite: 'all', range: 'all', types: [] });
@@ -229,7 +232,7 @@ const page = ref(1);
 const pageSize = 24;
 const items = ref<LibraryItem[]>([]);
 const total = ref(0);
-const selectedIds = ref<number[]>([]);
+const selectedIds = ref<string[]>([]);
 const importOpen = ref(false);
 const busy = ref(false);
 const error = ref('');
@@ -327,7 +330,7 @@ const setLayout = (next: string) => {
   try { localStorage.setItem(LAYOUT_STORAGE_KEY, cardLayout.value); } catch { /* ignore storage failure */ }
 };
 
-const setSelected = (id: number, checked: boolean) => {
+const setSelected = (id: string, checked: boolean) => {
   const next = new Set(selectedIds.value);
   if (checked) next.add(id); else next.delete(id);
   selectedIds.value = [...next];
@@ -342,11 +345,17 @@ const togglePageSelection = () => {
   selectedIds.value = [...new Set([...selectedIds.value, ...pageIds])];
 };
 
+let facetSeq = 0;
 const loadFacets = async () => {
+  const wid = wsId.value;
+  const seq = ++facetSeq;
+  if (!wid) { facetItems.value = []; return; }
   try {
-    const res = await api.get<{ items: LibraryItem[]; total: number }>(`/library?page=1&pageSize=${FACET_PAGE_SIZE}`);
+    const res = await api.get<{ items: LibraryItem[]; total: number }>(`${libBase(wid)}?page=1&pageSize=${FACET_PAGE_SIZE}`);
+    if (seq !== facetSeq || wid !== wsId.value) return;
     facetItems.value = Array.isArray(res?.items) ? res.items : [];
   } catch {
+    if (seq !== facetSeq || wid !== wsId.value) return;
     facetItems.value = [];
   }
 };
@@ -359,6 +368,14 @@ let loadSeq = 0;
 
 const load = async () => {
   const seq = ++loadSeq;
+  const wid = wsId.value;
+  if (!wid) {
+    items.value = [];
+    total.value = 0;
+    busy.value = false;
+    error.value = '';
+    return;
+  }
   busy.value = true;
   error.value = '';
   try {
@@ -372,13 +389,13 @@ const load = async () => {
     if (filters.value.favorite !== 'all') params.set('favorite', filters.value.favorite);
     if (filters.value.range !== 'all') params.set('range', filters.value.range);
 
-    const res = await api.get<{ items: LibraryItem[]; total: number }>(`/library?${params}`);
-    if (seq !== loadSeq) return;
+    const res = await api.get<{ items: LibraryItem[]; total: number }>(`${libBase(wid)}?${params}`);
+    if (seq !== loadSeq || wid !== wsId.value) return;
     items.value = Array.isArray(res?.items) ? res.items : [];
     total.value = Number(res?.total ?? 0);
     selectedIds.value = selectedIds.value.filter((id) => items.value.some((i) => i.id === id));
   } catch (e: any) {
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq || wid !== wsId.value) return;
     error.value = e.message ?? '加载失败';
     items.value = [];
     total.value = 0;
@@ -401,8 +418,11 @@ const resetFilters = () => {
 };
 
 const toggleFavorite = async (item: LibraryItem) => {
+  const wid = wsId.value;
+  if (!wid) return;
   try {
-    const updated = await api.post(`/library/${item.id}/favorite`, {});
+    const updated = await api.post(`${libBase(wid)}/${encodeURIComponent(item.id)}/favorite`, {});
+    if (wid !== wsId.value) return;
     item.favorite = !!updated?.favorite;
     const facet = facetItems.value.find((i) => i.id === item.id);
     if (facet) facet.favorite = item.favorite;
@@ -410,16 +430,25 @@ const toggleFavorite = async (item: LibraryItem) => {
   } catch (e: any) { notify(e.message ?? '操作失败'); }
 };
 
-const remove = async (id: number) => {
-  try { await api.del(`/library/${id}`); notify('已删除'); await load(); await loadFacets(); }
-  catch (e: any) { notify(e.message ?? '删除失败'); }
+const remove = async (id: string) => {
+  const wid = wsId.value;
+  if (!wid) return;
+  try {
+    await api.del(`${libBase(wid)}/${encodeURIComponent(id)}`);
+    if (wid !== wsId.value) return;
+    notify('已删除');
+    await load();
+    await loadFacets();
+  } catch (e: any) { notify(e.message ?? '删除失败'); }
 };
 
 const batchRemove = async () => {
+  const wid = wsId.value;
   const ids = [...selectedIds.value];
-  if (!ids.length) return;
+  if (!wid || !ids.length) return;
   try {
-    for (const id of ids) await api.del(`/library/${id}`);
+    for (const id of ids) await api.del(`${libBase(wid)}/${encodeURIComponent(id)}`);
+    if (wid !== wsId.value) return;
     selectedIds.value = [];
     notify(`已删除 ${ids.length} 条素材`);
     await load();
@@ -435,8 +464,30 @@ onMounted(() => {
     }
     if (localStorage.getItem(LAYOUT_STORAGE_KEY) === 'horizontal') cardLayout.value = 'horizontal';
   } catch { /* ignore storage failure */ }
-  void load();
-  void loadFacets();
+  if (wsId.value) {
+    void load();
+    void loadFacets();
+  }
+});
+
+/** 工作台切换（含会话/账号切换后 workspace 异步就绪）：清掉上一台的一切内存态并重拉 */
+watch(wsId, (wid, prev) => {
+  if (wid === prev) return;
+  ++loadSeq;
+  ++facetSeq;
+  items.value = [];
+  facetItems.value = [];
+  total.value = 0;
+  selectedIds.value = [];
+  error.value = '';
+  busy.value = false;
+  page.value = 1;
+  previewOpen.value = false;
+  previewItems.value = [];
+  if (wid) {
+    void load();
+    void loadFacets();
+  }
 });
 
 /**

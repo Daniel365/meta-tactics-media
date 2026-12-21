@@ -1,34 +1,42 @@
 <template>
+  <!--
+    #15 标题裁切：抽屉头 description 原来过长，在 lg 宽度下容易被单行截断，
+    故缩短为一句；下方 tab 说明同理不再与 tab 挤同一行（见 tab 行注释）。
+  -->
   <SideDrawer
     :model-value="modelValue"
     title="导入素材"
-    description="去水印 / 链接 / 粘贴 / 本地文件 / 音视频，各路入库都会在下方留下一条提取记录。"
+    description="各路入库都会在下方留下一条提取记录。"
     size="lg"
     storage-key="library-import"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <div class="grid gap-3.5">
+    <div class="grid min-w-0 gap-3.5">
       <!--
         六个 tab（PRD §3.2）：前五个是入口，第六个是同一个记录列表的全量视图。
         记录不是第六个 tab 的私有物，而是各路共用的落库结果——所以五个入口 tab 下方
         都渲染同一个 IntakeRecordList，只是精简视图。
       -->
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
         <button
           v-for="t in tabs"
           :key="t.key"
           type="button"
-          class="rounded-full px-3 py-1 text-[12.5px] transition-colors"
+          class="max-w-full whitespace-normal break-words rounded-full px-3 py-1 text-left text-[12.5px] leading-snug transition-colors"
           :class="tab === t.key ? 'bg-foreground font-medium text-background' : 'border border-border bg-card text-muted-foreground hover:text-foreground'"
           :aria-pressed="tab === t.key"
           :data-intake-tab="t.key"
           @click="switchTab(t.key)"
         >{{ t.label }}</button>
-        <span class="ml-auto text-[10.5px] text-muted-foreground/80">{{ currentTab?.desc }}</span>
+        <!--
+          #15 根因：说明原来用 ml-auto 与六个 tab 挤同一行，只剩窄条宽度，
+          长说明被挤压/裁切。改占整行、正常换行，标题与说明都不再被截断。
+        -->
+        <span class="w-full min-w-0 basis-full break-words text-[11.5px] leading-relaxed text-muted-foreground">{{ currentTab?.desc }}</span>
       </div>
 
       <!-- ⓪ 解析视频去水印：贴链接 → 解析标题/封面/无水印直链 → 下载或直接入库 -->
-      <section v-if="tab === 'resolve'" class="grid gap-2">
+      <section v-if="tab === 'resolve'" class="grid min-w-0 gap-2">
         <VideoResolver
           :workspace-id="workspaceId"
           embed
@@ -38,7 +46,7 @@
       </section>
 
       <!-- ① 公开链接 -->
-      <section v-else-if="tab === 'url'" class="grid gap-2">
+      <section v-else-if="tab === 'url'" class="grid min-w-0 gap-2">
         <Label label="作品链接">
           <Textarea
             :model-value="urlText"
@@ -63,7 +71,7 @@
       </section>
 
       <!-- ② 粘贴文稿 -->
-      <section v-else-if="tab === 'text'" class="grid gap-2">
+      <section v-else-if="tab === 'text'" class="grid min-w-0 gap-2">
         <Label label="选题标题"><Input v-model="textForm.title" placeholder="例如：我用 3 个问题让 AI 一次写出能播的稿子" /></Label>
         <Label label="想法或完整文案">
           <Textarea
@@ -73,7 +81,7 @@
           />
         </Label>
         <div class="flex items-center justify-between">
-          <Label label="使用说明（可选）" class="flex-1">
+          <Label label="使用说明（可选）" class="min-w-0 flex-1">
             <Input v-model="textForm.note" placeholder="例如：口播改写 / 作为选题参考" />
           </Label>
           <span class="ml-3 shrink-0 self-end font-mono text-[10.5px]" :class="textChars > TEXT_MAX ? 'text-destructive' : 'text-muted-foreground'">
@@ -90,12 +98,12 @@
       </section>
 
       <!-- ③ 本地文稿：前端读文本，后端只收文本（2MB 上限两端都判） -->
-      <section v-else-if="tab === 'file'" class="grid gap-2">
+      <section v-else-if="tab === 'file'" class="grid min-w-0 gap-2">
         <Label label="导入本地 TXT / Markdown 素材">
           <input
             type="file"
             accept=".txt,.md,.markdown,text/plain,text/markdown"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-[12px] text-foreground file:mr-2 file:rounded-md file:border-0 file:bg-secondary file:px-2 file:py-1 file:text-[11.5px] file:text-secondary-foreground"
+            class="w-full min-w-0 max-w-full rounded-lg border border-input bg-background px-3 py-2 text-[12px] text-foreground file:mr-2 file:rounded-md file:border-0 file:bg-secondary file:px-2 file:py-1 file:text-[11.5px] file:text-secondary-foreground"
             data-intake-file
             @change="onFilePick"
           />
@@ -117,12 +125,12 @@
       </section>
 
       <!-- ④ 上传音视频：multipart → 后端临时文件 → job 转写 -->
-      <section v-else-if="tab === 'media'" class="grid gap-2">
+      <section v-else-if="tab === 'media'" class="grid min-w-0 gap-2">
         <Label label="原视频或音频文件">
           <input
             type="file"
             accept=".mp4,.mov,.m4v,.mkv,.webm,.mp3,.m4a,.wav,.ogg,.aac,.flac"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-[12px] text-foreground file:mr-2 file:rounded-md file:border-0 file:bg-secondary file:px-2 file:py-1 file:text-[11.5px] file:text-secondary-foreground"
+            class="w-full min-w-0 max-w-full rounded-lg border border-input bg-background px-3 py-2 text-[12px] text-foreground file:mr-2 file:rounded-md file:border-0 file:bg-secondary file:px-2 file:py-1 file:text-[11.5px] file:text-secondary-foreground"
             data-intake-media
             @change="onMediaPick"
           />
@@ -137,7 +145,7 @@
             <Mic class="h-3.5 w-3.5" />{{ busy ? '上传中…' : '开始转写' }}
           </Button>
           <Button size="sm" :disabled="busy || !mediaFile" @click="resetMedia">清空</Button>
-          <span v-if="mediaFile" class="font-mono text-[10.5px] text-muted-foreground">
+          <span v-if="mediaFile" class="min-w-0 break-all font-mono text-[10.5px] leading-relaxed text-muted-foreground">
             {{ mediaFile.name }} · {{ (mediaFile.size / 1024 / 1024).toFixed(1) }} MB
           </span>
           <span v-if="mediaError" class="text-[11.5px] text-destructive">{{ mediaError }}</span>
@@ -147,15 +155,16 @@
         </p>
       </section>
 
-      <!-- ⑤ 提取记录：全量视图 -->
-      <IntakeRecordList
-        v-if="workspaceId"
-        :key="`records-${tab}`"
-        :workspace-id="workspaceId"
-        :full="tab === 'records'"
-        @open="openRecord"
-        @changed="emit('imported')"
-      />
+      <!-- ⑤ 提取记录：全量视图（min-w-0 让长标题在抽屉内截断/换行，不撑破抽屉宽度） -->
+      <div v-if="workspaceId" class="min-w-0">
+        <IntakeRecordList
+          :key="`records-${tab}`"
+          :workspace-id="workspaceId"
+          :full="tab === 'records'"
+          @open="openRecord"
+          @changed="emit('imported')"
+        />
+      </div>
     </div>
 
     <template #footer>

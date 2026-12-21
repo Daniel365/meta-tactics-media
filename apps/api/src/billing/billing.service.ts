@@ -1,28 +1,139 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
 import { StorageService, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '../storage/storage.service';
-import { PRICES, isMember, quote } from '../common/pricing';
-import { randomUUID } from 'node:crypto';
+import { PRICES, MEMBER_PRICE, MEMBER_DIGITAL_HUMAN_PRICE, isMember } from '../common/pricing';
+import {
+  EntitlementError, consumeQuota, evaluateBenefitsCore, quoteForUser,
+  redeemCouponCore, refundQuota,
+} from '../common/entitlements';
+import { DynamicConfigService } from '../config-center/dynamic-config.service';
+import { ReferralService } from '../referral/referral.service';
+import { PaymentService } from '../payment/payment.service';
+import { DomainEventsService } from '../common/domain-events';
+import { randomUUID, randomBytes } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
 
-@Injectable()
-export class BillingService {
-  constructor(private readonly db: StorageService) {}
+export type OrderStatus =
+  | 'pending'
+  | 'paid'
+  | 'refunding'
+  | 'refunded'
+  | 'partial_refunded'
+  | 'closed'
+  | 'failed';
 
-  balance() {
-    return this.db.get('SELECT * FROM balances WHERE user_id = ?', DEMO_USER_ID) ?? {
-      credits: 0,
-      member_sku: null,
-      member_expires_at: null,
-    };
+/**
+ * 积分/订单组件。
+ *
+ * - 全部按真实登录用户计费（controller 用 AuthService.requireUserId 解析），
+ *   不再硬编码演示账号；内部 charge/refund 按工作台 owner 归属扣分，
+ *   旧调用方（成稿/封面/成片）无需改签名。
+ * - 订单是支付事实源：建单快照商品与邀请人，支付成功履约事务内
+ *   加积分/开通会员/计佣，重复回调与查单补单幂等。
+ * - 渠道下单走支付组件适配器；无商户参数时渠道不可用，
+ *   仅开发模式开关 payment.mock_enabled 打开时保留模拟支付。
+ */
+@Injectable()
+export class BillingService implements OnModuleInit {
+  private readonly logger = new Logger(BillingService.name);
+
+  constructor(
+    private readonly db: StorageService,
+    @Optional() private readonly config?: DynamicConfigService,
+    @Optional() private readonly referral?: ReferralService,
+    @Optional() private readonly payment?: PaymentService,
+    @Optional() private readonly events?: DomainEventsService,
+  ) {}
+
+  onModuleInit() {
+    // 支付回调验签通过后发 order.paid，这里订阅做履约（与查单补单共用幂等入口）
+    this.events?.on('order.paid', (p) => {
+      try {
+        this.fulfillByOrderNo(String(p.orderNo ?? ''), Number(p.paidFen ?? 0), String(p.channel ?? ''), p.tradeNo);
+      } catch (e) {
+        this.logger.error(`order.paid fulfill failed: ${(e as Error).message}`);
+        throw e;
+      }
+    });
   }
 
+  /* ---------------- 账户 ---------------- */
+
+  balance(userId: string = DEMO_USER_ID) {
+    return (
+      this.db.get('SELECT * FROM balances WHERE user_id = ?', userId) ?? {
+        user_id: userId,
+        credits: 0,
+        member_sku: null,
+        member_expires_at: null,
+      }
+    );
+  }
+
+  private ensureBalance(userId: string) {
+    const bal = this.balance(userId);
+    if (!this.db.get('SELECT user_id FROM balances WHERE user_id = ?', userId)) {
+      this.db.run('INSERT INTO balances (user_id,credits) VALUES (?,0)', userId);
+    }
+    return bal;
+  }
+
+  isMemberUser(userId: string): boolean {
+    const bal = this.balance(userId);
+    return isMember({ sku: bal.member_sku, expires_at: bal.member_expires_at });
+  }
+
+  /** 工作台 owner（内部扣分归属）；演示工作台归演示账号 */
+  ownerOfWorkspace(workspaceId?: string): string {
+    if (!workspaceId || workspaceId === DEMO_WORKSPACE_ID) return DEMO_USER_ID;
+    const row =
+      this.db.get(
+        "SELECT user_id FROM members WHERE workspace_id=? AND role='owner' ORDER BY rowid LIMIT 1",
+        workspaceId,
+      ) ?? this.db.get('SELECT owner_id AS user_id FROM workspaces WHERE id=?', workspaceId);
+    return row?.user_id ?? '';
+  }
+
+  balanceForWorkspace(workspaceId?: string) {
+    const owner = this.ownerOfWorkspace(workspaceId);
+    return this.balance(owner || DEMO_USER_ID);
+  }
+
+  mockPaymentEnabled(): boolean {
+    if (process.env.PAYMENT_MOCK === '1') return true;
+    try {
+      return this.config?.getBool('payment.mock_enabled') ?? false;
+    } catch {
+      return false;
+    }
+  }
+
+  private orderTimeoutMinutes(): number {
+    const n = this.config?.getNumber('payment.order_timeout_minutes') ?? 30;
+    return Number.isFinite(n) && n > 0 ? n : 30;
+  }
+
+  /* ---------------- 快照 / 报价 ---------------- */
+
   /** GET /api/billing */
-  snapshot(workspaceId?: string) {
-    const bal = this.balance();
+  snapshot(userId: string, workspaceId?: string) {
+    this.expireStaleOrders(userId);
+    const bal = this.ensureBalance(userId);
+    const memberActive = isMember({ sku: bal.member_sku, expires_at: bal.member_expires_at });
+    const memberProduct = bal.member_sku
+      ? this.db.get('SELECT label FROM products WHERE sku = ?', bal.member_sku)
+      : null;
     const member = bal.member_sku
-      ? { sku: bal.member_sku, expires_at: bal.member_expires_at }
+      ? { sku: bal.member_sku, label: memberProduct?.label ?? bal.member_sku, expires_at: bal.member_expires_at, active: memberActive }
       : null;
     const products = this.db
       .all('SELECT * FROM products WHERE enabled = 1 ORDER BY sort_order')
@@ -38,184 +149,675 @@ export class BillingService {
         badge: p.badge,
         highlight: !!p.highlight,
       }));
-    // 流水按工作台隔离：积分余额是全局的，但「这笔账记在哪个台」要分开看
-    const ws = workspaceId || DEMO_WORKSPACE_ID;
-    const ledger = this.db
-      .all(
-        'SELECT kind, reference, label, delta, balance_after, created_at FROM ledger WHERE user_id = ? AND workspace_id = ? ORDER BY created_at DESC LIMIT 50',
-        DEMO_USER_ID,
-        ws,
-      )
-      .map((l) => ({
-        kind: l.kind,
-        reference: l.reference,
-        label: l.label,
-        delta: l.delta,
-        balance_after: l.balance_after,
-        created_at: l.created_at,
-      }));
+    const ledger = this.ledger(userId, undefined, workspaceId).slice(0, 50);
+    const channels = this.payment?.availableChannels() ?? (this.mockPaymentEnabled() ? [{ channel: 'mock', label: '开发模拟支付（开发模式）' }] : []);
     const today = new Date().toISOString().slice(0, 10);
+    const benefits = this.benefitState(userId);
+    const dynamicPrices: Record<string, number> = { ...PRICES };
+    for (const [k, v] of Object.entries(benefits.prices)) {
+      if (v.base_price !== null) dynamicPrices[k] = v.base_price;
+    }
     return {
       enabled: true,
-      mode: 'wechat',
+      mode: channels.some((c: any) => c.channel === 'wechat') ? 'wechat' : channels[0]?.channel ?? 'none',
       balance: bal.credits,
       member,
+      is_member: memberActive,
       daily: { date: today, used: 0, limit: 5, active: true, eligible: true },
       products,
       catalog_revision: 1,
-      prices: PRICES,
+      // 价格读扣分表（后台改价即时生效），无行回落种子价
+      prices: dynamicPrices,
+      member_prices: {
+        writing: benefits.prices.writing?.member_price ?? MEMBER_PRICE,
+        digital_human: benefits.prices.digital_human?.member_price ?? MEMBER_DIGITAL_HUMAN_PRICE,
+      },
+      feature_prices: benefits.prices,
+      feature_access: benefits.feature_access,
+      quotas: benefits.quotas,
+      daily_quota: benefits.daily_quota,
+      redeem_enabled: this.redeemEnabled(),
+      digital_human_billing_mode: this.digitalBillingMode(),
       ledger,
+      orders: this.listOrders(userId).slice(0, 20),
       pending: [] as any[],
       trial: null,
-      payment_ready: true,
+      payment_channels: channels,
+      mock_payment: this.mockPaymentEnabled(),
+      payment_ready: channels.length > 0,
     };
   }
 
-  quote(body: { kind: string; params?: any }) {
-    const member = isMember({
-      sku: this.balance().member_sku,
-      expires_at: this.balance().member_expires_at,
+  /** 报价与扣分同源：扣分表 + 权益求值 + 旗舰档位系数（params.scene/model_external_id 可选） */
+  quote(userId: string, body: { kind: string; params?: any }) {
+    const params = body.params ?? {};
+    return quoteForUser(this.db, userId, body.kind, params, {
+      scene: params.scene ? String(params.scene) : undefined,
+      modelExternalId: params.model_external_id ?? params.model ?? null,
     });
-    return quote(body.kind, body.params ?? {}, member);
   }
 
-  createOrder(body: { sku: string; catalog_revision?: number }) {
-    const product = this.db.get('SELECT * FROM products WHERE sku = ? AND enabled = 1', body.sku);
+  /* ---------------- 权益 / 额度 / 兑换码 ---------------- */
+
+  private configNumber(key: string, fallback: number): number {
+    try {
+      const n = this.config?.getNumber(key);
+      return Number.isFinite(n) && (n as number) >= 0 ? (n as number) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** 权益求值（扣分表有效价 + feature_access 全库 + 月额度剩余），配置额度作会员/非会员兜底 */
+  benefitState(userId: string) {
+    return evaluateBenefitsCore(this.db, userId, {
+      memberQuota: {
+        digital_human_minutes: this.configNumber('membership.digital_human_monthly_minutes', 60),
+        tts_chars: this.configNumber('membership.tts_monthly_chars', 50_000),
+      },
+      nonmemberQuota: {
+        digital_human_minutes: this.configNumber('membership.nonmember_digital_human_monthly_minutes', 5),
+        tts_chars: this.configNumber('membership.nonmember_tts_monthly_chars', 5_000),
+      },
+    });
+  }
+
+  /** quota（默认，月额度制）/ credits（切回 15/18 积分制，读扣分表） */
+  digitalBillingMode(): 'quota' | 'credits' {
+    try {
+      return this.config?.getString('feature.digital_human_billing_mode') === 'credits'
+        ? 'credits'
+        : 'quota';
+    } catch {
+      return 'quota';
+    }
+  }
+
+  redeemEnabled(): boolean {
+    try {
+      return this.config?.getBool('feature.redeem_enabled') ?? true;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * 扣数字人/TTS 月额度（同一 reference 幂等）。先校验两项都够再扣，
+   * 第二项失败时退回第一项，避免半扣。超额抛 402 带剩余量。
+   */
+  consumeProductionQuota(userId: string, reference: string, minutes: number, ttsChars: number) {
+    const state = this.benefitState(userId);
+    const charged: string[] = [];
+    try {
+      const dh = consumeQuota(this.db, {
+        userId, quotaKey: 'digital_human_minutes', amount: minutes,
+        limit: state.quotas.digital_human_minutes.limit, reference, label: '数字人口播成片',
+      });
+      if (minutes > 0) charged.push('digital_human_minutes');
+      const tts = consumeQuota(this.db, {
+        userId, quotaKey: 'tts_chars', amount: ttsChars,
+        limit: state.quotas.tts_chars.limit, reference, label: '数字人口播配音',
+      });
+      return { digital_human_minutes: dh, tts_chars: tts, quotas: this.benefitState(userId).quotas };
+    } catch (e) {
+      if (charged.length) refundQuota(this.db, reference);
+      if (e instanceof EntitlementError) {
+        const err: any = new BadRequestException(e.message);
+        err.status = e.status;
+        err.response = { statusCode: e.status, code: e.code, message: e.message };
+        throw err;
+      }
+      throw e;
+    }
+  }
+
+  /** 失败/取消退额度（幂等，reference = 成片任务 id） */
+  refundProductionQuota(reference: string) {
+    return refundQuota(this.db, reference);
+  }
+
+  private redeemAttempts = new Map<string, number[]>();
+
+  /** 兑换码限频：单用户 10 分钟内尝试上限（配置 security.coupon_redeem_max_attempts，默认 10） */
+  private assertRedeemRate(userId: string) {
+    const max = Math.max(1, Math.floor(this.configNumber('security.coupon_redeem_max_attempts', 10)));
+    const cutoff = Date.now() - 10 * 60_000;
+    const list = (this.redeemAttempts.get(userId) ?? []).filter((t) => t > cutoff);
+    if (list.length >= max) {
+      const err: any = new BadRequestException('兑换尝试过于频繁，请 10 分钟后再试');
+      err.status = 429;
+      err.response = { statusCode: 429, code: 'COUPON_RATE_LIMITED', message: '兑换尝试过于频繁，请 10 分钟后再试' };
+      throw err;
+    }
+    list.push(Date.now());
+    this.redeemAttempts.set(userId, list);
+  }
+
+  /**
+   * 用户侧兑换码兑换：鉴权在 controller，幂等/状态校验/入账在 redeemCouponCore。
+   * 发积分或会员天数 + ledger 快照；同码同人重复兑换不重复发放。
+   */
+  redeemCoupon(userId: string, body: { code?: string }) {
+    if (!this.redeemEnabled()) throw new BadRequestException('兑换码功能暂未开启');
+    this.assertRedeemRate(userId);
+    let defaultSku = 'creator';
+    try {
+      defaultSku = this.config?.getString('membership.coupon_default_sku') || 'creator';
+    } catch { /* 配置未就绪用默认 */ }
+    try {
+      const result = redeemCouponCore(this.db, userId, String(body?.code ?? ''), {
+        defaultMemberSku: defaultSku,
+      });
+      return { ...result, quotas: this.benefitState(userId).quotas };
+    } catch (e) {
+      if (e instanceof EntitlementError) {
+        const err: any = new BadRequestException(e.message);
+        err.status = e.status;
+        err.response = { statusCode: e.status, code: e.code, message: e.message };
+        throw err;
+      }
+      throw e;
+    }
+  }
+
+  /* ---------------- 订单 ---------------- */
+
+  private newOrderNo(): string {
+    const d = new Date();
+    const stamp =
+      `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}` +
+      `${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
+    return `MD${stamp}${randomBytes(4).toString('hex').toUpperCase()}`;
+  }
+
+  createOrder(userId: string, body: { sku: string; workspace_id?: string; catalog_revision?: number; expected_amount_fen?: number; idempotency_key?: string }) {
+    const product = this.db.get('SELECT * FROM products WHERE sku = ? AND enabled = 1', body?.sku);
     if (!product) throw new NotFoundException('套餐不存在');
+    // 不信任前端金额：只核对，实际金额永远取套餐表并锁定快照
+    if (body?.expected_amount_fen !== undefined && body?.expected_amount_fen !== null
+        && Math.round(Number(body.expected_amount_fen)) !== product.amount_fen) {
+      const err: any = new BadRequestException(
+        `价格已变化：页面显示 ${Math.round(Number(body.expected_amount_fen))} 分，当前定价 ${product.amount_fen} 分，请刷新确认后再下单`,
+      );
+      err.status = 409;
+      err.response = { statusCode: 409, code: 'PRICE_CHANGED', message: err.message };
+      throw err;
+    }
+    // 下单幂等：同幂等键返回既有订单，不重复建单
+    const idem = String(body?.idempotency_key ?? '').trim().slice(0, 80);
+    if (idem) {
+      const existing = this.db.get(
+        "SELECT * FROM orders WHERE user_id=? AND snapshot_json LIKE ? ORDER BY created_at DESC LIMIT 1",
+        userId, `%"idempotency_key":"${idem}"%`,
+      );
+      if (existing) {
+        return {
+          id: existing.id, order_no: existing.order_no ?? existing.id, sku: existing.sku,
+          source: existing.source, amount: existing.amount_fen, credits: existing.credits,
+          status: existing.status, expires_at: existing.expires_at,
+          payment_channels: this.payment?.availableChannels() ?? [],
+          mock_payment: this.mockPaymentEnabled(), idempotent_replay: true,
+        };
+      }
+    }
+    this.expireStaleOrders(userId);
     const id = uid();
+    const orderNo = this.newOrderNo();
+    const source = product.kind === 'membership' ? 'membership' : 'credits_topup';
+    const rel = this.db.get('SELECT inviter_id FROM referrals WHERE invitee_id = ?', userId);
+    const expiresAt = new Date(Date.now() + this.orderTimeoutMinutes() * 60_000).toISOString();
+    const snapshot = {
+      sku: product.sku,
+      kind: product.kind,
+      label: product.label,
+      amount_fen: product.amount_fen,
+      credits: product.credits,
+      days: product.days,
+      idempotency_key: idem || undefined,
+    };
     this.db.run(
-      'INSERT INTO orders (id,user_id,sku,amount_fen,credits,status,created_at) VALUES (?,?,?,?,?,?,?)',
+      `INSERT INTO orders
+        (id,user_id,sku,amount_fen,credits,status,created_at,order_no,source,type,payable_fen,discount_fen,refund_fen,inviter_id,snapshot_json,workspace_id,expires_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       id,
-      DEMO_USER_ID,
+      userId,
       product.sku,
       product.amount_fen,
       product.credits,
       'pending',
       now(),
+      orderNo,
+      source,
+      'normal',
+      product.amount_fen,
+      0,
+      0,
+      rel?.inviter_id ?? null,
+      JSON.stringify(snapshot),
+      body?.workspace_id ?? null,
+      expiresAt,
     );
     return {
       id,
+      order_no: orderNo,
       sku: product.sku,
+      source,
       amount: product.amount_fen,
       credits: product.credits,
-      status: 'pending',
-      pay_url: null,
-      mock: true,
+      status: 'pending' as OrderStatus,
+      expires_at: expiresAt,
+      payment_channels: this.payment?.availableChannels() ?? [],
+      mock_payment: this.mockPaymentEnabled(),
     };
   }
 
-  orderStatus(id: string) {
-    const order = this.db.get('SELECT * FROM orders WHERE id = ?', id);
+  private serializeOrder(o: any) {
+    return {
+      id: o.id,
+      order_no: o.order_no ?? o.id,
+      sku: o.sku,
+      source: o.source ?? (o.sku ? 'credits_topup' : null),
+      type: o.type ?? 'normal',
+      amount: o.amount_fen,
+      payable_fen: o.payable_fen ?? o.amount_fen,
+      paid_fen: o.paid_fen ?? null,
+      refund_fen: o.refund_fen ?? 0,
+      credits: o.credits,
+      status: o.status as OrderStatus,
+      channel: o.channel ?? null,
+      channel_trade_no: o.channel_trade_no ?? null,
+      created_at: o.created_at,
+      paid_at: o.paid_at,
+      closed_at: o.closed_at ?? null,
+      expires_at: o.expires_at ?? null,
+    };
+  }
+
+  listOrders(userId: string) {
+    this.expireStaleOrders(userId);
+    return this.db
+      .all('SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 100', userId)
+      .map((o) => this.serializeOrder(o));
+  }
+
+  /** 超时关单（惰性执行：读订单/建单时扫，另可由定时任务调 expireStaleOrders() 全量） */
+  expireStaleOrders(userId?: string) {
+    try {
+      const sql = userId
+        ? "UPDATE orders SET status='closed', closed_at=? WHERE user_id=? AND status='pending' AND expires_at IS NOT NULL AND expires_at <= ?"
+        : "UPDATE orders SET status='closed', closed_at=? WHERE status='pending' AND expires_at IS NOT NULL AND expires_at <= ?";
+      if (userId) this.db.run(sql, now(), userId, now());
+      else this.db.run(sql, now(), now());
+    } catch {
+      /* 老库未补列时不阻塞主流程 */
+    }
+  }
+
+  private ownedOrder(userId: string, id: string) {
+    const order = this.db.get('SELECT * FROM orders WHERE id = ? OR order_no = ?', id, id);
     if (!order) throw new NotFoundException('订单不存在');
+    if (order.user_id !== userId) throw new ForbiddenException('无权访问该订单');
     return order;
   }
 
-  /** 模拟支付成功：加积分 / 开通会员 / 生成返佣 */
-  payOrder(id: string) {
-    const order = this.db.get('SELECT * FROM orders WHERE id = ?', id);
+  /**
+   * 查单：归属校验 + 惰性关单；pending 且已选渠道时向渠道查单补单
+   * （回调丢失兜底），渠道确认已付则走同一履约入口。
+   */
+  async orderStatus(userId: string, id: string) {
+    this.expireStaleOrders(userId);
+    let order = this.ownedOrder(userId, id);
+    if (order.status === 'pending' && order.channel && order.channel !== 'mock' && this.payment) {
+      try {
+        const q = await this.payment.adapterFor(order.channel).queryPayment(order.order_no ?? order.id);
+        if (q.status === 'paid') {
+          this.fulfillPaidOrder(order, q.paidFen ?? order.payable_fen ?? order.amount_fen, order.channel, q.tradeNo);
+          order = this.ownedOrder(userId, id);
+        } else if (q.status === 'closed' || q.status === 'failed') {
+          this.db.run('UPDATE orders SET status=?, closed_at=? WHERE id=?', q.status, now(), order.id);
+          order = this.ownedOrder(userId, id);
+        }
+      } catch (e) {
+        this.logger.warn(`query channel order failed: ${(e as Error).message}`);
+      }
+    }
+    return this.serializeOrder(order);
+  }
+
+  /**
+   * 收银台下单：选渠道 → 适配器下单返回二维码/跳转参数。
+   * mock 渠道仅开发模式开关开启时可用，明确标注不产生真实扣款。
+   */
+  async payOrder(userId: string, id: string, body: { channel?: string } = {}) {
+    this.expireStaleOrders(userId);
+    const order = this.ownedOrder(userId, id);
+    if (order.status === 'paid') return { ok: true, already: true, status: 'paid', order_no: order.order_no ?? order.id };
+    if (order.status !== 'pending') throw new BadRequestException(`订单状态为 ${order.status}，不能支付`);
+    const channel = String(body?.channel ?? '').trim() || (this.mockPaymentEnabled() ? 'mock' : '');
+    if (!channel) throw new BadRequestException('支付渠道尚未配置，请联系管理员');
+    const snapshot = this.parseSnapshot(order);
+
+    if (channel === 'mock') {
+      if (!this.mockPaymentEnabled()) throw new BadRequestException('模拟支付未开启（开发模式开关 payment.mock_enabled）');
+      this.db.run('UPDATE orders SET channel=? WHERE id=?', 'mock', order.id);
+      const fresh = this.ownedOrder(userId, id);
+      this.fulfillPaidOrder(fresh, fresh.payable_fen ?? fresh.amount_fen, 'mock', `mock_${fresh.order_no ?? fresh.id}`);
+      return { ok: true, mode: 'mock', status: 'paid', order_no: order.order_no ?? order.id, amount: order.amount_fen };
+    }
+
+    if (!this.payment) throw new BadRequestException('支付组件未就绪');
+    const adapter = this.payment.adapterFor(channel as 'wechat' | 'alipay');
+    if (!adapter.isConfigured()) throw new BadRequestException('该支付渠道尚未配置商户参数');
+    this.db.run('UPDATE orders SET channel=? WHERE id=?', channel, order.id);
+    const result = await adapter.createPayment({
+      orderNo: order.order_no ?? order.id,
+      amountFen: order.payable_fen ?? order.amount_fen,
+      subject: snapshot.label ?? order.sku,
+      description: snapshot.label ?? order.sku,
+    });
+    return {
+      ok: true,
+      mode: result.mode,
+      channel,
+      code_url: result.codeUrl ?? null,
+      redirect_url: result.redirectUrl ?? null,
+      status: 'pending',
+      order_no: order.order_no ?? order.id,
+      amount: order.amount_fen,
+      expires_at: order.expires_at ?? null,
+    };
+  }
+
+  private parseSnapshot(order: any): any {
+    try {
+      return JSON.parse(order.snapshot_json || '{}');
+    } catch {
+      return {};
+    }
+  }
+
+  /** 回调/查单入口：按订单号履约（金额核对在 fulfillPaidOrder 内） */
+  fulfillByOrderNo(orderNo: string, paidFen: number, channel: string, tradeNo?: string) {
+    const order = this.db.get('SELECT * FROM orders WHERE order_no = ? OR id = ?', orderNo, orderNo);
     if (!order) throw new NotFoundException('订单不存在');
-    if (order.status === 'paid') return { ok: true, already: true };
+    return this.fulfillPaidOrder(order, paidFen, channel, tradeNo);
+  }
+
+  /**
+   * 支付成功履约（幂等，单事务）：
+   * 订单置 paid + 加积分 + 会员顺延/开通 + 账本 + 邀请计佣。
+   * 已履约订单重复调用直接返回，不重复入账。
+   */
+  fulfillPaidOrder(order: any, paidFen: number, channel: string, tradeNo?: string) {
+    if (order.status === 'paid' && order.fulfilled_at) return { ok: true, already: true };
+    if (order.status === 'closed' || order.status === 'failed') {
+      throw new BadRequestException(`订单已${order.status === 'closed' ? '关单' : '失败'}，不能履约`);
+    }
+    const payable = order.payable_fen ?? order.amount_fen;
+    if (paidFen < payable) {
+      throw new BadRequestException(`支付金额不符：应付 ${payable} 分，实付 ${paidFen} 分`);
+    }
+    const snapshot = this.parseSnapshot(order);
     const product = this.db.get('SELECT * FROM products WHERE sku = ?', order.sku);
-    const bal = this.balance();
+    const kind = snapshot.kind ?? product?.kind;
+    const days = snapshot.days ?? product?.days ?? 0;
+    const label = snapshot.label ?? product?.label ?? order.sku;
+    const userId = order.user_id;
+    const ts = now();
     this.db.tx(() => {
+      // 事务内复核状态，防并发回调双入账
+      const fresh = this.db.get('SELECT * FROM orders WHERE id = ?', order.id);
+      if (fresh.status === 'paid' && fresh.fulfilled_at) return;
+      this.ensureBalance(userId);
+      const bal = this.balance(userId);
       const next = bal.credits + order.credits;
       let sku = bal.member_sku;
       let exp = bal.member_expires_at;
-      if (product.kind === 'membership') {
+      let started = bal.member_started_at ?? null;
+      if (kind === 'membership' && days > 0) {
         const base = exp && new Date(exp).getTime() > Date.now() ? new Date(exp) : new Date();
-        base.setDate(base.getDate() + product.days);
-        sku = product.sku;
+        if (!exp || new Date(exp).getTime() <= Date.now()) started = ts;
+        base.setDate(base.getDate() + days);
+        sku = order.sku;
         exp = base.toISOString();
+        this.db.run(
+          'INSERT INTO membership_history (id,user_id,sku,order_id,started_at,expires_at,source,created_at) VALUES (?,?,?,?,?,?,?,?)',
+          uid(), userId, order.sku, order.id, ts, exp, order.source ?? 'membership', ts,
+        );
       }
       this.db.run(
-        'UPDATE balances SET credits=?, member_sku=?, member_expires_at=? WHERE user_id=?',
-        next,
-        sku,
-        exp,
-        DEMO_USER_ID,
+        'UPDATE balances SET credits=?, member_sku=?, member_expires_at=?, member_started_at=?, total_topup=COALESCE(total_topup,0)+? WHERE user_id=?',
+        next, sku, exp, started, order.credits, userId,
       );
-      this.db.run('UPDATE orders SET status=?, paid_at=? WHERE id=?', 'paid', now(), id);
+      this.db.run(
+        'UPDATE orders SET status=?, paid_at=?, paid_fen=?, channel=?, channel_trade_no=?, fulfilled_at=? WHERE id=?',
+        'paid', ts, paidFen, channel || fresh.channel, tradeNo ?? fresh.channel_trade_no, ts, order.id,
+      );
       this.db.run(
         'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
         uid(),
-        DEMO_USER_ID,
-        DEMO_WORKSPACE_ID,
-        product.kind === 'membership' ? 'membership' : 'topup',
-        order.sku,
-        `${product.label} 到账 ${order.credits} 积分`,
+        userId,
+        order.workspace_id ?? '',
+        kind === 'membership' ? 'membership' : 'topup',
+        order.order_no ?? order.sku,
+        `${label} 到账 ${order.credits} 积分`,
         order.credits,
         next,
-        now(),
+        ts,
       );
+      // 邀请计佣（同事务，accrue 内部按订单幂等）
+      try {
+        this.referral?.accrue(userId, order.id, paidFen);
+      } catch (e) {
+        this.logger.error(`referral accrue failed order=${order.id}: ${(e as Error).message}`);
+        throw e;
+      }
     });
-    return { ok: true, credits: this.balance().credits };
+    this.events?.emit('order.fulfilled', { orderId: order.id, orderNo: order.order_no, userId });
+    return { ok: true, credits: this.balance(userId).credits };
   }
 
-  /** 扣分：返回新余额；不足抛 402。workspaceId 决定这笔账记在哪个工作台 */
-  charge(kind: string, label: string, credits: number, reference = '', workspaceId = DEMO_WORKSPACE_ID) {
-    if (credits <= 0) return this.balance().credits;
-    const bal = this.balance();
-    if (bal.credits < credits) {
-      const err: any = new BadRequestException('积分不足');
-      err.status = 402;
-      err.response = { statusCode: 402, code: 'INSUFFICIENT_CREDITS', message: '积分不足，请先充值' };
-      throw err;
+  /**
+   * 退款：渠道原路退回（mock 直接成功）→ 订单状态/退款金额 →
+   * 积分按比例回收（不扣成负数）→ 会员天数按比例缩短 → 佣金冲回。
+   * amountFen 缺省全额退剩余可退金额。
+   */
+  async refundOrder(userId: string, id: string, body: { amount_fen?: number; reason?: string } = {}) {
+    const order = this.ownedOrder(userId, id);
+    return this.refundOrderInternal(order, body);
+  }
+
+  /**
+   * 管理员退款（后台 orders:refund 权限 + 审计在调用方）：与用户退款
+   * 同一套渠道退款/积分回收/会员缩短/佣金冲回逻辑，只绕过订单归属校验。
+   */
+  async adminRefundOrder(id: string, body: { amount_fen?: number; reason?: string } = {}) {
+    const order = this.db.get('SELECT * FROM orders WHERE id = ? OR order_no = ?', id, id);
+    if (!order) throw new NotFoundException('订单不存在');
+    return this.refundOrderInternal(order, body);
+  }
+
+  private async refundOrderInternal(order: any, body: { amount_fen?: number; reason?: string } = {}) {
+    if (!['paid', 'partial_refunded'].includes(order.status)) {
+      throw new BadRequestException(`订单状态为 ${order.status}，不能退款`);
     }
-    const next = bal.credits - credits;
+    const paidFen = order.paid_fen ?? order.amount_fen;
+    const alreadyRefunded = order.refund_fen ?? 0;
+    const refundFen = Math.min(
+      Math.max(0, Math.floor(body?.amount_fen ?? paidFen - alreadyRefunded)),
+      paidFen - alreadyRefunded,
+    );
+    if (refundFen <= 0) throw new BadRequestException('无可退金额');
+    const refundNo = `RF${order.order_no ?? order.id}${randomBytes(2).toString('hex').toUpperCase()}`;
+    if (order.channel && order.channel !== 'mock') {
+      if (!this.payment) throw new BadRequestException('支付组件未就绪');
+      await this.payment.adapterFor(order.channel as 'wechat' | 'alipay').refund({
+        orderNo: order.order_no ?? order.id,
+        refundNo,
+        amountFen: refundFen,
+        totalFen: paidFen,
+        reason: body?.reason,
+      });
+    } else if (!this.mockPaymentEnabled()) {
+      throw new BadRequestException('模拟订单退款需开启开发模式开关');
+    }
+    const snapshot = this.parseSnapshot(order);
+    const totalRefunded = alreadyRefunded + refundFen;
+    const full = totalRefunded >= paidFen;
     this.db.tx(() => {
-      this.db.run('UPDATE balances SET credits=? WHERE user_id=?', next, DEMO_USER_ID);
+      const fresh = this.db.get('SELECT * FROM orders WHERE id = ?', order.id);
+      if (!['paid', 'partial_refunded'].includes(fresh.status)) return;
       this.db.run(
-        'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-        uid(),
-        DEMO_USER_ID,
-        workspaceId,
-        kind,
-        reference,
-        label,
-        -credits,
-        next,
-        now(),
+        'UPDATE orders SET status=?, refund_fen=? WHERE id=?',
+        full ? 'refunded' : 'partial_refunded',
+        totalRefunded,
+        order.id,
       );
-    });
-    return next;
-  }
-
-  refund(kind: string, label: string, credits: number, reference = '', workspaceId = DEMO_WORKSPACE_ID) {
-    if (credits <= 0) return this.balance().credits;
-    const bal = this.balance();
-    const next = bal.credits + credits;
-    this.db.tx(() => {
-      this.db.run('UPDATE balances SET credits=? WHERE user_id=?', next, DEMO_USER_ID);
-      this.db.run(
-        'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-        uid(),
-        DEMO_USER_ID,
-        workspaceId,
-        'refund',
-        reference,
-        label,
-        credits,
-        next,
-        now(),
-      );
-    });
-    return next;
-  }
-
-  ledger(kind?: string, workspaceId?: string) {
-    const ws = workspaceId || DEMO_WORKSPACE_ID;
-    const rows = kind
-      ? this.db.all(
-          'SELECT * FROM ledger WHERE user_id=? AND workspace_id=? AND kind=? ORDER BY created_at DESC',
-          DEMO_USER_ID,
-          ws,
-          kind,
-        )
-      : this.db.all(
-          'SELECT * FROM ledger WHERE user_id=? AND workspace_id=? ORDER BY created_at DESC LIMIT 100',
-          DEMO_USER_ID,
-          ws,
+      // 积分回收：按本次退款占实付比例回收到账积分，余额不扣成负数
+      const reclaim = Math.floor((order.credits * refundFen) / paidFen);
+      if (reclaim > 0) {
+        const bal = this.balance(order.user_id);
+        const next = Math.max(0, bal.credits - reclaim);
+        this.db.run('UPDATE balances SET credits=? WHERE user_id=?', next, order.user_id);
+        this.db.run(
+          'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+          uid(), order.user_id, order.workspace_id ?? '', 'refund', refundNo,
+          `订单退款回收 ${reclaim} 积分`, -(bal.credits - next), next, now(),
         );
+      }
+      // 会员天数回收：全额退且当前会员来自本单时缩短对应天数
+      if (snapshot.kind === 'membership' && snapshot.days > 0) {
+        const bal = this.balance(order.user_id);
+        if (bal.member_sku === order.sku && bal.member_expires_at) {
+          const cutDays = Math.floor((snapshot.days * refundFen) / paidFen);
+          if (cutDays > 0) {
+            const exp = new Date(bal.member_expires_at);
+            exp.setDate(exp.getDate() - cutDays);
+            this.db.run('UPDATE balances SET member_expires_at=? WHERE user_id=?', exp.toISOString(), order.user_id);
+          }
+        }
+      }
+      this.referral?.clawback(order.id, refundFen, paidFen);
+    });
+    this.events?.emit('order.refunded', { orderId: order.id, orderNo: order.order_no, refundFen, userId: order.user_id });
+    return { ok: true, refund_no: refundNo, refund_fen: refundFen, status: full ? 'refunded' : 'partial_refunded' };
+  }
+
+  /* ---------------- 扣分 / 退分 / 发放 ---------------- */
+
+  /**
+   * 扣分：返回新余额；不足抛 402。
+   * userId 缺省时按 workspaceId 的 owner 归属（旧调用方兼容），
+   * 都解析不到时回落演示账号（仅本地演示工作台）。
+   */
+  /**
+   * 扣分并把报价快照入账（ledger.snapshot_json：单价/会员/档位系数/明细），
+   * 事后改扣分表不影响存量账目核对。0 积分但带快照时仍写 0 变动流水，
+   * 供每日免费额度计数与「为什么没扣分」核对。
+   */
+  /** 幂等核对：同 reference 已扣过则返回 true（防重复提交/重放） */
+  alreadyCharged(reference: string, workspaceId = '') {
+    if (!reference) return false;
+    try {
+      return !!this.db.get(
+        "SELECT id FROM ledger WHERE reference=? AND delta<0 LIMIT 1", reference,
+      );
+    } catch { return false; }
+  }
+
+  charge(kind: string, label: string, credits: number, reference = '', workspaceId = DEMO_WORKSPACE_ID, userId?: string, snapshot?: unknown) {
+    const owner = userId || this.ownerOfWorkspace(workspaceId) || DEMO_USER_ID;
+    // 幂等：带 reference 的扣费重放不重复扣（reference 由服务端任务 id 或幂等键构成）
+    if (reference && credits > 0 && this.alreadyCharged(reference, workspaceId)) {
+      return this.balance(owner).credits;
+    }
+    if (credits <= 0 && !snapshot) return this.balance(owner).credits;
+    this.ensureBalance(owner);
+    let next = 0;
+    this.db.tx(() => {
+      const bal = this.balance(owner);
+      if (bal.credits < credits) {
+        const err: any = new BadRequestException('积分不足');
+        err.status = 402;
+        err.response = { statusCode: 402, code: 'INSUFFICIENT_CREDITS', message: '积分不足，请先充值' };
+        throw err;
+      }
+      next = bal.credits - credits;
+      if (credits > 0) {
+        this.db.run(
+          'UPDATE balances SET credits=?, total_spent=COALESCE(total_spent,0)+? WHERE user_id=?',
+          next, credits, owner,
+        );
+      }
+      try {
+        this.db.run(
+          'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at,snapshot_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
+          uid(), owner, workspaceId, kind, reference, label, -credits, next, now(),
+          JSON.stringify(snapshot ?? {}),
+        );
+      } catch {
+        this.db.run(
+          'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+          uid(), owner, workspaceId, kind, reference, label, -credits, next, now(),
+        );
+      }
+    });
+    return next;
+  }
+
+  refund(kind: string, label: string, credits: number, reference = '', workspaceId = DEMO_WORKSPACE_ID, userId?: string) {
+    const owner = userId || this.ownerOfWorkspace(workspaceId) || DEMO_USER_ID;
+    if (credits <= 0) return this.balance(owner).credits;
+    this.ensureBalance(owner);
+    let next = 0;
+    this.db.tx(() => {
+      const bal = this.balance(owner);
+      next = bal.credits + credits;
+      this.db.run('UPDATE balances SET credits=? WHERE user_id=?', next, owner);
+      this.db.run(
+        'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+        uid(), owner, workspaceId, 'refund', reference, label, credits, next, now(),
+      );
+    });
+    return next;
+  }
+
+  /** 后台/活动发放积分（记账本，reference 幂等可选） */
+  grant(userId: string, credits: number, kind: string, label: string, reference = '', workspaceId = '') {
+    if (credits === 0) return this.balance(userId).credits;
+    this.ensureBalance(userId);
+    let next = 0;
+    this.db.tx(() => {
+      if (reference && this.db.get('SELECT id FROM ledger WHERE user_id=? AND kind=? AND reference=?', userId, kind, reference)) {
+        next = this.balance(userId).credits;
+        return;
+      }
+      const bal = this.balance(userId);
+      next = Math.max(0, bal.credits + credits);
+      this.db.run('UPDATE balances SET credits=? WHERE user_id=?', next, userId);
+      this.db.run(
+        'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+        uid(), userId, workspaceId, kind, reference, label, next - bal.credits, next, now(),
+      );
+    });
+    return next;
+  }
+
+  ledger(userId: string, kind?: string, workspaceId?: string) {
+    const clauses = ['user_id=?'];
+    const params: any[] = [userId];
+    if (workspaceId) {
+      clauses.push('(workspace_id=? OR workspace_id IS NULL OR workspace_id=\'\')');
+      params.push(workspaceId);
+    }
+    if (kind) {
+      clauses.push('kind=?');
+      params.push(kind);
+    }
+    const rows = this.db.all(
+      `SELECT * FROM ledger WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC LIMIT 100`,
+      ...params,
+    );
     return rows.map((l) => ({
       kind: l.kind,
       reference: l.reference,

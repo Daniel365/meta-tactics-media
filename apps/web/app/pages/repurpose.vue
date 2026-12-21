@@ -1,6 +1,6 @@
 <template>
   <div class="page-stack">
-    <PageHeader title="一稿多吃" :description="`选一篇已确认的稿件，制作${formatLabel('wechat')}长文或${formatLabel('xiaohongshu')}图文；也可按工作台启用的其它平台产出。`">
+    <PageHeader eyebrow="STAGE 05 · 一篇定稿，多平台复用" title="一稿多吃" :description="`一稿多吃 = 一篇定稿，改成多个平台版本。选一篇已确认的稿件，制作${formatLabel('wechat')}长文或${formatLabel('xiaohongshu')}图文；也可按工作台启用的其它平台产出。`">
       <template #actions>
         <Button size="sm" @click="navigateTo('/publish')">去复盘 →</Button>
         <Button size="sm" :disabled="busy" @click="load">刷新</Button>
@@ -62,7 +62,7 @@
           <p class="rounded-[10px] bg-selected/50 px-3 py-2 text-[11px] leading-relaxed text-muted">
             正文按标准写稿计费（会员 2 积分/篇）；配图会根据文章章节与内容篇幅动态规划（1~6 张），按实际生图张数动态计费（4 积分/张，本地文字图解免费）。
           </p>
-          <p class="text-[11.5px] text-muted" aria-live="polite">本次预计 <b class="text-ink">{{ quote?.credits ?? 0 }}</b> 积分<template v-if="quote?.breakdown?.length">（{{ quote.breakdown.map((b: any) => `${b.label} ${b.credits}`).join(' + ') }}）</template></p>
+          <PriceCart :cart="cart" hint="配图按实际生图张数结算" />
           <Button variant="primary" :disabled="busy" class="w-fit" @click="generate">{{ busy ? '生成中…' : `生成${repurposeFormatLabel(format)}` }}</Button>
           <p v-if="!result" class="text-[11.5px] text-muted">生成后可在这里查看成稿。</p>
         </div>
@@ -234,7 +234,17 @@ const openPublish = () => {
   if (result.value?.id) publishOpen.value = true;
 };
 const resultHtml = ref('');
-const quote = ref<any>(null);
+const quoteWsId = ref('');
+/** 统一计价购物车：长文正文（按次）+ 动态配图（按张），后端 quote 校准 */
+const cart = usePricingCart({
+  quoteUrl: () => (quoteWsId.value ? `/workspaces/${quoteWsId.value}/repurpose/quote` : null),
+  payload: () => ({ format: format.value, article_type: articleType.value }),
+});
+const quote = cart.serverQuote;
+const syncCart = () => cart.sync([
+  { id: 'base:article', label: '长文正文', kind: 'fixed' },
+  { id: 'addon:images', label: '动态配图', kind: 'per_unit', unit: '张' },
+]);
 const busy = ref(false);
 
 const themeLabel = computed(() => themes.find((t) => t.key === theme.value)?.label ?? '书卷紫');
@@ -287,7 +297,7 @@ const refreshQuote = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
-  try { quote.value = await api.post(`/workspaces/${id}/repurpose/quote`, { format: format.value, article_type: articleType.value }); } catch { quote.value = null; }
+  quoteWsId.value = id; syncCart(); await cart.refresh();
 };
 
 const loadRecords = async () => {

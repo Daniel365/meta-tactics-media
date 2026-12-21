@@ -40,16 +40,14 @@
         <kbd class="hidden shrink-0 rounded border border-primary/25 px-1 py-0.5 font-mono text-[10px] lg:inline">{{ isMac ? '⌘K' : 'Ctrl K' }}</kbd>
       </button>
 
-      <button
-        type="button"
-        class="flex h-9 items-center gap-2 rounded-lg border border-border bg-background px-2.5 text-[12.5px] text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground md:w-56 lg:w-64"
-        role="search"
-        @click="openSearch"
-      >
-        <Search class="h-3.5 w-3.5 shrink-0" />
-        <span class="hidden truncate md:inline">搜索素材与稿件</span>
-        <kbd class="ml-auto hidden shrink-0 rounded border border-border px-1 py-0.5 font-mono text-[10px] lg:inline">⌘F</kbd>
-      </button>
+      <SearchBox
+        trigger
+        class="md:w-56 lg:w-64"
+        placeholder="搜索素材与稿件"
+        shortcut="⌘F"
+        test-id="global-search-trigger"
+        @activate="openSearch"
+      />
 
       <div class="group/voice relative shrink-0">
         <button
@@ -102,26 +100,21 @@
 
       <ProgressCenter />
 
-      <Button variant="primary" class="h-9 shrink-0 rounded-lg" @click="open = true">
+      <Button variant="primary" class="h-9 shrink-0 rounded-lg" title="开一条新线 / 新任务" @click="open = true">
         <Plus class="h-4 w-4" /><span class="hidden sm:inline">新建</span>
       </Button>
     </div>
   </header>
 
   <!-- 全局创作流水线：顶栏下方居中的悬浮胶囊，展示全部配置环节，替代侧栏「创作流程」菜单 -->
-  <div class="pointer-events-none sticky top-14 z-[114] flex justify-center px-4 pt-2">
+  <div class="pointer-events-none sticky top-14 z-[114] flex justify-center px-1 pt-2 min-[360px]:px-2 sm:px-4">
     <PipelineContextBar />
   </div>
 
   <!-- 搜索面板 -->
   <Dialog v-model="searchOpen" title="搜索素材与稿件" description="输入关键词，回车在素材库里检索。">
     <form class="grid gap-3" @submit.prevent="doSearch">
-      <div class="flex items-center gap-2 rounded-lg border border-input px-3">
-        <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
-        <div class="min-w-0 flex-1">
-          <Input v-model="keyword" autofocus placeholder="标题、正文关键词或作者" class="h-10 bg-transparent" smart target-id="global.search" :supports-ai="false" field-hint="全局搜索" />
-        </div>
-      </div>
+      <SearchBox v-model="keyword" size="lg" autofocus voice placeholder="标题、正文关键词或作者" test-id="global-search-input" />
       <div class="flex flex-wrap gap-1.5">
         <button v-for="s in suggestions" :key="s" type="button" class="rounded-full border border-border px-2.5 py-1 text-[11.5px] text-muted-foreground hover:border-ring/40 hover:text-foreground" @click="keyword = s">{{ s }}</button>
       </div>
@@ -129,22 +122,71 @@
     </form>
   </Dialog>
 
-  <!-- 新建任务 -->
-  <Dialog v-model="open" title="新建任务" description="从常用任务、榜单热点或采集工具直接开始。" class="sm:max-w-2xl">
+  <!-- 新建任务（#6）：只做新建——开新线在上；纯跳转与左导航重复，降为次级链接 -->
+  <Dialog v-model="open" title="新建" description="开一条新线 / 新任务。只是去某个页面，用左导航即可。" class="sm:max-w-2xl">
     <div class="grid gap-5">
-      <section v-for="g in groups" :key="g.title" class="grid gap-2">
-        <h3 class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">{{ g.title }}</h3>
-        <div class="grid gap-1.5 sm:grid-cols-2">
+      <h3 class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">开一条新线 / 新任务</h3>
+      <!-- 写个标题立项（#4）：先写标题、点亮选题段，再带标题去成稿，不再点了直跳成稿 -->
+      <section class="grid gap-2">
+        <button
+          type="button"
+          class="group grid gap-0.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-left transition-colors hover:border-primary/50 hover:bg-primary/10"
+          :aria-expanded="titleFormOpen"
+          @click="titleFormOpen = !titleFormOpen"
+        >
+          <strong class="text-[12.5px] font-semibold leading-snug">写个标题立项</strong>
+          <small class="text-[10.5px] leading-snug text-muted-foreground">已有想法先定标题，选题段直接点亮，再去成稿写正文</small>
+        </button>
+        <form v-if="titleFormOpen" class="grid gap-2 rounded-lg border border-border px-3 py-3" @submit.prevent="submitTitle">
+          <label class="text-[12px] font-medium" for="pipeline-title-input">标题</label>
+          <Input
+            id="pipeline-title-input"
+            v-model="manualTitle"
+            autofocus
+            maxlength="160"
+            placeholder="例如：为什么你的口播留不住人"
+            smart
+            target-id="pipeline.title"
+            field-hint="立项标题"
+            ai-mode="polish"
+            @input="titleError = ''"
+          />
+          <p v-if="titleError" class="text-[11.5px] text-destructive" role="alert">{{ titleError }}</p>
+          <div class="flex justify-end gap-2">
+            <Button variant="ghost" :disabled="creatingTask" @click="titleFormOpen = false">收起</Button>
+            <Button variant="primary" type="submit" :disabled="creatingTask">{{ creatingTask ? '立项中…' : '立项并去成稿' }}</Button>
+          </div>
+        </form>
+      </section>
+      <!-- 真新建：点下去会建一条新流水线（freshPipeline），与标题立项同级 -->
+      <section class="grid gap-1.5 sm:grid-cols-2">
+        <button
+          v-for="item in newTaskItems"
+          :key="item.label"
+          type="button"
+          class="group grid gap-0.5 rounded-lg border border-border px-3 py-2 text-left transition-colors hover:border-ring/50 hover:bg-secondary"
+          @click="runTask(item)"
+        >
+          <strong class="text-[12.5px] font-semibold leading-snug">{{ item.label }}</strong>
+          <small v-if="item.hint" class="text-[10.5px] leading-snug text-muted-foreground">{{ item.hint }}</small>
+        </button>
+      </section>
+      <!-- 次级：不新建、只是跳页，与左导航同一批入口，保留但降层级并标注 -->
+      <section class="grid gap-2.5 border-t border-border pt-4">
+        <div class="grid gap-0.5">
+          <h3 class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">快捷前往（次级）</h3>
+          <p class="text-[11px] leading-snug text-muted-foreground">下面只是跳到已有页面、不开新线，和左导航是同一批入口；顺一条线往下做，看流程条的「下一步」。</p>
+        </div>
+        <div v-for="g in gotoGroups" :key="g.title" class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span class="shrink-0 text-[11px] font-medium text-muted-foreground">{{ g.title }}</span>
           <button
             v-for="item in g.items"
             :key="item.label"
             type="button"
-            class="group grid gap-0.5 rounded-lg border border-border px-3 py-2 text-left transition-colors hover:border-ring/50 hover:bg-secondary"
+            class="text-[12px] text-foreground/75 underline-offset-4 transition-colors hover:text-foreground hover:underline"
+            :title="item.hint"
             @click="runTask(item)"
-          >
-            <strong class="text-[12.5px] font-semibold leading-snug">{{ item.label }}</strong>
-            <small v-if="item.hint" class="text-[10.5px] leading-snug text-muted-foreground">{{ item.hint }}</small>
-          </button>
+          >{{ item.label }}</button>
         </div>
       </section>
     </div>
@@ -166,7 +208,7 @@
 </template>
 
 <script setup lang="ts">
-import { ChevronRight, Menu, Mic, MicOff, PanelLeftClose, PanelLeftOpen, Plus, Search, Sparkles } from 'lucide-vue-next';
+import { ChevronRight, Menu, Mic, MicOff, PanelLeftClose, PanelLeftOpen, Plus, Sparkles } from 'lucide-vue-next';
 import { openCopilot } from '~/composables/useCopilot';
 import { usePipeline } from '~/composables/usePipeline';
 import { registerAgenticVoiceBridge } from '~/composables/useAgenticCopilot';
@@ -306,7 +348,59 @@ const groups = [
   },
 ];
 
+/** 新建弹窗分层（#6）：freshPipeline 才是真新建，其余纯跳转降为次级链接；功能不删、runTask 不变 */
+const newTaskItems = computed(() => groups.flatMap((g) => g.items).filter((i: any) => i.freshPipeline));
+const gotoGroups = computed(() =>
+  groups
+    .map((g) => ({ title: g.title, items: g.items.filter((i: any) => !i.freshPipeline) }))
+    .filter((g) => g.items.length),
+);
+
 const creatingTask = ref(false);
+
+/** 写个标题立项（#4）：展开标题输入，保存时新建流水线 + completeSource(title-only) 点亮选题段 */
+const titleFormOpen = ref(false);
+const manualTitle = ref('');
+const titleError = ref('');
+/** create 成功但 completeSource 失败时保留空线 id，重试复用同一条线，不堆孤儿空线 */
+let pendingTitleThreadId = '';
+const submitTitle = async () => {
+  if (creatingTask.value) return;
+  const title = manualTitle.value.trim();
+  if (!title) {
+    titleError.value = '请先写个标题再立项。';
+    return;
+  }
+  creatingTask.value = true;
+  try {
+    const wsId = String(workspace.value?.id ?? (await ensureWorkspace())?.id ?? '');
+    if (!wsId) {
+      notify('立项失败：未找到工作台，请重试');
+      return;
+    }
+    const pipeline = usePipeline(wsId);
+    if (!pendingTitleThreadId) pendingTitleThreadId = await pipeline.create();
+    if (!pendingTitleThreadId) {
+      notify('新建流水线失败，请重试');
+      return;
+    }
+    // completeSource 失败时后端返回 { ok:false }（HTTP 200），usePipeline 以空 id 表示失败，必须判空
+    const threadId = await pipeline.completeSource({ threadId: pendingTitleThreadId, title });
+    if (!threadId) {
+      notify('标题立项失败，请重试');
+      return;
+    }
+    pendingTitleThreadId = '';
+    open.value = false;
+    // topic 带入成稿页预填「选题或主题」，标题不用再敲一遍
+    await navigateTo(`/writing?mode=original&content=${encodeURIComponent(threadId)}&from=pipeline&topic=${encodeURIComponent(title)}`);
+  } catch (e: any) {
+    notify(e?.message ?? '标题立项失败，请重试');
+  } finally {
+    creatingTask.value = false;
+  }
+};
+
 const runTask = async (item: any) => {
   if (creatingTask.value) return;
   open.value = false;
@@ -400,5 +494,12 @@ onBeforeUnmount(() => {
 });
 watch(searchOpen, (v) => {
   if (!v) keyword.value = '';
+});
+watch(open, (v) => {
+  if (!v) {
+    titleFormOpen.value = false;
+    manualTitle.value = '';
+    titleError.value = '';
+  }
 });
 </script>

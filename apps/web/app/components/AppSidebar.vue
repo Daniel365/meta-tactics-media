@@ -3,30 +3,26 @@
     :class="
       cn(
         'fixed inset-y-0 left-0 z-50 flex flex-col border-r border-border bg-side transition-[width,transform] duration-200 lg:translate-x-0',
-        collapsed ? 'w-[60px]' : 'w-[248px]',
-        open ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
+        collapsed ? 'w-[60px]' : 'w-[272px] lg:w-[248px]',
+        open ? 'translate-x-0 shadow-2xl max-lg:z-[117]' : '-translate-x-full',
       )
     "
     aria-label="主导航"
   >
-    <!-- 品牌 -->
-    <div :class="cn('flex h-14 shrink-0 items-center border-b border-border', collapsed ? 'justify-center px-0' : 'gap-2 px-3')">
-      <NuxtLink to="/today" class="flex min-w-0 items-center gap-2.5" @click="close">
-        <span class="grid h-8 w-8 shrink-0 place-items-center rounded-[9px] bg-primary font-serif text-[15px] font-bold text-primary-foreground">{{ brandName.charAt(0) }}</span>
-        <span v-if="!collapsed" class="truncate font-serif text-[15px] font-bold tracking-tight">{{ brandName }}</span>
-      </NuxtLink>
+    <!-- 身份头：品牌与当前工作台合并为一个切换入口；移动端保留关闭按钮 -->
+    <div class="flex shrink-0 items-center gap-1 border-b border-border p-2">
+      <div class="min-w-0 flex-1">
+        <AppWorkspaceSwitcher :collapsed="collapsed" />
+      </div>
       <button
         v-if="!collapsed"
         type="button"
-        class="ml-auto rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground lg:hidden"
+        class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground lg:hidden"
         aria-label="关闭导航"
         @click="close"
-      >✕</button>
-    </div>
-
-    <!-- 工作台切换：一套工作台 = 一套工具台 -->
-    <div :class="cn('shrink-0 border-b border-border', collapsed ? 'px-1.5 py-2' : 'px-3 py-2.5')">
-      <AppWorkspaceSwitcher :collapsed="collapsed" />
+      >
+        <X class="h-4 w-4" />
+      </button>
     </div>
 
     <!-- 导航：数据驱动，菜单树单一真源在 ~/lib/nav-config.ts -->
@@ -48,7 +44,10 @@
           :class="isActive(item) ? 'opacity-100' : 'opacity-65'"
           :style="!collapsed && item.icon === 'star' ? { transform: 'translateY(-1.5px)' } : undefined"
         />
-        <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
+        <span v-if="!collapsed" class="grid min-w-0 flex-1 text-left leading-tight">
+          <span class="truncate">{{ item.label }}</span>
+          <small v-if="termHint(item)" class="truncate text-[10px] font-normal text-muted-foreground">{{ termHint(item) }}</small>
+        </span>
       </button>
       <template v-for="group in navSections" :key="group.key">
         <!-- 组标题：点标题折叠 / 展开；收起态没有组标题，折叠状态不可见也不可操作 -->
@@ -61,6 +60,7 @@
           @click="nav.toggle(group.key)"
         >
           <span class="truncate">{{ group.label }}</span>
+          <span v-if="groupHint(group)" class="truncate normal-case tracking-normal">{{ groupHint(group) }}</span>
           <ChevronDown
             class="ml-auto h-3 w-3 shrink-0 transition-transform"
             :class="!nav.isOpen(group.key) && '-rotate-90'"
@@ -72,7 +72,7 @@
           <li v-for="item in visibleChildren(group)" :key="item.key">
             <button
               type="button"
-              :title="collapsed ? (item.index ? `${item.index} ${item.label}` : item.label) : undefined"
+              :title="collapsed ? `${item.index ? `${item.index} ` : ''}${item.label}${termHint(item) ? `：${termHint(item)}` : ''}` : undefined"
               :class="navClass(item)"
               :aria-current="isActive(item) ? 'page' : undefined"
               @click="go(item)"
@@ -89,7 +89,10 @@
                 class="h-4 w-4 shrink-0"
                 :class="isActive(item) ? 'opacity-100' : 'opacity-65'"
               />
-              <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
+              <span v-if="!collapsed" class="grid min-w-0 flex-1 text-left leading-tight">
+                <span class="truncate">{{ item.label }}</span>
+                <small v-if="termHint(item)" class="truncate text-[10px] font-normal text-muted-foreground">{{ termHint(item) }}</small>
+              </span>
               <span
                 v-if="!collapsed && badgeText(item)"
                 class="ml-auto rounded-full border border-border px-1.5 py-0.5 text-[9px] text-muted-foreground"
@@ -182,15 +185,14 @@
   </aside>
 
   <AppAccountDialog v-model="accountOpen" :mode="accountMode" @switch="accountMode = $event" @logout="onDialogLogout" />
-  <PluginCenterDrawer />
 
   <Transition enter-active-class="transition-opacity" enter-from-class="opacity-0" leave-active-class="transition-opacity" leave-to-class="opacity-0">
-    <div v-if="open" class="fixed inset-0 z-40 bg-black/45 lg:hidden" @click="close" />
+    <div v-if="open" class="fixed inset-0 z-[116] bg-black/45 lg:hidden" @click="close" />
   </Transition>
 </template>
 
 <script setup lang="ts">
-import { ChevronDown, ChevronsUpDown } from 'lucide-vue-next';
+import { ChevronDown, ChevronsUpDown, X } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { NAV_TREE, navNodeMatches, type NavNode } from '~/lib/nav-config';
 import { navIcon } from '~/lib/nav-icons';
@@ -199,7 +201,6 @@ import { useNavState } from '~/composables/useNavState';
 defineProps<{ open?: boolean; collapsed?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
-const brandName = useAppConfig().brand.name;
 const route = useRoute();
 const me = useMe();
 const workspace = useWorkspace();
@@ -239,18 +240,31 @@ const visibleChildren = (group: NavNode) => (group.children ?? []).filter((item)
 
 const isActive = (item: NavNode) => navNodeMatches(item, route.path);
 
-/** 插件中心统一收敛：插件入口只在 Drawer 内按 section 分组展示，侧栏恒定一个入口，插件数量与菜单项解耦 */
-const pluginCenter = usePluginCenter();
-const pluginEntryCount = ref(0);
-watch(
-  () => pluginCenter.groupedSlots.value.reduce((n, g) => n + g.slots.length, 0),
-  (n) => (pluginEntryCount.value = n),
-  { immediate: true },
-);
-const badgeText = (item: NavNode) => (item.badge === 'pluginCount' && pluginEntryCount.value > 0 ? String(pluginEntryCount.value) : '');
-const actions: Record<string, () => unknown> = {
-  pluginCenter: () => pluginCenter.openDrawer(undefined, 'entries'),
+/**
+ * 术语副标题：行话第一次出现就地解释，不改菜单树真源（nav-config），
+ * 按 label / path 匹配；命中才多出一行小字，其余导航项高度不变。
+ */
+const termHint = (item: NavNode): string => {
+  const label = item.label ?? '';
+  const path = item.path ?? '';
+  if (label.includes('一稿多吃') || path.startsWith('/repurpose')) return '一篇定稿，改成多平台版本';
+  if (label.includes('成稿') || path.startsWith('/writing')) return '把选题写成稿、定稿';
+  if (label.includes('成片') || path.startsWith('/production')) return '配音拼画面，出视频';
+  if (label.includes('对标')) return '盯同行账号，学爆款打法';
+  return '';
 };
+
+/** 分组定位：流程类按顺序走、工具类随取随用；未知分组不硬塞文案 */
+const groupHint = (group: NavNode): string => {
+  const text = `${group.key} ${group.label ?? ''}`;
+  if (/flow|创作流程|流程/.test(text)) return '· 按顺序往下走';
+  if (/tool|工具|采集|素材|资源/.test(text)) return '· 随取随用';
+  return '';
+};
+
+/* 插件中心已迁后台：侧栏不再有插件管理入口/抽屉 */
+const badgeText = (_item: NavNode) => '';
+const actions: Record<string, () => unknown> = {};
 const accountOpen = ref(false);
 const accountMode = ref<'profile' | 'wechat'>('profile');
 const openAccount = (mode: 'profile' | 'wechat' = 'profile') => {
@@ -309,7 +323,6 @@ const go = (item: NavNode) => {
 };
 
 onMounted(async () => {
-  void loadPluginSlots();
   try {
     if (!workspaces.value.length) workspaces.value = await api.get('/workspaces');
     if (!workspace.value && workspaces.value.length) workspace.value = workspaces.value[0];

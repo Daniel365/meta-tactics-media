@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query } from '@nestjs/common';
 import { PipelineService } from './pipeline.service';
 
 @Controller('workspaces/:id/pipeline')
@@ -15,10 +15,28 @@ export class PipelineController {
     });
   }
 
-  /** 轻量摘要（顶栏进度中心每 3s 轮询） */
+  /** 轻量摘要（顶栏进度中心每 3s 轮询）；带 threadId/content 时 current 指向指定线 */
   @Get('summary')
-  summary(@Param('id') id: string) {
-    return this.svc.getSummary(id);
+  summary(@Param('id') id: string, @Query('threadId') threadId?: string, @Query('content') content?: string) {
+    return this.svc.getSummary(id, threadId || content);
+  }
+
+  /** 成稿草稿（跨设备同步）：读 */
+  @Get(':threadId/draft')
+  getDraft(@Param('id') id: string, @Param('threadId') threadId: string) {
+    return this.svc.getDraft(id, threadId);
+  }
+
+  /** 本流水线稿件版本列表（#11 历史抽屉默认视图）：标题/正文/保存时间/版本号 */
+  @Get(':threadId/versions')
+  versions(@Param('id') id: string, @Param('threadId') threadId: string) {
+    return this.svc.getVersions(id, threadId);
+  }
+
+  /** 成稿草稿（跨设备同步）：写，body = { draft: 表单状态, updatedAt } */
+  @Put(':threadId/draft')
+  putDraft(@Param('id') id: string, @Param('threadId') threadId: string, @Body() body: any) {
+    return this.svc.putDraft(id, threadId, body ?? {});
   }
 
   /** 新建一条空流水线（停在「选题」段）并设为主推 */
