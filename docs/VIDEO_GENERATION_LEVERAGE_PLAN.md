@@ -357,7 +357,7 @@ project/
 1. 参考图 / 提示词层：跨镜头共享角色参考图与设计令牌，消解角色漂移。
 2. **角色一致性二选一评估**：接 Imagera Smart Director 的 API/MCP（一句话→分镜→逐镜渲染，sequential 保角色），或用可灵/即梦 + 每镜 anchor frame 锁角色；二者都不依赖 ADu 闭源 App。
 3. 接 `overrides` 人工改动保留机制，让用户在编辑器里改过的镜头不被 agent 重跑覆盖（同 §5.3「参数覆盖只记差异」）。
-4. 输出剪映草稿 / FCP / Premiere 工程，和 §ONE_CLICK_PUBLISH_PLAN 的发布链路打通（成片 → 可编辑工程 → 发布）。
+4. ~~输出剪映草稿 / FCP / Premiere 工程，和 §ONE_CLICK_PUBLISH_PLAN 的发布链路打通（成片 → 可编辑工程 → 发布）。~~ **剪映草稿已落地（2026-12-21）**：`jianying_draft_export.py` 生成可二次剪辑草稿 zip，legacy 与 openfilm 两条成片路径都产出，前端成片卡出现「剪映草稿（可剪辑）」下载按钮（见 §6.1 实测证据）。FCP / Premiere 待做。
 5. 进度细化：`film look` / `film render` 各阶段回传细粒度进度，替换现在「一个进度条走到底」。
 6. 模板库：把 motiongit.com 的口播 / 宣传片 Motion 模板作为外部参考，整理成我们自己的模板清单（不引入 ADu 闭源运行时）。
 
@@ -396,4 +396,12 @@ project/
 
 ### P1 已顺手完成的部分
 
-`overrides` 人工改动保留机制（原列在 P1 第 3 条）已在 P0 一并落地：`applyOverrides()` 对每条差异「overlay + 原样持久化」，跨重跑持续生效，孤儿键（指向已删镜头）自动丢弃防累积。剩余 P1 项（角色一致性、剪映草稿导出、细粒度进度、模板库）仍待做。
+`overrides` 人工改动保留机制（原列在 P1 第 3 条）已在 P0 一并落地：`applyOverrides()` 对每条差异「overlay + 原样持久化」，跨重跑持续生效，孤儿键（指向已删镜头）自动丢弃防累积。剪映草稿导出（原列在 P1 第 4 条）也已落地，见 §6.1。剩余 P1 项（角色一致性、细粒度进度、模板库、FCP/Premiere 工程）仍待做。
+
+### 6.1 剪映草稿导出实测证据（2026-12-21）
+
+- 导出器 `apps/api/scripts/jianying_draft_export.py`：成片 MP4 铺视频主轨、SRT 逐句导入文本轨，素材复制进草稿目录并把 path 改相对路径（zip 解压到任意机器可打开），补 `draft_meta_info.json` 草稿名/时长与「导入说明.txt」，打包 `<jobId>-jianying.zip`。
+- 依赖 `pyJianYingDraft==0.3.1`（`apps/api/scripts/requirements-jianying.txt`）；未安装或导出异常只记 `result.warnings`，不阻断成片。用 `PYTHON_BIN` 指定装了依赖的 python。
+- 时长坑：上游 `result.duration` 是四舍五入值（如 7.26s）可能略长于素材实际时长（7.24s），pyJianYingDraft 校验截取范围不得超素材时长而报错；修复为以探测真实时长为准并留 0.03s 余量。
+- 端到端验证：legacy 路径字幕 1 句、openfilm 路径 3 镜/字幕 3 句，两条路径都产出 `<jobId>-jianying.zip`，`jianying_url` 下载 HTTP 200 / `application/zip`，zip 内含 draft_content.json + draft_meta_info.json + media/*.mp4 + 导入说明.txt。
+- 前端 `production.vue` 成片卡按钮：`下载 MP4 / 下载字幕 / 剪映草稿（可剪辑）/ 一键发布`。

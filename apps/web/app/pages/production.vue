@@ -162,6 +162,7 @@
                   <div class="flex flex-wrap gap-1.5">
                     <Button size="sm" as="a" :href="job.output_url" download><Download class="h-3.5 w-3.5" />下载 MP4</Button>
                     <Button v-if="job.srt_url" size="sm" as="a" :href="job.srt_url" download><Download class="h-3.5 w-3.5" />下载字幕</Button>
+                    <Button v-if="job.result?.jianying_url" size="sm" as="a" :href="job.result.jianying_url" download><Scissors class="h-3.5 w-3.5" />剪映草稿（可剪辑）</Button>
                     <Button size="sm" variant="primary" data-inline-publish @click="openPublish(job)"><Send class="h-3.5 w-3.5" />一键发布</Button>
                   </div>
                 </div>
@@ -183,7 +184,7 @@
 </template>
 
 <script setup lang="ts">
-import { Download, Send, Trash2 } from 'lucide-vue-next';
+import { Download, Scissors, Send, Trash2 } from 'lucide-vue-next';
 import {
   SCENE_CONFIG,
   configForScene,

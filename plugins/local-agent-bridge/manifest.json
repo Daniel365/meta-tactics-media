@@ -21,6 +21,24 @@
   },
   "settings": [
     {
+      "key": "host",
+      "label": "桥接 Host",
+      "type": "string",
+      "default": "127.0.0.1",
+      "help": "本机或局域网内 Agent 桥地址；后端探测读取此值。",
+      "group": "bridge"
+    },
+    {
+      "key": "port",
+      "label": "桥接 Port",
+      "type": "number",
+      "default": 18472,
+      "min": 1,
+      "max": 65535,
+      "help": "opencode-bridge 默认 18472。",
+      "group": "bridge"
+    },
+    {
       "key": "agent",
       "label": "首选本地引擎",
       "type": "select",

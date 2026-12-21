@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleIni
 import { StorageService } from '../storage/storage.service';
 import { ContentRepository } from '../content/content.repository';
 import {
-  SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
+  SCENE_CONFIG, RATIOS, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
   type ModelKey, type RatioKey, type ResolutionKey,
 } from '../common/catalog/catalog';
 import { WorkspacesService } from '../workspaces/workspaces.service';
@@ -260,7 +260,15 @@ export class ProductionService implements OnModuleInit {
       output_url: r.status === 'success' ? `/api/workspaces/${r.workspace_id}/production/output/${r.output_name}` : undefined,
       srt_url: r.status === 'success' ? `/api/workspaces/${r.workspace_id}/production/output/${r.srt_name}` : undefined,
       error: r.error || undefined,
-      result: r.result ? JSON.parse(r.result) : null,
+      result: (() => {
+        if (!r.result) return null;
+        const parsed = JSON.parse(r.result);
+        // 剪映草稿 zip 由附加导出写入 result；补一个直接可用的下载链接给前端。
+        if (parsed?.jianying_zip && !parsed.jianying_url) {
+          parsed.jianying_url = `/api/workspaces/${r.workspace_id}/production/output/${parsed.jianying_zip}`;
+        }
+        return parsed;
+      })(),
       created_at: r.created_at,
       updated_at: r.updated_at,
     };
@@ -287,7 +295,8 @@ export class ProductionService implements OnModuleInit {
     const row = this.content.getProductionJob(workspaceId, jobId) as JobRow | undefined;
     if (!row) throw new NotFoundException('成片任务不存在');
     this.content.removeProductionJob(workspaceId, jobId);
-    for (const name of [row.output_name, row.srt_name]) {
+    // 剪映草稿 zip 用固定名 <jobId>-jianying.zip 存在根目录，一并清理
+    for (const name of [row.output_name, row.srt_name, `${jobId}-jianying.zip`]) {
       if (!name) continue;
       try {
         const p = path.resolve(this.workspaceDir(workspaceId), path.basename(name));
@@ -337,6 +346,75 @@ export class ProductionService implements OnModuleInit {
 
   private patch(workspaceId: string, jobId: string, fields: Record<string, any>) {
     this.content.patchProductionJob(workspaceId, jobId, fields);
+  }
+
+  /**
+   * 成片成功后额外产出一份剪映草稿 zip，用户下载解压即可二次剪辑。
+   * 依赖 pyJianYingDraft 未装 / 任何导出异常都只记 warning，绝不阻断成片主链路。
+   * 返回 { jianying_zip, jianying_url, subtitle_count } 或 null（失败）。
+   */
+  private async exportJianyingDraft(params: {
+    workspaceId: string; jobId: string; title: string; ratio: string;
+    mp4: string; srt: string; duration: number;
+  }): Promise<{ jianying_zip: string; jianying_url: string; subtitle_count: number } | null> {
+    const { workspaceId, jobId, title, ratio, mp4, srt, duration } = params;
+    if (!fs.existsSync(mp4)) return null;
+    const ratioDef = RATIOS.find((r) => r.key === ratio);
+    const width = ratioDef?.displayPixel?.width || ratioDef?.width || 1080;
+    const height = ratioDef?.displayPixel?.height || ratioDef?.height || 1920;
+    const draftRoot = path.join(this.workDir(workspaceId, jobId), 'jianying');
+    const specFile = path.join(draftRoot, 'spec.json');
+    try {
+      fs.mkdirSync(draftRoot, { recursive: true });
+      fs.writeFileSync(specFile, JSON.stringify({
+        draft_root: draftRoot,
+        draft_name: jobId,
+        mp4,
+        srt,
+        duration,
+        width,
+        height,
+        fps: 25,
+        title,
+      }, null, 2), 'utf8');
+      const script = path.resolve(__dirname, '../../scripts/jianying_draft_export.py');
+      const python = process.env.PYTHON_BIN || '/usr/bin/python3';
+      const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+        const child = spawn(python, [script, specFile], {
+          cwd: path.resolve(__dirname, '../..'),
+          env: { ...process.env },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '', stderr = '';
+        child.stdout.on('data', (c) => { stdout += c.toString(); });
+        child.stderr.on('data', (c) => { stderr += c.toString(); });
+        child.on('error', (e) => resolve({ code: null, stdout, stderr: stderr + e.message }));
+        child.on('close', (code) => resolve({ code, stdout, stderr }));
+      });
+      const resultLine = out.stdout.split(/\r?\n/).find((l) => l.startsWith('RESULT:'));
+      const errorLine = out.stdout.split(/\r?\n/).find((l) => l.startsWith('ERROR:'));
+      if (out.code === 0 && resultLine) {
+        const r = JSON.parse(resultLine.slice('RESULT:'.length));
+        if (r.ok) {
+          // 下载路由 resolveOutput 只认 workspaceDir 根目录；把 zip 拷过去用固定名，避免和 mp4 混淆。
+          const zipName = `${jobId}-jianying.zip`;
+          fs.copyFileSync(r.zip, path.join(this.workspaceDir(workspaceId), zipName));
+          return {
+            jianying_zip: zipName,
+            jianying_url: `/api/workspaces/${workspaceId}/production/output/${zipName}`,
+            subtitle_count: r.subtitle_count || 0,
+          };
+        }
+      }
+      const reason = errorLine
+        ? JSON.parse(errorLine.slice('ERROR:'.length)).reason
+        : (out.stderr.trim().slice(-300) || `剪映草稿导出进程退出码 ${out.code}`);
+      this.logger.warn(`production job ${jobId} 剪映草稿导出跳过: ${reason}`);
+      return null;
+    } catch (e) {
+      this.logger.warn(`production job ${jobId} 剪映草稿导出异常: ${(e as Error).message}`);
+      return null;
+    }
   }
 
   private async runJob(
@@ -418,6 +496,12 @@ export class ProductionService implements OnModuleInit {
           const result: any = { ...ofResult };
           if (modelUse) result.model_use = modelUse;
           if (segWarning) result.warnings = [...(result.warnings || []), segWarning];
+          const jy = await this.exportJianyingDraft({
+            workspaceId, jobId, title: row.title, ratio: row.ratio,
+            mp4: ofResult.output, srt: ofResult.srt, duration: ofResult.duration,
+          });
+          if (jy) Object.assign(result, jy);
+          else result.warnings = [...(result.warnings || []), '剪映草稿导出不可用（未安装 pyJianYingDraft），可直接下载 MP4 剪辑'];
           fs.writeFileSync(path.join(workDir, 'result.json'), JSON.stringify(result, null, 2), 'utf8');
           this.patch(workspaceId, jobId, {
             status: 'success', progress: 100, result: JSON.stringify(result), error: '',
@@ -502,10 +586,21 @@ export class ProductionService implements OnModuleInit {
         }
       }
       if (code === 0 && result?.status === 'success') {
-        this.patch(workspaceId, jobId, {
-          status: 'success', progress: 100, result: JSON.stringify(result), error: '',
-        });
-        this.logger.log(`production job ${jobId} success: ${result.output}`);
+        // 剪映草稿导出是附加增强，异步做完后连同结果一起 patch；失败只记 warning 不阻断成片。
+        void (async () => {
+          const jy = await this.exportJianyingDraft({
+            workspaceId, jobId, title: row.title, ratio: row.ratio,
+            mp4: result.output, srt: result.srt || path.join(outDir, `${jobId}.srt`),
+            duration: Number(result.duration) || 0,
+          });
+          if (jy) Object.assign(result, jy);
+          else result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), '剪映草稿导出不可用（未安装 pyJianYingDraft），可直接下载 MP4 剪辑'];
+          try { fs.writeFileSync(path.join(workDir, 'result.json'), JSON.stringify(result, null, 2), 'utf8'); } catch { /* ignore */ }
+          this.patch(workspaceId, jobId, {
+            status: 'success', progress: 100, result: JSON.stringify(result), error: '',
+          });
+          this.logger.log(`production job ${jobId} success: ${result.output}`);
+        })();
       } else {
         const msg = result?.error || stderr.trim().slice(-800) || `合成进程退出码 ${code}`;
         this.patch(workspaceId, jobId, { status: 'failed', error: msg, progress: 0 });

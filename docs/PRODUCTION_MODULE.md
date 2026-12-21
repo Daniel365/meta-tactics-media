@@ -44,12 +44,14 @@
 3. ffmpeg `zoompan` 对 PNG 做缓慢推近生成分段 mp4；失败时降级为静态画面。
 4. 按段落时长写出 `.srt` 字幕文件；字幕同时已烧录进画面，中文必定可见。
 5. ffmpeg concat 拼接各段视频与音频，总装为 H.264 + AAC + faststart 的 mp4，输出到 `apps/api/data/production/<workspace_id>/<job_id>.mp4`。
+6. 成片成功后附加产出一份**剪映草稿**：`apps/api/scripts/jianying_draft_export.py` 用 pyJianYingDraft 把成片 MP4 铺一条视频主轨、SRT 逐句导入为文本轨，连同素材与导入说明打包成 `<jobId>-jianying.zip`。前端成片卡出现「剪映草稿（可剪辑）」下载按钮，用户解压到剪映草稿目录即可逐句改字幕/花字/转场/配乐后二次导出。此步是**附加增强**：依赖未装或导出异常只记 `result.warnings`，不阻断成片主链路。
 
-脚本 stdout 输出 `PROGRESS:<0-100>`，后端解析后更新任务进度；`workdir/result.json` 写最终状态。
+脚本 stdout 输出 `PROGRESS:<0-100>`，后端解析后更新任务进度；`workdir/result.json` 写最终状态。剪映导出脚本额外输出 `RESULT:{json}` / `ERROR:{json}`。
 
 ## 限制
 
 - TTS 依赖 macOS `say`；ffmpeg 来自 python 包 `imageio-ffmpeg`（无需系统 ffmpeg）。
+- 剪映草稿导出依赖 `pyJianYingDraft==0.3.1`（含 `pymediainfo`）；未安装时自动跳过，成片照常成功（结果里带 warning）。用 `PYTHON_BIN` 指定装了依赖的 python 环境。
 - 画面为渐变背景 + 文字的静态图加推近动效，不接入素材库或 AI 生图。
 - 单段语音最长截断为 120 秒，最多 30 段；口播稿上限由前端 maxlength 16000 控制。
 - 产物仅在本地磁盘，不上传云端；删除任务时一并清理。output 接口仅允许工作台输出目录内的普通文件名（basename + 白名单字符），防目录穿越。

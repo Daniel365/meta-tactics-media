@@ -34,7 +34,10 @@ export class ProductionController {
   output(@Param('id') id: string, @Param('name') name: string, @Req() req: Request, @Res() res: Response) {
     const file = this.svc.resolveOutput(id, name);
     const stat = fs.statSync(file);
-    const ext = file.toLowerCase().endsWith('.srt') ? 'application/x-subrip' : 'video/mp4';
+    const lower = file.toLowerCase();
+    const ext = lower.endsWith('.srt') ? 'application/x-subrip'
+      : lower.endsWith('.zip') ? 'application/zip'
+      : 'video/mp4';
     const range = req.headers.range;
     res.setHeader('accept-ranges', 'bytes');
     res.setHeader('content-type', ext);

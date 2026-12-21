@@ -1,8 +1,10 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { StorageService } from '../storage/storage.service';
 import { detectBridgeAgents, type BridgeAgentStatus } from './local-engines';
+import { assertAllowedUrl } from '../skills/skill.service';
 
 export interface PluginSlot {
   section: 'flow' | 'studio' | 'resources';
@@ -64,6 +66,59 @@ export interface PluginManifest {
   uiSlots?: PluginSlot[];
   page?: { title?: string; description?: string };
   settings?: PluginSetting[];
+  /** 分发来源（P0 真市场）：有它才允许在线升级/卸载到磁盘，内置插件没有。 */
+  source?: PluginSource;
+  keywords?: string[];
+  homepage?: string;
+  license?: string;
+}
+
+/** 插件来源：当前只支持 GitHub raw（复用 skill.service 的白名单 + SSRF 防护）。 */
+export interface PluginSource {
+  type: 'github';
+  repo: string; // owner/repo
+  ref?: string;
+  path?: string; // 仓库内插件目录
+  sha256?: string; // 安装时算出的远端 manifest 原文哈希
+}
+
+/** registry 清单里的一条可发现插件（与本地已安装解耦）。 */
+export interface PluginRegistryItem {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  author?: string;
+  icon?: string;
+  keywords?: string[];
+  capabilities?: string[];
+  repo?: string;
+  ref?: string;
+  path?: string;
+  sha256?: string;
+  builtin?: boolean;
+}
+
+/** 市场条目 = registry 条目 + 本地安装状态。 */
+export interface PluginMarketItem extends PluginRegistryItem {
+  installed: boolean;
+  installedVersion: string | null;
+  upgradable: boolean;
+}
+
+export interface InstallPluginDto {
+  repo: string;
+  ref?: string;
+  path?: string;
+  sha256?: string;
+}
+
+export interface InstallPluginResult {
+  ok: boolean;
+  plugin?: any;
+  message?: string;
+  manifestUrl?: string;
+  sha256?: string;
 }
 
 export interface PluginEvent {
@@ -85,6 +140,29 @@ export interface PluginProbeResult {
 }
 
 const now = () => new Date().toISOString();
+const RAW_BASE = 'https://raw.githubusercontent.com';
+const FETCH_TIMEOUT_MS = 8000;
+const MAX_MANIFEST_BYTES = 512 * 1024;
+
+/** 极简 semver 比较：a > b 返回正、相等 0、小于返回负。非数字段按字符串比。 */
+const compareVersion = (a: string, b: string): number => {
+  const pa = String(a ?? '').split('.');
+  const pb = String(b ?? '').split('.');
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? '0';
+    const y = pb[i] ?? '0';
+    const nx = Number(x);
+    const ny = Number(y);
+    if (Number.isFinite(nx) && Number.isFinite(ny)) {
+      if (nx !== ny) return nx - ny;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+};
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 /** 需要桥接的能力判定：前端 types/plugin.ts 的 pluginNeedsBridge 与此完全一致。 */
 const needBridge = (m: PluginManifest) =>
@@ -427,8 +505,10 @@ export class PluginService implements OnModuleInit {
     }
 
     const cfg = this.parse(this.row(id)?.config);
-    const host = String(cfg?.host ?? cfg?.bridgeHost ?? '127.0.0.1');
-    const port = Number(cfg?.port ?? cfg?.bridgePort ?? 18472) || 18472;
+    // 默认值来自 manifest.settings（单一配置来源），config 里用户改写优先；兼容旧 bridgeHost/bridgePort 键。
+    const defaultOf = (key: string): any => m.settings?.find((s) => s.key === key)?.default;
+    const host = String(cfg?.host ?? cfg?.bridgeHost ?? defaultOf('host') ?? '127.0.0.1');
+    const port = Number(cfg?.port ?? cfg?.bridgePort ?? defaultOf('port') ?? 18472) || 18472;
     const urls = [`http://${host}:${port}/v1/models`, `http://127.0.0.1:${port}/v1/models`];
 
     let httpUrl: string | undefined;
@@ -470,5 +550,235 @@ export class PluginService implements OnModuleInit {
       detail: `未发现可用的本地引擎，且 ${host}:${port} 不可达（${httpDetail || '无响应'}）`,
       agents: [],
     });
+  }
+
+  // ───────────────────────── P0 真市场 ─────────────────────────
+
+  /** 拉一段文本（manifest / registry），非文本、超限、超时一律返回 null。复用 skill 市场同样的防线。 */
+  private async fetchText(url: string): Promise<string | null> {
+    assertAllowedUrl(url); // 白名单 + SSRF 兜底
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, {
+        headers: { accept: 'application/json,text/plain', 'user-agent': 'metadream-plugin-market' },
+        signal: ctl.signal,
+      });
+      if (!res.ok) return null;
+      const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (ct && !/json|text\/|application\/octet-stream/.test(ct)) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength > MAX_MANIFEST_BYTES) return null;
+      return buf.toString('utf8');
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private safeId(id: string): boolean {
+    return /^[A-Za-z0-9_.-]+$/.test(id) && !id.includes('..') && !id.startsWith('.');
+  }
+
+  /**
+   * 市场目录：优先拉 PLUGIN_REGISTRY_URL（白名单校验），失败回退到本地 plugins/registry.json。
+   * 与本地已安装解耦——市场条目来自 registry，安装状态来自 manifests。
+   */
+  async marketSearch(q?: string, tag?: string) {
+    let items: PluginRegistryItem[] = [];
+    let source = 'local';
+    let error = '';
+
+    const remote = (process.env.PLUGIN_REGISTRY_URL ?? '').trim();
+    if (remote) {
+      try {
+        const raw = await this.fetchText(remote);
+        if (!raw) throw new Error('registry 拉取失败或格式不符');
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed?.plugins)) throw new Error('registry 缺少 plugins 数组');
+        items = parsed.plugins as PluginRegistryItem[];
+        source = 'remote';
+      } catch (e) {
+        error = `远端 registry 不可用，已回退本地目录：${(e as Error).message}`;
+        this.logger.warn(error);
+      }
+    }
+
+    if (source !== 'remote') {
+      const file = path.join(this.dir, 'registry.json');
+      if (fs.existsSync(file)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+          items = Array.isArray(parsed?.plugins) ? (parsed.plugins as PluginRegistryItem[]) : [];
+        } catch (e) {
+          error = `本地 registry 解析失败：${(e as Error).message}`;
+        }
+      }
+    }
+
+    const term = (q ?? '').trim().toLowerCase();
+    const filtered = items.filter((it) => {
+      if (!it?.id || !it?.name) return false;
+      if (tag && !(it.keywords ?? []).some((k) => k.toLowerCase() === tag.toLowerCase())) return false;
+      if (!term) return true;
+      return `${it.id} ${it.name} ${it.description ?? ''} ${(it.keywords ?? []).join(' ')}`.toLowerCase().includes(term);
+    });
+
+    const out: PluginMarketItem[] = filtered.map((it) => {
+      const local = this.manifests.get(it.id);
+      return {
+        ...it,
+        installed: !!local,
+        installedVersion: local?.version ?? null,
+        upgradable: !!local && compareVersion(it.version ?? '0', local?.version ?? '0') > 0,
+      };
+    });
+    return { items: out, source, error, total: out.length };
+  }
+
+  /**
+   * 真安装：repo/ref/path → raw manifest.json → sha256 校验 → 写 plugins/<id>/manifest.json → scan。
+   * 失败返回 { ok:false, message }，不抛 500。写入前强校验 id 防路径穿越。
+   */
+  async installFromGithub(dto: InstallPluginDto): Promise<InstallPluginResult> {
+    const repo = (dto?.repo ?? '').trim();
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+      return { ok: false, message: 'repo 必须是 owner/repo 格式' };
+    }
+    const ref = (dto.ref ?? '').trim();
+    const sub = (dto.path ?? '').trim().replace(/^\/+|\/+$/g, '');
+    for (const f of [ref, sub]) {
+      if (f && (f.includes('..') || f.startsWith('/'))) {
+        return { ok: false, message: 'ref/path 不允许路径穿越' };
+      }
+    }
+
+    const [owner, name] = repo.split('/');
+    const refs = ref ? [ref, ref === 'main' ? 'master' : 'main'] : ['main', 'master'];
+    let found: { raw: string; url: string; ref: string } | null = null;
+    for (const r of refs) {
+      const url = `${RAW_BASE}/${owner}/${name}/${r}/${sub ? `${sub}/` : ''}manifest.json`;
+      const raw = await this.fetchText(url);
+      if (!raw) continue;
+      try {
+        const probe = JSON.parse(raw);
+        if (probe?.id && probe?.name) {
+          found = { raw, url, ref: r };
+          break;
+        }
+      } catch {
+        // 下一个 ref
+      }
+    }
+    if (!found) return { ok: false, message: '未找到有效的 manifest.json（检查 repo/ref/path）' };
+
+    const m = JSON.parse(found.raw) as PluginManifest;
+    if (!this.safeId(m.id)) return { ok: false, message: 'manifest.id 不合法（禁止路径穿越）' };
+    if (!m.name || !m.version) return { ok: false, message: 'manifest 缺少 name/version' };
+
+    const digest = sha256(found.raw);
+    if (dto.sha256?.trim() && dto.sha256.trim() !== digest) {
+      return { ok: false, message: 'sha256 校验失败，清单可能被篡改' };
+    }
+
+    const targetDir = path.resolve(this.dir, m.id);
+    if (path.dirname(targetDir) !== path.resolve(this.dir)) {
+      return { ok: false, message: '插件 id 非法' };
+    }
+    if (fs.existsSync(targetDir)) {
+      return { ok: false, message: `插件 ${m.id} 已存在，请用升级或先卸载` };
+    }
+
+    fs.mkdirSync(targetDir, { recursive: true });
+    const withSource: PluginManifest = {
+      ...m,
+      source: { type: 'github', repo, ref: found.ref, path: sub, sha256: digest },
+    };
+    fs.writeFileSync(path.join(targetDir, 'manifest.json'), JSON.stringify(withSource, null, 2), 'utf8');
+    this.scan();
+    this.record({ kind: 'scan', pluginId: m.id, ok: true, detail: `从 GitHub 安装 ${repo}@${found.ref}` });
+    this.logger.log(`已安装插件 ${m.id} ← ${found.url} (${digest.slice(0, 8)})`);
+    return { ok: true, plugin: await this.detail(m.id), manifestUrl: found.url, sha256: digest };
+  }
+
+  /**
+   * 在线升级：仅对带 source 的 GitHub 插件生效。远端 version 更高才覆盖 manifest.json；
+   * sqlite 里的 config 不动（scan 用 INSERT ... ON CONFLICT DO NOTHING，配置原样保留）。
+   */
+  async upgrade(id: string, expectedSha?: string): Promise<InstallPluginResult> {
+    const m = this.manifests.get(id);
+    if (!m) return { ok: false, message: '插件不存在' };
+    if (!m.source || m.source.type !== 'github') {
+      return { ok: false, message: '该插件不是 GitHub 来源，无法在线升级' };
+    }
+    const { repo, ref, path: sub } = m.source;
+    const [owner, name] = repo.split('/');
+    if (!owner || !name) return { ok: false, message: '来源 repo 格式非法' };
+
+    const refs = ref ? [ref, ref === 'main' ? 'master' : 'main'] : ['main', 'master'];
+    let found: { raw: string; ref: string } | null = null;
+    for (const r of refs) {
+      const url = `${RAW_BASE}/${owner}/${name}/${r}/${sub ? `${sub}/` : ''}manifest.json`;
+      const raw = await this.fetchText(url);
+      if (!raw) continue;
+      try {
+        const probe = JSON.parse(raw);
+        if (probe?.id === id && probe?.version) {
+          found = { raw, ref: r };
+          break;
+        }
+      } catch {
+        // 下一个 ref
+      }
+    }
+    if (!found) return { ok: false, message: '拉取远端 manifest 失败' };
+
+    const remote = JSON.parse(found.raw) as PluginManifest;
+    if (compareVersion(remote.version, m.version) <= 0) {
+      return { ok: false, message: `已是最新版本（${m.version}）`, plugin: await this.detail(id) };
+    }
+    const digest = sha256(found.raw);
+    // 只有调用方显式传入 registry 里新版本的 sha256 才校验；source.sha256 是安装时的溯源记录，
+    // 升级时远端内容本就该变，不能用旧哈希卡住（否则任何升级都会被拒）。
+    if (expectedSha?.trim() && expectedSha.trim() !== digest) {
+      return { ok: false, message: '远端 sha256 与 registry 期望值不符，已阻止升级' };
+    }
+
+    const targetDir = path.resolve(this.dir, id);
+    const file = path.join(targetDir, 'manifest.json');
+    if (path.dirname(targetDir) !== path.resolve(this.dir) || !fs.existsSync(file)) {
+      return { ok: false, message: '插件目录非法或不存在' };
+    }
+    const withSource: PluginManifest = {
+      ...remote,
+      source: { type: 'github', repo, ref: found.ref, path: sub, sha256: digest },
+    };
+    fs.writeFileSync(file, JSON.stringify(withSource, null, 2), 'utf8');
+    this.scan();
+    this.record({ kind: 'scan', pluginId: id, ok: true, detail: `升级 ${m.version} → ${remote.version}` });
+    return { ok: true, plugin: await this.detail(id), sha256: digest, message: `已升级到 ${remote.version}` };
+  }
+
+  /** 卸载：仅删带 source 的外部插件目录 + sqlite 行；内置插件拒绝删除。 */
+  uninstall(id: string): { ok: boolean; message?: string } {
+    const m = this.manifests.get(id);
+    if (!m) return { ok: false, message: '插件不存在' };
+    if (!m.source) return { ok: false, message: '内置插件不可卸载，可停用' };
+    const targetDir = path.resolve(this.dir, id);
+    if (path.dirname(targetDir) !== path.resolve(this.dir)) {
+      return { ok: false, message: '插件 id 非法' };
+    }
+    try {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      this.db.run('DELETE FROM plugins WHERE id = ?', id);
+      this.manifests.delete(id);
+      this.record({ kind: 'scan', pluginId: id, ok: true, detail: `已卸载 ${id}` });
+      return { ok: true, message: `已卸载 ${id}` };
+    } catch (e) {
+      const msg = `卸载失败：${(e as Error).message}`;
+      this.record({ kind: 'scan', pluginId: id, ok: false, detail: msg });
+      return { ok: false, message: msg };
+    }
   }
 }

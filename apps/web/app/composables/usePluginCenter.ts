@@ -12,10 +12,12 @@
 import { loadPluginSlots, usePluginSlots } from '~/composables/usePlugins';
 import { notify } from '~/composables/useSession';
 import type {
+  InstallPluginResult,
   PluginBridgeProbe,
   PluginCenterTab,
   PluginEvent,
   PluginItem,
+  PluginMarketItem,
   PluginSlot,
 } from '~/types/plugin';
 import { pluginNeedsBridge } from '~/types/plugin';
@@ -35,6 +37,12 @@ export const usePluginCenter = () => {
   const selectedId = useState<string | null>('plugin-center-selected-id', () => null);
   const activeTab = useState<PluginCenterTab>('plugin-center-active-tab', () => 'entries');
   const plugins = useState<PluginItem[]>('plugin-center-plugins', () => []);
+  /** P0 真市场：来自 registry 的目录，与本地 plugins 解耦 */
+  const market = useState<PluginMarketItem[]>('plugin-center-market', () => []);
+  const marketSource = useState<'local' | 'remote'>('plugin-center-market-source', () => 'local');
+  const marketError = useState<string>('plugin-center-market-error', () => '');
+  const marketLoading = useState<boolean>('plugin-center-market-loading', () => false);
+  const marketLoaded = useState<boolean>('plugin-center-market-loaded', () => false);
   const probes = useState<Record<string, PluginBridgeProbe>>('plugin-center-probes', () => ({}));
   const events = useState<Record<string, PluginEvent[]>>('plugin-center-events', () => ({}));
   const loading = useState<boolean>('plugin-center-loading', () => false);
@@ -60,9 +68,7 @@ export const usePluginCenter = () => {
   );
 
   const selected = computed<PluginItem | null>(() => plugins.value.find((p) => p.id === selectedId.value) ?? null);
-  /** P1 没有独立 market/registry API：市场视图即 manifest 扫描出的全量插件，安装=启用。 */
   const installed = computed(() => plugins.value);
-  const market = computed(() => plugins.value);
   /** 桥接默认目标：显式选中优先，其次声明了桥接能力的插件，最后取第一个。 */
   const bridgeTarget = computed<PluginItem | null>(() => {
     if (selected.value) return selected.value;
@@ -191,6 +197,99 @@ export const usePluginCenter = () => {
   const install = (id: string) => setEnabled(id, true);
   const uninstall = (id: string) => setEnabled(id, false);
 
+  /** P0 真市场：拉 registry 目录（本地 registry.json / 远端 PLUGIN_REGISTRY_URL）。 */
+  const loadMarket = async (force = false, q = '', tag = ''): Promise<PluginMarketItem[]> => {
+    if (!force && marketLoaded.value) return market.value;
+    marketLoading.value = true;
+    marketError.value = '';
+    try {
+      const params = new URLSearchParams();
+      if (q.trim()) params.set('q', q.trim());
+      if (tag.trim()) params.set('tag', tag.trim());
+      const qs = params.toString();
+      const data = await api.get<{
+        items: PluginMarketItem[];
+        source: 'local' | 'remote';
+        error?: string;
+        total: number;
+      }>(`/plugins/market/search${qs ? `?${qs}` : ''}`);
+      market.value = data?.items ?? [];
+      marketSource.value = data?.source ?? 'local';
+      marketError.value = data?.error ?? '';
+      marketLoaded.value = true;
+    } catch (e: any) {
+      fail(e, '插件市场加载失败');
+      market.value = [];
+    } finally {
+      marketLoading.value = false;
+    }
+    return market.value;
+  };
+
+  /** P0 真安装：从 GitHub raw 拉 manifest.json，sha256 校验后落盘。成功后刷新本地列表 + slot + 市场状态。 */
+  const installGithub = async (
+    dto: { repo: string; ref?: string; path?: string; sha256?: string },
+  ): Promise<InstallPluginResult> => {
+    try {
+      const data = await api.post<InstallPluginResult>('/plugins/install-github', dto);
+      if (!data?.ok) {
+        notify(data?.message ?? '安装失败');
+        return data ?? { ok: false, message: '安装失败' };
+      }
+      loaded.value = false;
+      await refresh(true);
+      marketLoaded.value = false;
+      await loadMarket(true);
+      notify(`已安装 ${data?.plugin?.name ?? dto.repo}`);
+      return data;
+    } catch (e: any) {
+      fail(e, '安装失败');
+      return { ok: false, message: e?.data?.message ?? e?.message ?? '安装失败' };
+    }
+  };
+
+  /** P0 在线升级：仅 GitHub 来源插件，远端版本更高才覆盖 manifest，config 保留。 */
+  const upgradePlugin = async (id: string, sha256?: string): Promise<InstallPluginResult> => {
+    try {
+      const data = await api.post<InstallPluginResult>(`/plugins/${encodeId(id)}/upgrade`, sha256 ? { sha256 } : {});
+      if (!data?.ok) notify(data?.message ?? '升级失败');
+      if (data?.ok) {
+        loaded.value = false;
+        await refresh(true);
+        marketLoaded.value = false;
+        await loadMarket(true);
+      }
+      return data ?? { ok: false, message: '升级失败' };
+    } catch (e: any) {
+      fail(e, '升级失败');
+      return { ok: false, message: e?.data?.message ?? e?.message ?? '升级失败' };
+    }
+  };
+
+  /** P0 真卸载：删外部插件目录 + sqlite 行，内置插件拒绝。 */
+  const uninstallPlugin = async (id: string): Promise<boolean> => {
+    try {
+      const data = await api.post<{ ok: boolean; message?: string }>(
+        `/plugins/${encodeId(id)}/uninstall`,
+        {},
+      );
+      if (!data?.ok) {
+        notify(data?.message ?? '卸载失败');
+        return false;
+      }
+      loaded.value = false;
+      await refresh(true);
+      await loadPluginSlots(true);
+      marketLoaded.value = false;
+      await loadMarket(true);
+      notify(data?.message ?? '已卸载');
+      return true;
+    } catch (e: any) {
+      fail(e, '卸载失败');
+      return false;
+    }
+  };
+
   /** 原样保存整份 config（桥接 host/port 等非 schema 字段也走这里） */
   const saveConfig = async (id: string, config: Record<string, any>): Promise<boolean> => {
     try {
@@ -270,6 +369,7 @@ export const usePluginCenter = () => {
     open.value = true;
     void loadPluginSlots();
     await refresh();
+    if (tab === 'market') void loadMarket(true);
     const targetId = id ?? bridgeTarget.value?.id;
     if (targetId) void loadEvents(targetId);
   };
@@ -294,13 +394,20 @@ export const usePluginCenter = () => {
     bridgeGroups,
     installed,
     market,
+    marketSource,
+    marketError,
+    marketLoading,
     refresh,
+    loadMarket,
     fetchDetail,
     probe,
     loadEvents,
     setEnabled,
     install,
     uninstall,
+    installGithub,
+    upgradePlugin,
+    uninstallPlugin,
     saveConfig,
     saveSettings,
     rescan,

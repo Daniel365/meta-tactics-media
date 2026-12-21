@@ -95,6 +95,54 @@ export interface PluginPageMeta {
   description?: string;
 }
 
+/** manifest 里的分发来源：当前只支持 GitHub raw。 */
+export interface PluginSource {
+  type: 'github';
+  repo: string;
+  ref?: string;
+  path?: string;
+  sha256?: string;
+}
+
+/** registry 清单条目（市场可发现插件，与本地已安装解耦）。 */
+export interface PluginRegistryItem {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  author?: string;
+  icon?: string;
+  keywords?: string[];
+  capabilities?: string[];
+  repo?: string;
+  ref?: string;
+  path?: string;
+  sha256?: string;
+  builtin?: boolean;
+}
+
+/** 市场条目 = registry 条目 + 本地安装状态。 */
+export interface PluginMarketItem extends PluginRegistryItem {
+  installed: boolean;
+  installedVersion: string | null;
+  upgradable: boolean;
+}
+
+export interface MarketSearchResult {
+  items: PluginMarketItem[];
+  source: 'local' | 'remote';
+  error?: string;
+  total: number;
+}
+
+export interface InstallPluginResult {
+  ok: boolean;
+  plugin?: PluginItem;
+  message?: string;
+  manifestUrl?: string;
+  sha256?: string;
+}
+
 export interface PluginItem {
   id: string;
   name: string;
@@ -106,6 +154,10 @@ export interface PluginItem {
   uiSlots?: PluginSlot[];
   page?: PluginPageMeta;
   settings?: PluginSetting[];
+  source?: PluginSource;
+  keywords?: string[];
+  homepage?: string;
+  license?: string;
   enabled: boolean;
   config: Record<string, any>;
   installed_at: string | null;

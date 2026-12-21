@@ -74,24 +74,74 @@
           />
         </section>
 
-        <!-- 插件市场（来源：manifest 扫描，安装 = 启用） -->
+        <!-- 插件市场（P0：registry 目录，与本地已安装解耦） -->
         <section v-else-if="center.activeTab.value === 'market'" class="grid min-w-0 gap-2.5">
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <div class="min-w-0 flex-1 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
-              目录来自插件目录 manifest 扫描。安装即启用本地插件；卸载 / 移除目录后重新扫描可更新列表。
-            </div>
-            <Button size="sm" variant="ghost" :disabled="center.loading.value" @click="center.rescan()">
-              <RefreshCw class="h-3.5 w-3.5" /> 重新扫描
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              v-model="marketQuery"
+              type="search"
+              placeholder="搜索市场插件…"
+              class="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-[12.5px] outline-none placeholder:text-muted-foreground focus:border-primary"
+              @keyup.enter="doMarketSearch"
+            />
+            <Button size="sm" variant="secondary" :disabled="center.marketLoading.value" @click="doMarketSearch">
+              <Search class="h-3.5 w-3.5" /> 搜索
+            </Button>
+            <Button size="sm" variant="ghost" :disabled="center.marketLoading.value" @click="center.loadMarket(true)">
+              <RefreshCw class="h-3.5 w-3.5" /> 刷新
             </Button>
           </div>
-          <PluginCard
-            v-for="p in center.market.value"
-            :key="p.id"
-            :plugin="p"
-            mode="market"
-            :busy="center.loading.value"
-            @toggle="(id, v) => center.install(id)"
-            @save-settings="(id, s) => center.saveSettings(id, s)"
+          <div class="rounded-lg border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+            目录来源：{{ center.marketSource.value === 'remote' ? '远端 registry' : '本地 registry.json' }}（共 {{ center.market.value.length }} 项）。
+            带 repo 的插件可从 GitHub 在线安装 / 升级 / 卸载；内置插件随发行版提供。
+          </div>
+          <div v-if="center.marketError.value" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-600">
+            {{ center.marketError.value }}
+          </div>
+
+          <!-- 手动按 owner/repo 安装（registry 之外的插件） -->
+          <div class="grid gap-2 rounded-lg border border-dashed border-border p-3">
+            <p class="text-[12px] font-medium">按 GitHub 仓库安装</p>
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                v-model="manualRepo"
+                type="text"
+                placeholder="owner/repo"
+                class="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 font-mono text-[12px] outline-none placeholder:text-muted-foreground focus:border-primary"
+              />
+              <input
+                v-model="manualRef"
+                type="text"
+                placeholder="ref（可选，默认 main）"
+                class="w-36 rounded-lg border border-border bg-background px-3 py-2 font-mono text-[11.5px] outline-none placeholder:text-muted-foreground focus:border-primary"
+              />
+              <Button size="sm" variant="primary" :disabled="installing || !manualRepo.trim()" @click="doManualInstall">
+                {{ installing ? '安装中…' : '安装' }}
+              </Button>
+            </div>
+            <p class="text-[10.5px] text-muted-foreground">仓库内需有 manifest.json（可在子目录，填到下方路径）。仅接受 github.com / raw.githubusercontent.com。</p>
+            <input
+              v-model="manualPath"
+              type="text"
+              placeholder="仓库内插件目录（可选，如 plugins/my-plugin）"
+              class="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-[11.5px] outline-none placeholder:text-muted-foreground focus:border-primary"
+            />
+          </div>
+
+          <div v-if="center.marketLoading.value && !center.market.value.length" class="grid gap-2">
+            <SkeletonRows :count="3" />
+          </div>
+          <div v-else-if="!center.market.value.length" class="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[12.5px] text-muted-foreground">
+            市场暂无插件。可通过上方仓库地址安装，或配置 PLUGIN_REGISTRY_URL 指向远端清单。
+          </div>
+          <PluginMarketCard
+            v-for="item in center.market.value"
+            :key="item.id"
+            :item="item"
+            :busy="installing"
+            @install="onInstall"
+            @upgrade="onUpgrade"
+            @uninstall="onUninstall"
             @open-detail="gotoDetail"
           />
         </section>
@@ -139,7 +189,6 @@
               :saving="center.loading.value"
               @probe="doProbe"
               @toggle="(id, v) => center.setEnabled(id, v)"
-              @save-config="(id, cfg) => center.saveConfig(id, cfg)"
               @save-settings="(id, s) => center.saveSettings(id, s)"
             />
           </div>
@@ -150,13 +199,66 @@
 </template>
 
 <script setup lang="ts">
-import { Info, PlugZap, RefreshCw } from 'lucide-vue-next';
-import type { PluginCenterTab } from '~/types/plugin';
+import { Info, PlugZap, RefreshCw, Search } from 'lucide-vue-next';
+import type { PluginCenterTab, PluginMarketItem } from '~/types/plugin';
 
 const center = usePluginCenter();
 const open = computed(() => center.open.value);
 /** 按插件 id 记录探测中状态，多插件分组时不会互相覆盖 */
 const probing = reactive<Record<string, boolean>>({});
+
+/** 市场搜索与手动安装 */
+const marketQuery = ref('');
+const installing = ref(false);
+const manualRepo = ref('');
+const manualRef = ref('');
+const manualPath = ref('');
+
+const doMarketSearch = () => void center.loadMarket(true, marketQuery.value);
+
+const onInstall = async (item: PluginMarketItem) => {
+  if (!item.repo) return;
+  installing.value = true;
+  try {
+    await center.installGithub({ repo: item.repo, ref: item.ref, path: item.path, sha256: item.sha256 });
+  } finally {
+    installing.value = false;
+  }
+};
+const onUpgrade = async (item: PluginMarketItem) => {
+  installing.value = true;
+  try {
+    await center.upgradePlugin(item.id, item.sha256);
+  } finally {
+    installing.value = false;
+  }
+};
+const onUninstall = async (item: PluginMarketItem) => {
+  installing.value = true;
+  try {
+    await center.uninstallPlugin(item.id);
+  } finally {
+    installing.value = false;
+  }
+};
+const doManualInstall = async () => {
+  if (!manualRepo.value.trim()) return;
+  installing.value = true;
+  try {
+    const ok = await center.installGithub({
+      repo: manualRepo.value.trim(),
+      ref: manualRef.value.trim() || undefined,
+      path: manualPath.value.trim() || undefined,
+    });
+    if (ok.ok) {
+      manualRepo.value = '';
+      manualRef.value = '';
+      manualPath.value = '';
+    }
+  } finally {
+    installing.value = false;
+  }
+};
 
 const tabs = computed(() => [
   {
@@ -183,7 +285,12 @@ const handleOpenChange = (v: boolean) => {
 
 const tabProxy = computed<string>({
   get: () => center.activeTab.value,
-  set: (v) => (center.activeTab.value = v as PluginCenterTab),
+  set: (v) => {
+    center.activeTab.value = v as PluginCenterTab;
+    // 从侧栏打开时 openDrawer 没带 tab=market，手动点过来必须自己拉一次，
+    // 否则市场永远停在上一次的空状态（loadMarket 内部按 marketLoaded 去重，重复点不重复请求）。
+    if (v === 'market') void center.loadMarket();
+  },
 });
 
 const doProbe = async (id: string) => {

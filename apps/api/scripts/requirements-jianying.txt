@@ -1,0 +1,6 @@
+# 剪映草稿导出附加依赖（成片主链路不依赖，缺失时自动跳过）
+# 安装：python3 -m pip install -r apps/api/scripts/requirements-jianying.txt
+# 装到项目专属 venv（推荐，避免污染系统 python）：
+#   python3 -m venv apps/api/.venv-jianying
+#   apps/api/.venv-jianying/bin/pip install -r apps/api/scripts/requirements-jianying.txt
+pyJianYingDraft==0.3.1

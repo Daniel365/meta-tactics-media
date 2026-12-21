@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "_note": "插件市场目录。离线默认读本文件；设置 PLUGIN_REGISTRY_URL 可指向远端同名清单（仅 github.com / raw.githubusercontent.com）。id 与 manifest.id 必须一致；带 repo 的条目可在线安装/升级，builtin 条目随发行版提供。",
+  "plugins": [
+    {
+      "id": "local-agent-bridge",
+      "name": "本地 Agent 桥",
+      "description": "把本机 codex / opencode 作为写作引擎接入，数据不出本机。",
+      "version": "1.0.0",
+      "author": "元弈梦媒内置",
+      "icon": "bot",
+      "keywords": ["agent", "local", "offline"],
+      "capabilities": ["ai.completion", "local.agent", "offline"],
+      "builtin": true
+    },
+    {
+      "id": "multipost-publisher",
+      "name": "浏览器一键发布",
+      "description": "把成片与稿件交给本机浏览器扩展，在已登录平台发布页自动填写。",
+      "version": "1.0.0",
+      "author": "元弈梦媒内置",
+      "icon": "multipost-publisher",
+      "keywords": ["publish", "browser"],
+      "capabilities": ["publish.browser-extension", "publish.video"],
+      "builtin": true
+    }
+  ]
+}

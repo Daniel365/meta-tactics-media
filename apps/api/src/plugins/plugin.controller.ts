@@ -34,6 +34,20 @@ export class PluginController {
     return { plugins: await this.svc.list() };
   }
 
+  /** P0 真市场：registry 目录 + 本地安装状态。?q=&tag= 过滤。 */
+  @Get('market/search')
+  async marketSearch(@Query('q') q?: string, @Query('tag') tag?: string) {
+    return this.svc.marketSearch(q, tag);
+  }
+
+  /** P0 真安装：从 GitHub raw 拉 manifest.json，sha256 校验后落盘。失败返回 ok:false。 */
+  @Post('install-github')
+  async installGithub(
+    @Body() body: { repo: string; ref?: string; path?: string; sha256?: string },
+  ) {
+    return this.svc.installFromGithub(body ?? ({} as any));
+  }
+
   /** 单插件详情（含 manifest、enabled、config、installed_at）；不存在返回 plugin: null */
   @Get(':id')
   async detail(@Param('id') id: string) {
@@ -84,6 +98,18 @@ export class PluginController {
       plugin,
       ...(cleaned ? { removed_groups: cleaned.removed_groups, removed_models: cleaned.removed_models } : {}),
     };
+  }
+
+  /** P0 在线升级：仅 GitHub 来源插件；远端版本更高才覆盖 manifest，config 保留。body.sha256 可选（registry 新版本期望值）。 */
+  @Post(':id/upgrade')
+  async upgrade(@Param('id') id: string, @Body() body?: { sha256?: string }) {
+    return this.svc.upgrade(id, body?.sha256);
+  }
+
+  /** P0 卸载：删外部插件目录 + sqlite 行，内置插件拒绝。 */
+  @Post(':id/uninstall')
+  async uninstall(@Param('id') id: string) {
+    return this.svc.uninstall(id);
   }
 
   /** 原样保存 config（不校验），保留给桥接 host/port 这类非 schema 字段 */

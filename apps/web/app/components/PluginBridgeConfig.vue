@@ -96,38 +96,25 @@
           >没读到本地引擎清单。</p>
         </div>
 
-        <!-- 端点字段与插件 settings 共用同一个表单组件，不再手写第二份表单 -->
-        <PluginSettingsForm
-          v-model="draft"
-          :schema="bridgeSchema"
-          :disabled="saving"
-          layout="grid"
-          @validity="hasError = $event"
-        />
-
-        <div class="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="primary" :disabled="saving || hasError" @click="doSave">保存配置</Button>
-          <Button size="sm" variant="secondary" :disabled="saving" @click="toggleRunning">
-            {{ plugin.enabled ? '停止桥接' : '启动桥接' }}
-          </Button>
-          <span class="text-[11.5px] text-muted-foreground">启动 / 停止对应插件启用状态；探测由后端发起，避免浏览器跨域。</span>
-        </div>
-
-        <!-- 插件自身 manifest.settings 也走同一组件（保留旧链路，避免双重实现） -->
+        <!-- 配置单一来源：host/port 等端点字段已在 manifest.settings 声明，与插件其它配置共用同一表单 -->
         <div v-if="(plugin.settings?.length ?? 0) > 0" class="grid gap-2 rounded-lg border border-border bg-background/40 p-3">
-          <p class="text-[12px] font-medium">插件配置项</p>
+          <p class="text-[12px] font-medium">插件配置</p>
           <PluginSettingsForm
             v-model="settingsDraft"
             :schema="(plugin.settings ?? []) as PluginSetting[]"
             :disabled="saving"
-            layout="stack"
+            layout="grid"
             @validity="(v: boolean) => (settingsDraftError = v)"
           />
-          <div class="flex justify-end">
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <Button size="sm" variant="secondary" :disabled="saving" @click="toggleRunning">
+              {{ plugin.enabled ? '停止桥接' : '启动桥接' }}
+            </Button>
             <Button size="sm" variant="primary" :disabled="saving || settingsDraftError" @click="doSaveSettings">
-              保存插件配置
+              保存配置
             </Button>
           </div>
+          <span class="text-[11px] text-muted-foreground">Host / Port 来自 manifest.settings 默认值，用户改写存 sqlite；启动 / 停止对应插件启用状态，探测由后端发起。</span>
         </div>
 
         <div class="grid gap-1 rounded-lg border border-border bg-background/50 p-3">
@@ -156,45 +143,15 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   'probe': [id: string];
-  'save-config': [id: string, config: Record<string, any>];
   'save-settings': [id: string, settings: Record<string, any>];
   'toggle': [id: string, enabled: boolean];
 }>();
 
-const hasError = ref(false);
 const settingsDraftError = ref(false);
-
-/**
- * 端点字段走 schema 描述，复用 PluginSettingsForm。
- * 这两个键不在 manifest.settings 里（属于运行期连接参数），保存时与 settings 合并进 config。
- */
-const bridgeSchema = computed<PluginSetting[]>(() => [
-  {
-    key: 'host',
-    label: '桥接 Host',
-    type: 'string',
-    placeholder: '127.0.0.1',
-    help: '本机或局域网内 Agent 桥地址',
-  },
-  {
-    key: 'port',
-    label: '桥接 Port',
-    type: 'number',
-    min: 1,
-    max: 65535,
-    placeholder: '18472',
-    help: 'opencode-bridge 默认 18472',
-  },
-]);
-
-const draft = ref<Record<string, any>>({ host: '127.0.0.1', port: 18472 });
 const settingsDraft = ref<Record<string, any>>({});
 
+/** 单一来源：host/port 等端点已在 manifest.settings 声明，统一走 settingsDraft，保存走 saveSettings。 */
 const sync = () => {
-  draft.value = {
-    host: String(props.plugin.config?.host ?? props.plugin.config?.bridgeHost ?? '127.0.0.1'),
-    port: Number(props.plugin.config?.port ?? props.plugin.config?.bridgePort ?? 18472) || 18472,
-  };
   const next: Record<string, any> = {};
   for (const s of props.plugin.settings ?? []) {
     const raw = props.plugin.config?.[s.key];
@@ -270,13 +227,6 @@ const logSummary = computed(() => {
   return lines.length ? lines.join('\n') : '尚未探测，也没有事件记录。点击「重新探测」获取状态。';
 });
 
-const mergedConfig = () => ({
-  ...props.plugin.config,
-  ...settingsDraft.value,
-  host: String(draft.value.host || '127.0.0.1').trim(),
-  port: Number(draft.value.port) || 18472,
-});
-const doSave = () => emit('save-config', props.plugin.id, mergedConfig());
 const doSaveSettings = () => emit('save-settings', props.plugin.id, { ...settingsDraft.value });
 const toggleRunning = () => emit('toggle', props.plugin.id, !props.plugin.enabled);
 </script>
