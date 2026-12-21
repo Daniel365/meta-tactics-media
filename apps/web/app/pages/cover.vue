@@ -25,13 +25,17 @@
               <option v-for="c in contents" :key="c.id" :value="c.id">{{ c.title }}</option>
             </Select>
           </div>
-          <p v-if="pickedContent" class="rounded-[8px] bg-selected/40 px-2.5 py-1.5 text-[11.5px] text-muted" data-script-source>
-            已带入「{{ contents.find((c) => c.id === pickedContent)?.title ?? '母稿' }}」正文，生成标题与封面都以这份文稿为准；画幅 / 清晰度 / 模型走工作台默认，无需另配。
-          </p>
+          <div v-if="pickedContent" class="grid gap-1.5 rounded-[8px] bg-selected/40 px-2.5 py-2 text-[11.5px] text-muted" data-script-source>
+            <p>已带入「{{ contents.find((c) => c.id === pickedContent)?.title ?? '母稿' }}」正文（{{ resolvedScript.length }} 字），生成标题与封面都以这份文稿为准，下方无需再粘贴；想改文案时再在下方填写，会以填写内容为准。</p>
+            <details v-if="resolvedScript">
+              <summary class="cursor-pointer font-medium text-accent">预览已带入的正文</summary>
+              <pre class="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap font-sans text-[11.5px] leading-relaxed">{{ resolvedScript }}</pre>
+            </details>
+          </div>
 
           <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
-            <label for="cover-script">本期文稿 <span class="text-[11px] font-normal text-muted">（必填其一：选母稿或粘贴文稿 · {{ resolvedScript.length }} 字）</span></label>
-            <Textarea v-model="scriptText" rows="7" maxlength="16000" placeholder="粘贴本期口播全文" smart target-id="cover.script" field-hint="封面用文稿" ai-mode="shorten" @input="scriptError = ''" />
+            <label for="cover-script">本期文稿 <span class="text-[11px] font-normal text-muted">（{{ pickedContent ? '已选母稿时可留空，填写则以填写内容为准' : '必填其一：选母稿或粘贴文稿' }} · 当前生效 {{ resolvedScript.length }} 字）</span></label>
+            <Textarea v-model="scriptText" rows="7" maxlength="16000" :placeholder="pickedContent ? '已带入母稿正文，无需粘贴；如需改文案，在这里填写覆盖' : '粘贴本期口播全文'" smart target-id="cover.script" field-hint="封面用文稿" ai-mode="shorten" @input="scriptError = ''" />
             <p v-if="scriptError" class="text-[11.5px] text-danger" role="alert" data-cover-script-error>{{ scriptError }}</p>
           </div>
 
@@ -50,7 +54,7 @@
 
         <fieldset class="grid gap-3 rounded-[12px] border border-border bg-card px-4 py-4 sm:px-5">
           <legend class="px-1 text-[14px] font-semibold">封面标题</legend>
-          <p class="text-[11.5px] leading-relaxed text-muted">可以自己写主标题，也可以让 AI 从文稿里挑 5 个短标题再选一个。</p>
+          <p class="text-[11.5px] leading-relaxed text-muted">可以自己写主标题，也可以让 AI 从文稿里挑 {{ titleCount }} 个短标题再选一个。</p>
 
           <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
             <label for="cover-title">主标题 <span class="text-[11px] font-normal text-muted">（{{ titleMode === 'ai' ? 'AI 生成后默认选中第一条，可改选' : '建议 12~20 字，最多 40 字' }}）</span></label>
@@ -95,7 +99,8 @@
           <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
             <span id="cover-ratio-label">封面画幅</span>
             <Segmented :model-value="ratio" :options="ratioOptions" aria-labelledby="cover-ratio-label" @update:model-value="pickRatio" />
-            <p class="text-[11px] font-normal text-muted">从工作台统一比例目录派生，规则里的旧值自动归一。</p>
+            <p v-if="compatNotice" class="text-[11px] font-normal text-warning" role="status">{{ compatNotice }}</p>
+            <p v-else class="text-[11px] font-normal text-muted">划线比例为当前出图模型不支持，已禁用；切换模型后可选范围随之变化。</p>
           </div>
 
           <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
@@ -158,7 +163,7 @@
                   <div class="flex flex-wrap items-center gap-1.5">
                     <Badge tone="muted">{{ c.ratio }} · {{ ratioPixels(c.ratio) }}<template v-if="c.resolution"> · {{ c.resolution }}</template><template v-if="c.model"> · {{ c.model }}</template></Badge>
                     <Badge v-if="c.caption" tone="muted">{{ c.caption }}</Badge>
-                    <Button size="sm" :data-cover-download="c.id" @click="downloadCover(c)">{{ coverSrc(c) ? '下载' : '下载（无图片）' }}</Button>
+                    <Button type="button" size="sm" :data-cover-download="c.id" @click="downloadCover(c)">{{ coverSrc(c) ? `下载 ${coverExt(c).toUpperCase()} · ${ratioPixels(c.ratio)}` : '下载（无图片）' }}</Button>
                   </div>
                 </div>
               </div>
@@ -230,19 +235,54 @@ const resolution = ref<ResolutionKey>(coverEff.value.defaults.resolution as Reso
 const resolutionOptions = computed(() => {
   const media = mediaOf(model.value);
   const keys = coverEff.value.resolutions[media] ?? [];
-  return keys.map((r) => ({ key: r, label: resolutionLabel(r, media) }));
+  const allowed = configForScene('cover', model.value, customModels.value).resolutions[media] ?? [];
+  return keys.map((r) => ({
+    key: r,
+    label: allowed.includes(r) ? resolutionLabel(r, media) : `${resolutionLabel(r, media)}（不支持）`,
+    disabled: !allowed.includes(r),
+    hint: '当前出图模型不支持这个清晰度',
+  }));
 });
+/** 当前模型真正能生成的比例/清晰度（场景开放范围 ∩ 模型能力），UI 禁用与自动纠正共用这一份 */
+const allowedRatios = computed(() => {
+  const byModel = configForScene('cover', model.value, customModels.value).ratios;
+  return coverEff.value.ratios.filter((r) => byModel.includes(r));
+});
+const allowedResolutions = computed(() => {
+  const media = mediaOf(model.value);
+  const byModel = configForScene('cover', model.value, customModels.value).resolutions[media] ?? [];
+  return (coverEff.value.resolutions[media] ?? []).filter((r) => byModel.includes(r));
+});
+const compatNotice = ref('');
+/**
+ * 默认值/规则/切模型后若当前比例或清晰度不被模型支持，立即纠正到可生成的默认值，
+ * 避免「默认组合点生成即报错」。纠正只动不兼容项，并把原因写到比例下方。
+ */
+const ensureCompatible = () => {
+  const notes: string[] = [];
+  if (allowedRatios.value.length && !allowedRatios.value.includes(ratio.value)) {
+    const fallback = allowedRatios.value.includes(coverEff.value.defaults.ratio)
+      ? coverEff.value.defaults.ratio
+      : (allowedRatios.value.includes('3:4' as RatioKey) ? ('3:4' as RatioKey) : allowedRatios.value[0]);
+    notes.push(`当前模型不支持 ${ratio.value}，已自动切换为 ${fallback}`);
+    ratio.value = fallback;
+  }
+  if (allowedResolutions.value.length && !allowedResolutions.value.includes(resolution.value)) {
+    const fallback = allowedResolutions.value.includes(coverEff.value.defaults.resolution)
+      ? coverEff.value.defaults.resolution
+      : allowedResolutions.value[0];
+    notes.push(`当前模型不支持清晰度 ${resolution.value}，已自动切换为 ${fallback}`);
+    resolution.value = fallback;
+  }
+  if (notes.length) compatNotice.value = `${notes.join('；')}。`;
+};
 /** 出图模型下拉分组：内置 / 各本地引擎分组 / 自定义 */
 const modelGroups = computed(() => modelOptionGroups(coverEff.value.models, customModels.value));
 const model = ref<ModelKey>(coverEff.value.defaults.model as ModelKey);
 const pickModel = (m: ModelKey) => {
   modelTouched.value = true;
   model.value = m;
-  const media = mediaOf(m);
-  const narrowed = configForScene('cover', m, customModels.value).resolutions[media] ?? [];
-  const allowed = narrowed.filter((r) => (coverEff.value.resolutions[media] ?? []).includes(r));
-  const keys = allowed.length ? allowed : (coverEff.value.resolutions[media] ?? []);
-  if (keys.length && !(keys as readonly string[]).includes(resolution.value)) resolution.value = keys[0];
+  ensureCompatible();
 };
 
 const videoInput = ref<HTMLInputElement>();
@@ -263,7 +303,15 @@ const focusPreset: Record<string, string> = {
 const focus = ref('');
 const focusTouched = ref(false);
 /** 封面画幅统一从工作台有效场景派生，规则旧值用 normalizeRatio 归一 */
-const ratioOptions = computed(() => coverEff.value.ratios.map((r) => ({ key: r, label: r, ratio: r })));
+const ratioOptions = computed(() =>
+  coverEff.value.ratios.map((r) => ({
+    key: r,
+    label: allowedRatios.value.includes(r) ? r : `${r}（不支持）`,
+    ratio: r,
+    disabled: !allowedRatios.value.includes(r),
+    hint: '当前出图模型不支持这个画幅',
+  })),
+);
 const ratio = ref<RatioKey>(coverEff.value.defaults.ratio as RatioKey);
 const scriptError = ref('');
 const titleError = ref('');
@@ -271,10 +319,20 @@ const ratioTouched = ref(false);
 const modelTouched = ref(false);
 const resolutionTouched = ref(false);
 const pickRatio = (v: string) => {
+  const next = normalizeRatio(String(v));
+  if (!allowedRatios.value.includes(next)) {
+    compatNotice.value = `当前模型不支持 ${next}，请选未划线的画幅，或先切换出图模型。`;
+    return;
+  }
   ratioTouched.value = true;
-  ratio.value = normalizeRatio(String(v));
+  compatNotice.value = '';
+  ratio.value = next;
 };
 const pickResolution = (v: string) => {
+  if (!allowedResolutions.value.includes(v as ResolutionKey)) {
+    compatNotice.value = `当前模型不支持清晰度 ${v}，请选未划线的清晰度，或先切换出图模型。`;
+    return;
+  }
   resolutionTouched.value = true;
   resolution.value = v as ResolutionKey;
 };
@@ -285,6 +343,7 @@ watch(coverEff, (eff) => {
   if (!resolutionTouched.value && (eff.resolutions[mediaOf(model.value)] ?? []).includes(eff.defaults.resolution)) {
     resolution.value = eff.defaults.resolution;
   }
+  ensureCompatible();
 }, { immediate: true });
 watch(coverRules, (r) => {
   if (!r) return;
@@ -298,6 +357,7 @@ watch(coverRules, (r) => {
     const media = mediaOf(model.value);
     if ((coverEff.value.resolutions[media] ?? []).includes(r.resolution)) resolution.value = r.resolution;
   }
+  ensureCompatible();
 }, { immediate: true, deep: true });
 const titleCount = computed(() => {
   const n = Number(coverRules.value?.title_count ?? 5);
@@ -405,7 +465,8 @@ const genTitles = async () => {
   try {
     const res = await api.post(`/workspaces/${id}/video-covers/titles`, { text, count: titleCount.value, skills: activeSkills.value, workspace_id: id });
     titles.value = (res.titles ?? []).map((t: any) => (typeof t === 'string' ? t : t.title));
-    coverTitle.value = titles.value[0] ?? '';
+    // 候选只供点选：已有主标题时不自动覆盖，避免原标题无声消失
+    if (!String(coverTitle.value ?? '').trim()) coverTitle.value = titles.value[0] ?? '';
     titleError.value = '';
   } catch (e: any) {
     notify(e.message ?? '生成标题失败');
@@ -433,6 +494,11 @@ const waitJob = async (id: string, jobId: string) => {
 /** 同源相对路径优先（经 web 代理，跨端口开发环境也不会指到错误源） */
 const coverSrc = (c: any) => String(c?.path || c?.url || '');
 
+const coverExt = (c: any) => {
+  const m = String(coverSrc(c)).split(/[?#]/)[0].match(/\.(png|jpe?g|webp)$/i);
+  return (m?.[1] ?? 'png').toLowerCase().replace('jpeg', 'jpg');
+};
+/** 下载只导出这一张已有图片，绝不按当前表单重新生成、不扣积分 */
 const downloadCover = (c: any) => {
   const src = coverSrc(c);
   if (!src) {
@@ -442,11 +508,12 @@ const downloadCover = (c: any) => {
   const a = document.createElement('a');
   a.href = src;
   const safeTitle = String(c.title || coverTitle.value || 'cover').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
-  a.download = `封面-${safeTitle}-${String(c.ratio || ratio.value).replace(':', 'x')}.png`;
+  a.download = `封面-${safeTitle}-${String(c.ratio || ratio.value).replace(':', 'x')}.${coverExt(c)}`;
   a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   a.remove();
+  notify('已开始下载封面图');
 };
 
 const onPortrait = (e: Event) => {
@@ -455,6 +522,12 @@ const onPortrait = (e: Event) => {
 };
 
 const generate = async () => {
+  // 提交前拦截不兼容组合：自动纠正并让用户确认，不把后端英文报错甩给用户、更不先扣积分
+  if (!allowedRatios.value.includes(ratio.value) || !allowedResolutions.value.includes(resolution.value)) {
+    ensureCompatible();
+    notify(compatNotice.value || '已切换到当前模型支持的画幅/清晰度，请确认后再次生成');
+    return;
+  }
   const script = resolvedScript.value;
   scriptError.value = script ? '' : '选一份母稿或粘贴本期文稿。';
   titleError.value = String(coverTitle.value ?? '').trim() ? '' : '填一个主标题，或点「生成标题方案」。';

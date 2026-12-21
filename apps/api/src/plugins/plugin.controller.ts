@@ -79,6 +79,21 @@ export class PluginController {
     return this.svc.setEngineEnabled(id, engineId, body?.enabled !== false);
   }
 
+  /**
+   * 一键安装本地引擎：后端在本机执行该引擎在服务端白名单里的安装命令。
+   * 立即返回 { ok, job, alreadyInstalled }，安装过程异步执行，前端轮询 GET 同一路径拿进度/结果。
+   */
+  @Post(':id/engines/:engineId/install')
+  async installEngine(@Param('id') id: string, @Param('engineId') engineId: string) {
+    return this.svc.installEngine(id, engineId);
+  }
+
+  /** 查询本地引擎安装任务状态：{ ok, job: { status, startedAt, finishedAt, exitCode, output, error } } */
+  @Get(':id/engines/:engineId/install')
+  async installEngineState(@Param('id') id: string, @Param('engineId') engineId: string) {
+    return this.svc.getEngineInstall(id, engineId);
+  }
+
   @Post(':id/probe')
   async probePost(@Param('id') id: string) {
     return { probe: await this.svc.probe(id) };

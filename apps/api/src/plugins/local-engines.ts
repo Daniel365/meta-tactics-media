@@ -1,7 +1,7 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { accessSync, constants, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 
 /**
  * 本地引擎清单（本地 agent）：CC Switch 支持的 CLI 应用（claude / codex / gemini /
@@ -166,6 +166,10 @@ export interface BridgeAgentStatus extends Omit<BridgeAgentSpec, 'chat'> {
   chat: boolean;
   /** 用户是否启用了该引擎（false = 已安装但被手动禁用，不参与桥接/模型接入） */
   enabled: boolean;
+  /** 安装方式：command = 后端直接执行安装命令；open = 只打开官方下载页（桌面应用） */
+  installKind: 'command' | 'open';
+  /** 后端是否正在执行该引擎的安装命令 */
+  installing: boolean;
 }
 
 /** PATH 里找可执行文件；找不到返回 null */
@@ -234,6 +238,179 @@ function versionOf(path: string): Promise<string> {
 let cached: { at: number; list: BridgeAgentStatus[] } | null = null;
 const CACHE_TTL_MS = 15_000;
 
+export type BridgeInstallStatus = 'running' | 'succeeded' | 'failed';
+
+export interface BridgeInstallJob {
+  engineId: string;
+  status: BridgeInstallStatus;
+  /** 毫秒时间戳 */
+  startedAt: number;
+  finishedAt?: number;
+  exitCode?: number | null;
+  /** 已脱色的最近安装输出（尾部截断，供失败排查/进度展示） */
+  output: string;
+  error?: string;
+}
+
+interface InstallEntry {
+  job: BridgeInstallJob;
+  done: Promise<BridgeInstallJob>;
+}
+
+/** 安装任务（内存态，进程重启清空；同一引擎同时只允许一个安装任务） */
+const installEntries = new Map<string, InstallEntry>();
+const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
+const INSTALL_OUTPUT_LIMIT = 8000;
+
+/** `open https://…` 只是打开官网下载页，不是真正的安装命令 */
+export function engineInstallKind(spec: BridgeAgentSpec): 'command' | 'open' {
+  return spec.install.trimStart().startsWith('open ') ? 'open' : 'command';
+}
+
+export function getBridgeInstallJob(id: string): BridgeInstallJob | null {
+  const entry = installEntries.get(id);
+  return entry ? { ...entry.job } : null;
+}
+
+function appendInstallOutput(job: BridgeInstallJob, chunk: unknown): void {
+  const text = String(chunk ?? '')
+    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+    .replace(/\r/g, '');
+  job.output = (job.output + text).slice(-INSTALL_OUTPUT_LIMIT);
+}
+
+/**
+ * 后端执行安装命令的环境：补齐 GUI 启动时可能缺失的 PATH（nvm 的 node 目录、
+ * Homebrew、/usr/local/bin），并关掉 npm 的更新检查/审计以加快输出。
+ */
+function installEnv(): NodeJS.ProcessEnv {
+  const extra = [
+    dirname(process.execPath),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    join(homedir(), '.npm-global', 'bin'),
+  ];
+  const path = [...extra, process.env.PATH ?? ''].filter(Boolean).join(delimiter);
+  return {
+    ...process.env,
+    PATH: path,
+    HOMEBREW_NO_AUTO_UPDATE: '1',
+    HOMEBREW_NO_INSTALL_CLEANUP: '1',
+    npm_config_fund: 'false',
+    npm_config_audit: 'false',
+    npm_config_update_notifier: 'false',
+  };
+}
+
+export interface BridgeInstallStart {
+  ok: boolean;
+  error?: string;
+  alreadyInstalled?: boolean;
+  job?: BridgeInstallJob;
+  /** 仅本次调用真正启动了新任务时返回，用于挂完成事件 */
+  done?: Promise<BridgeInstallJob>;
+}
+
+/**
+ * 启动一键安装：只接受服务端 BRIDGE_AGENTS 白名单里的 engineId，
+ * 执行的永远是清单里的 install 命令，前端不能传任意命令。
+ * 返回的 job 供前端轮询；done 供调用方记录完成事件。
+ */
+export function startBridgeAgentInstall(id: string): BridgeInstallStart {
+  const spec = engineSpec(id);
+  if (!spec) return { ok: false, error: `未知引擎：${id}` };
+
+  const existing = installEntries.get(id);
+  if (existing?.job.status === 'running') {
+    return { ok: true, job: { ...existing.job } };
+  }
+
+  // 已安装就不重复执行（例如另一个标签页刚装完）
+  const found = spec.app ? desktopAppPath(spec.app) : whichSync(spec.bin);
+  if (found) return { ok: true, alreadyInstalled: true };
+
+  const job: BridgeInstallJob = {
+    engineId: id,
+    status: 'running',
+    startedAt: Date.now(),
+    output: '',
+  };
+
+  let child: ReturnType<typeof spawn>;
+  try {
+    // 命令来自上面的服务端白名单常量；用 bash 是为了支持清单里的管道/curl 官方脚本。
+    child = spawn('/bin/bash', ['-c', spec.install], {
+      env: installEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+  } catch (e) {
+    job.status = 'failed';
+    job.finishedAt = Date.now();
+    job.error = (e as Error)?.message || '无法启动安装进程';
+    const failed = Promise.resolve({ ...job });
+    installEntries.set(id, { job, done: failed });
+    return { ok: false, error: job.error, job: { ...job } };
+  }
+
+  cached = null;
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let resolveDone!: (job: BridgeInstallJob) => void;
+  const done = new Promise<BridgeInstallJob>((resolve) => {
+    resolveDone = resolve;
+  });
+  const entry: InstallEntry = { job, done };
+  installEntries.set(id, entry);
+
+  const killProcessGroup = () => {
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      else child.kill('SIGKILL');
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* 进程已经退出 */
+      }
+    }
+  };
+
+  const finish = (status: BridgeInstallStatus, code: number | null, error?: string) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    job.status = status;
+    job.finishedAt = Date.now();
+    job.exitCode = code;
+    if (error) job.error = error;
+    cached = null;
+    resolveDone({ ...job });
+  };
+
+  timer = setTimeout(() => {
+    appendInstallOutput(job, `\n[安装超时：超过 ${Math.round(INSTALL_TIMEOUT_MS / 60000)} 分钟，已终止]\n`);
+    killProcessGroup();
+    finish('failed', null, '安装超时，已终止安装进程');
+  }, INSTALL_TIMEOUT_MS);
+
+  child.stdout?.on('data', (chunk) => appendInstallOutput(job, chunk));
+  child.stderr?.on('data', (chunk) => appendInstallOutput(job, chunk));
+  child.on('error', (err) => finish('failed', null, err.message || '安装进程启动失败'));
+  child.on('close', (code, signal) => {
+    if (settled) return;
+    if (code === 0) {
+      finish('succeeded', 0);
+    } else if (signal) {
+      finish('failed', code, `安装进程被终止（${signal}）`);
+    } else {
+      finish('failed', code, `安装命令退出码 ${code ?? '未知'}`);
+    }
+  });
+
+  return { ok: true, job: { ...job }, done };
+}
+
 /**
  * 被用户手动禁用的引擎 id 集合（持久化在 plugin_engine_state 表，plugin.service 启动时载入）。
  * 禁用 = 已安装但不想用：不再出现在「本机可用」里、不能接入模型、桥接调用也会拒绝。
@@ -271,14 +448,16 @@ export async function detectBridgeAgents(force = false): Promise<BridgeAgentStat
   const list = await Promise.all(
     BRIDGE_AGENTS.map(async (spec): Promise<BridgeAgentStatus> => {
       const { chat, ...rest } = spec;
+      const installKind = engineInstallKind(spec);
+      const installing = installEntries.get(spec.id)?.job.status === 'running';
       // codex 走 codexExec（-o 落文件），不走 chat 配方，但它确实已接入调用
       const canChat = Boolean(chat) || spec.id === 'codex';
       // 桌面应用按 .app 路径探测；CLI 按 PATH 找可执行
       const path = spec.app ? desktopAppPath(spec.app) : whichSync(spec.bin);
       const enabled = !disabledEngines.has(spec.id);
-      if (!path) return { ...rest, chat: canChat, installed: false, enabled };
+      if (!path) return { ...rest, chat: canChat, installed: false, enabled, installKind, installing };
       const version = spec.app ? appVersion(path) : await versionOf(path);
-      return { ...rest, chat: canChat, installed: true, enabled, path, version: version || undefined };
+      return { ...rest, chat: canChat, installed: true, enabled, installKind, installing, path, version: version || undefined };
     }),
   );
   cached = { at: Date.now(), list };

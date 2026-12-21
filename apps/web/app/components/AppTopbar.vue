@@ -168,6 +168,7 @@
 <script setup lang="ts">
 import { ChevronRight, Menu, Mic, MicOff, PanelLeftClose, PanelLeftOpen, Plus, Search, Sparkles } from 'lucide-vue-next';
 import { openCopilot } from '~/composables/useCopilot';
+import { usePipeline } from '~/composables/usePipeline';
 import { registerAgenticVoiceBridge } from '~/composables/useAgenticCopilot';
 import { useVoiceAssistant, disposeVoiceAssistant } from '~/composables/useVoiceAssistant';
 import VoiceOverlay from '~/components/voice/VoiceOverlay.vue';
@@ -274,8 +275,8 @@ const groups = [
     title: '常用',
     items: [
       { label: '一键找选题', hint: '用已采榜单和口播研究选题', to: '/sources' },
-      { label: '按选题写文案', to: '/writing?mode=original' },
-      { label: '文案改写', hint: '贴原稿按定位改成三版', to: '/writing?mode=rewrite' },
+      { label: '按选题写文案', hint: '新建一条流水线从零开始，不带旧稿', to: '/writing?mode=original', freshPipeline: true },
+      { label: '文案改写', hint: '新建一条流水线，贴原稿按定位改成三版', to: '/writing?mode=rewrite', freshPipeline: true },
       { label: '自己的账号复盘', hint: '打开未完成记录，单条重试', to: '/publish' },
       { label: '爆款衍生与热点切入', hint: '用已采榜单和口播研究选题', to: '/repurpose' },
       { label: '公众号长文', to: '/repurpose' },
@@ -305,8 +306,31 @@ const groups = [
   },
 ];
 
-const runTask = (item: any) => {
+const creatingTask = ref(false);
+const runTask = async (item: any) => {
+  if (creatingTask.value) return;
   open.value = false;
+  // 新建写稿必须先建一条空流水线并带 content 进入：
+  // 否则流程条/进度中心仍显示主推旧线标题，成稿草稿也会串到上一条。
+  if (item.freshPipeline) {
+    creatingTask.value = true;
+    try {
+      const wsId = String(workspace.value?.id ?? (await ensureWorkspace())?.id ?? '');
+      const threadId = wsId ? await usePipeline(wsId).create() : '';
+      if (threadId) {
+        const sep = item.to.includes('?') ? '&' : '?';
+        await navigateTo(`${item.to}${sep}content=${encodeURIComponent(threadId)}&from=pipeline`);
+        return;
+      }
+      notify('新建流水线失败，请重试');
+      return;
+    } catch (e: any) {
+      notify(e?.message ?? '新建流水线失败，请重试');
+      return;
+    } finally {
+      creatingTask.value = false;
+    }
+  }
   navigateTo(item.to);
 };
 

@@ -32,17 +32,25 @@
                   <option value="">请选择已保存的稿件</option>
                   <option v-for="c in contents" :key="c.id" :value="c.id">{{ c.title }}</option>
                 </Select>
+                <p v-if="draftError" class="mt-1.5 text-[11.5px] text-danger" role="alert">{{ draftError }}</p>
               </Label>
               <Label v-else label="粘贴原稿">
                 <Textarea v-model="draftText" rows="10" maxlength="8000" placeholder="粘贴原稿全文，最多 8000 字" smart target-id="writing.draftText" field-hint="原稿全文" ai-mode="polish" />
+                <p v-if="draftError" class="mt-1.5 text-[11.5px] text-danger" role="alert">{{ draftError }}</p>
               </Label>
             </template>
             <template v-else-if="mode === 'original'">
-              <Label label="选题或主题"><Input v-model="topic" maxlength="160" placeholder="例如：为什么你的口播留不住人" smart target-id="writing.topic" field-hint="选题或主题" ai-mode="expand" /></Label>
+              <Label label="选题或主题">
+                <Input v-model="topic" maxlength="160" placeholder="例如：为什么你的口播留不住人" smart target-id="writing.topic" field-hint="选题或主题" ai-mode="expand" />
+                <p v-if="topicError" class="mt-1.5 text-[11.5px] text-danger" role="alert">{{ topicError }}</p>
+              </Label>
               <Label label="补充要求（可选）"><Textarea v-model="draftText" rows="8" maxlength="8000" placeholder="受众、场景、必须提到的点" smart target-id="writing.draftText" field-hint="补充要求" ai-mode="polish" /></Label>
             </template>
             <template v-else>
-              <Label label="开头（必填）"><Textarea v-model="draftText" rows="8" maxlength="8000" placeholder="粘贴已有的开头，AI 会继续往下写" smart target-id="writing.draftText" field-hint="续写开头" ai-mode="fix" /></Label>
+              <Label label="开头（必填）">
+                <Textarea v-model="draftText" rows="8" maxlength="8000" placeholder="粘贴已有的开头，AI 会继续往下写" smart target-id="writing.draftText" field-hint="续写开头" ai-mode="fix" />
+                <p v-if="draftError" class="mt-1.5 text-[11.5px] text-danger" role="alert">{{ draftError }}</p>
+              </Label>
             </template>
           </div>
         </Panel>
@@ -93,8 +101,9 @@
             <Label label="补充修改要求（可选）"><Textarea v-model="extra" rows="3" maxlength="2000" placeholder="还有别的想强调的点" smart target-id="writing.extra" field-hint="补充修改要求" ai-mode="polish" /></Label>
             <p class="text-[11.5px] text-muted" aria-live="polite">本次消耗 <b class="text-ink">{{ quote?.credits ?? 0 }}</b> 积分 · 三版 {{ variantQuote?.credits ?? 0 }} 积分</p>
             <div class="flex flex-wrap gap-2">
-              <Button variant="primary" :disabled="busy" @click="start(false)">{{ busy ? '生成中…' : '开始改写' }}</Button>
+              <Button variant="primary" :disabled="busy" @click="start(false)">{{ busy ? '生成中…' : startLabel }}</Button>
               <Button :disabled="busy" @click="start(true)">生成三版</Button>
+              <span v-if="draftSavedAt" class="self-center text-[11px] text-muted">草稿已自动保存 {{ draftSavedAt }}</span>
             </div>
             <p v-if="busy" class="text-[11.5px] text-muted">改写多时较慢：任务在后台进行，可离开本页，右上角「进度」可查看进度。</p>
           </div>
@@ -282,6 +291,61 @@ const swapCase = ref('');
 const avoid = ref('');
 const avoidTouched = ref(false);
 const extra = ref('');
+const topicError = ref('');
+const draftError = ref('');
+const startLabel = computed(() => (mode.value === 'original' ? '开始生成' : mode.value === 'continuation' ? '继续写' : '开始改写'));
+
+/**
+ * 成稿草稿自动保存（localStorage，按 content 分键）：
+ * 经流程条去选题再回来、刷新、误关页面都不丢模式/主题/补充要求。
+ * 无 content 参数时用 'new' 键；「新建」入口会先建流水线带 content 进入，
+ * 所以新任务不会读到上一条的草稿。
+ */
+const draftSavedAt = ref('');
+const draftRestored = ref(false);
+const draftKey = (contentId?: string) =>
+  `metadream:writing-draft:${workspace.value?.id ?? ''}:${contentId || String(route.query.content ?? '') || 'new'}`;
+let draftSaveTimer: ReturnType<typeof setTimeout> | undefined;
+const saveDraft = (contentId?: string) => {
+  try {
+    localStorage.setItem(draftKey(contentId), JSON.stringify({
+      mode: mode.value, sourceMode: sourceMode.value, pickedContent: pickedContent.value,
+      draftText: draftText.value, topic: topic.value, goal: goal.value, length: length.value,
+      extra: extra.value, swapCase: swapCase.value, avoid: avoid.value, useIp: useIp.value,
+      activeSkills: activeSkills.value, savedAt: Date.now(),
+    }));
+    draftSavedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+  } catch { /* 存储不可用时静默 */ }
+};
+const restoreDraft = () => {
+  try {
+    const raw = localStorage.getItem(draftKey());
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (d.mode) mode.value = d.mode;
+    if (d.sourceMode) sourceMode.value = d.sourceMode;
+    if (d.pickedContent) pickedContent.value = d.pickedContent;
+    if (typeof d.draftText === 'string' && d.draftText) draftText.value = d.draftText;
+    if (typeof d.topic === 'string' && d.topic) topic.value = d.topic;
+    if (d.goal) { goal.value = d.goal; goalTouched.value = true; }
+    if (d.length) { length.value = d.length; lengthTouched.value = true; }
+    if (typeof d.extra === 'string') extra.value = d.extra;
+    if (typeof d.swapCase === 'string') swapCase.value = d.swapCase;
+    if (typeof d.avoid === 'string' && d.avoid) { avoid.value = d.avoid; avoidTouched.value = true; }
+    if (typeof d.useIp === 'boolean') { useIp.value = d.useIp; useIpTouched.value = true; }
+    if (Array.isArray(d.activeSkills) && d.activeSkills.length) activeSkills.value = d.activeSkills;
+    draftRestored.value = true;
+    if (d.savedAt) {
+      draftSavedAt.value = new Date(d.savedAt).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    }
+  } catch { /* 旧草稿损坏时按空稿开始 */ }
+};
+watch([mode, sourceMode, pickedContent, draftText, topic, goal, length, extra, swapCase, avoid, useIp, activeSkills], () => {
+  topicError.value = '';
+  draftError.value = '';
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(() => saveDraft(), 400);
+}, { deep: true });
 watch(writingRules, (r) => {
   if (!r) return;
   if (!goalTouched.value && r.default_goal && goals.includes(r.default_goal)) goal.value = r.default_goal;
@@ -428,6 +492,16 @@ const normalize = (r: any) => {
 };
 
 const start = async (variants: boolean) => {
+  // 必填字段级校验：错误贴在字段下方，不再只靠 toast
+  topicError.value = mode.value === 'original' && !topic.value.trim() ? '请填写选题或主题。' : '';
+  draftError.value =
+    mode.value === 'rewrite' && sourceMode.value === 'existing' && !pickedContent.value
+      ? '请选择一份已保存的原稿，或切换到「自己输入文案」。'
+      : mode.value !== 'original' && !(mode.value === 'rewrite' && sourceMode.value === 'existing') && !draftText.value.trim()
+        ? mode.value === 'continuation' ? '请粘贴已有的开头。' : '请粘贴原稿全文。'
+        : '';
+  if (topicError.value || draftError.value) return;
+  saveDraft();
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
@@ -443,6 +517,7 @@ const start = async (variants: boolean) => {
       await waitJob(id, res.job_id);
     }
     await loadContents();
+    if (result.value?.content_id) saveDraft(String(result.value.content_id));
   } catch (e: any) {
     notify(e.message ?? '生成失败');
   } finally {
@@ -497,6 +572,7 @@ const finalize = async (silent = false): Promise<boolean> => {
   try {
     await api.post(`/workspaces/${workspace.value.id}/contents/${result.value.content_id}/revisions`, { body: result.value.body, label: '定稿' });
     result.value.status = 'final';
+    saveDraft(String(result.value.content_id));
     if (!silent) notify('已保存定稿版本');
     return true;
   } catch (e: any) {
@@ -590,12 +666,14 @@ const loadRouteSource = async () => {
       // 判据只看正文是否非空：有标题但没正文（选题立项后的线）不能伪装成已有稿件。
       if (String(full?.body ?? '').trim()) {
         result.value = { title: full.title, body: full.body, content_id: full.id ?? full.content_id ?? contentId };
-        draftText.value = full.source_text ?? '';
+        if (!draftRestored.value) draftText.value = full.source_text ?? '';
         sourceHint.value = `已从流水线载入稿件《${full.title}》，可直接编辑定稿。`;
         resultView.value = 'edit';
-      } else {
+      } else if (!draftRestored.value) {
         topic.value = String(full?.title ?? '').trim();
         sourceHint.value = '新流水线已创建，从选题开始写稿。';
+      } else {
+        sourceHint.value = '已恢复上次未写完的草稿，继续编辑即可。';
       }
     } catch { /* 稿件不存在时按空稿处理，不阻塞页面 */ }
   }
@@ -638,6 +716,7 @@ const openContent = async (c: any) => {
 
 watch([mode, goal, length, useIp, swapCase, avoid, extra, pickedContent, draftText, activeSkills], refreshQuote);
 watch(() => workspace.value?.id, async () => {
+  if (!draftRestored.value) restoreDraft();
   try { await loadWorkspaceSettings(workspace.value?.id); } catch { /* 规则加载失败时用默认值 */ }
   await loadSkills();
   await loadContents();
@@ -645,6 +724,7 @@ watch(() => workspace.value?.id, async () => {
   await resumeRunningJob();
 });
 onMounted(async () => {
+  restoreDraft();
   try { await loadWorkspaceSettings(workspace.value?.id); } catch { /* 规则加载失败时用默认值 */ }
   await loadContents();
   await loadRouteSource();

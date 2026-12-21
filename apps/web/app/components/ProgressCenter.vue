@@ -193,7 +193,26 @@ const isRunning = (status: string) => status === 'queued' || status === 'running
 const runningTasks = computed(() => tasks.value.filter((t) => isRunning(t.status)));
 const finishedTasks = computed(() => tasks.value.filter((t) => !isRunning(t.status)).slice(0, 20));
 const runningCount = computed(() => runningTasks.value.length);
-const focus = computed(() => pipeline.summary.value?.focus ?? null);
+const route = useRoute();
+/**
+ * 当前位置卡跟随正在看的这条线：URL 带 ?content= 时从 pipeline.data 里取该线，
+ * 不再永远显示主推 focus（否则在别的线上生成，进度还停在旧线文案）。
+ * 无 content 时回落 summary.focus。两处数据由 usePipeline 同轮刷新。
+ */
+const focus = computed(() => {
+  const cid = String(route.query.content ?? '');
+  if (cid) {
+    const t = pipeline.data.value?.active.find((x) => x.threadId === cid || x.contentId === cid);
+    if (t) {
+      return {
+        threadId: t.threadId, title: t.title, currentStage: t.currentStage, currentLabel: t.currentLabel,
+        isCurrentDone: t.isCurrentDone, currentState: t.currentState, stepProgress: t.stepProgress,
+        nextLabel: t.nextLabel, nextHref: t.nextHref, blocker: t.blocker,
+      };
+    }
+  }
+  return pipeline.summary.value?.focus ?? null;
+});
 const hasFailed = computed(() => runningTasks.value.some((t) => t.status === 'failed') || Boolean(pipeline.summary.value?.counts?.error));
 
 const enabledKeyList = computed<StageKey[]>(() => {

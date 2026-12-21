@@ -888,9 +888,9 @@ P0 落地后，用户应该能在 2 次点击内找到某环节的技能，能�
 
 - WorkBuddy 把「专家 / 技能 / 连接器」并列，说明它们都是扩展能力的一等公民；用户找能力时，心智里不会严格区分「技能正文」和「外部服务连接器」。
 - 但 Skill 与 Connector 的数据模型不同：Skill 是本地指令包，主字段是 `surface`、`content`、`enabled`；Connector 是外部能力接入，主字段是连接键、Server、工具清单、鉴权态、作用域。硬塞进「按创作环节」会让分类失真。
-- DSH 侧已有成熟连接器能力（`mcp_connector_catalog` / `mcp_connector_status` / `mcp_connector_tools_list` / `mcp_connector_*`），缺的是统一入口与关联视图，不是重造底座。
+- DSH 侧已有成熟连接器能力（目录、状态、工具清单、健康检查、连接/配置、授权、作用域、会话工具可见性等 `mcp_connector_*` 能力），缺的是统一入口与关联视图，不是重造底座；现状盘点与补齐计划见附录 B。
 - 后续连接器管理页第一版四块：连接状态、已启用 Server、工具清单、授权/健康状态；安装与权限治理复用现有能力。
-- 双向关联（P1，独立文档验收 AC-15）：技能详情展示「依赖连接器」chips 跳连接器详情；连接器详情展示「可用于技能」跳技能详情。
+- 双向关联（P1，按 P1-AC-05 扩展验收）：技能详情展示「依赖连接器」chips 跳连接器详情；连接器详情展示「可用于技能」跳技能详情；规则见附录 B。
 - 命名：用户侧叫「连接器」，技术侧保留 MCP Connector 术语，不在 UI 暴露 `owner/repo` 类安装参数。
 
 ### A.3 插件与套件的定性（P2 预留）
@@ -910,5 +910,220 @@ P0 落地后，用户应该能在 2 次点击内找到某环节的技能，能�
 
 ### A.4 待建独立文档
 
-- 连接器管理页 PRD（含双向关联与 AC-15）。
+- 连接器管理页 PRD（含双向关联与 P1-AC-05 扩展；现状与补齐计划见附录 B）。
 - 套件格式（manifest、子项依赖、原子安装/卸载）PRD。
+
+---
+
+## 附录 B：MCP/连接器现状与补齐计划
+
+> 状态口径：本节补齐文档现状与后续可执行规格，**不代表 MetaDream 已实现连接器管理页或双向关联**。DSH 平台已有能力按 2026-12-21 工具面盘点；MetaDream 侧新增工作均标注为「待建」「规划」或「本次范围外」。
+
+### B.1 P0 边界与术语映射
+
+#### B.1.1 当前 P0 已做 / 未做
+
+| 范围 | 当前状态 | 说明 |
+|---|---|---|
+| 技能页连接器入口 | P0 已做 | 页头保留能力中心 / 连接器入口；AC-20 只验入口可达，不验连接器管理页 |
+| 连接器术语与边界 | 本次文档已补 | 用户侧叫「连接器」，技术侧保留 MCP Connector；明确与 Skill、Plugin、Suite 的分工 |
+| owner/repo 手填 | P0 已做 | 技能市场删除手填 owner/repo；连接器 UI 也不暴露 owner/repo 类安装参数 |
+| 连接器管理页 | 待建 | 目录、已连接、状态、工具清单、健康、配置、启停、重连、授权、作用域的统一页面为 P1 |
+| 技能↔连接器双向关联 | 待建 | 技能详情依赖 chips、连接器详情「可用于技能」、一致性校验与缺失提示为 P1 |
+| 会话工具按需激活 | 规划 | DSH 平台已有会话工具可见性工具；MetaDream 页面只做状态展示与明确授权后的入口，暂不自动激活 |
+| 套件与批量治理 | P2 规划 | 套件原子安装、批量启停、策略与作用域批量配置属于后续阶段 |
+
+结论：P0 只交付技能重构与连接器入口可达；下文所有连接器页面、关联数据、审计视图均为 MetaDream 侧新增工作，不纳入 P0 验收。
+
+#### B.1.2 用户术语到技术侧的映射
+
+| 用户侧说法 | 技术侧对象 | 在 MetaDream UI 的显示 | 说明 |
+|---|---|---|---|
+| 连接器 | MCP Connector / MCP connection | 「连接器」 | 一等能力入口，与技能、插件、套件并列 |
+| 已连接的连接器 | 已配置并启用/停用的 MCP connection | 连接状态、启用状态、最近错误 | 状态来自 DSH `mcp_connector_status` |
+| 连接器能做什么 | MCP Server tools | 工具清单、工具描述、参数摘要 | 工具来自 `mcp_connector_tools_list` / `tool_search` / `tool_detail` |
+| 让连接器可用 | connect / configure / authorize / reconnect | 连接、配置、授权、重连 | 由 DSH 能力承接；MetaDream 提供入口与结果呈现 |
+| 限制作用范围 | connection scope / policy | 作用域、策略摘要 | 对应 DSH `mcp_connector_scope` / `mcp_connector_policy` |
+| 本次会话临时可用 | session tool visibility | 会话工具可见性 | 对应 DSH `mcp_connector_session_tools`；只在用户明确指定精确工具后激活 |
+| 技能依赖的外部能力 | skill connector dependency | 技能详情「依赖连接器」chips | 关联数据由 MetaDream P1 新建，不由 DSH 目录推断 |
+
+命名约束：技术文档保留 MCP Connector、MCP Server、tool、scope、policy 术语；面向用户的页面只说「连接器」「工具」「作用域」「策略」。owner/repo 是 GitHub 技能安装参数，沿用技能市场内部语义；连接器安装、配置、授权通过 DSH 连接器能力完成，UI 不暴露 owner/repo 类安装参数。
+
+### B.2 DSH 平台已有 MCP 连接器能力（现状盘点）
+
+| 能力域 | DSH 工具 / 入口 | 平台已具备 | MetaDream 接入口径 |
+|---|---|---|---|
+| 目录发现 | `mcp_connector_catalog` | 列出连接器名称、厂商、简介、分类、标签、是否已连接；支持分类/关键词过滤 | 待建：管理页「目录」Tab 读取或跳转；不在 MetaDream 重建目录库 |
+| 连接状态 | `mcp_connector_status` | 启用状态、连接类型、OAuth 过期时间、是否需重新授权、最近错误 | 待建：列表与详情页主状态源；按状态筛选 |
+| 工具清单 | `mcp_connector_tools_list`、`mcp_connector_tool_search`、`mcp_connector_tool_detail` | 从已连接 Server 动态列出工具名、标题、描述、安全裁剪后的参数 schema | 待建：详情页只读工具清单；参数详情折叠展示 |
+| 健康检查 | `mcp_connector_health_check` | initialize 握手、凭据、网络、Host 注册状态；返回阶段、错误码、建议动作 | 待建：详情页「健康检查」按钮与结果面板 |
+| 连接与授权 | `mcp_connector_connect`、`mcp_connector_configure`、`mcp_connector_reconfigure`、`mcp_connector_get_editable_config` | OAuth 连接、API Key / Bearer / stdio 配置；已有敏感值以保留标记回显 | 待建：配置表单和授权入口；页面不保存密钥明文 |
+| 启停与断连 | `mcp_connector_set_enabled`、`mcp_connector_disconnect`、`mcp_connector_reconnect` | 启用/停用、连接移除、Host 侧连接重建 | 待建：操作二次确认、结果回写、状态同步 |
+| 作用域与策略 | `mcp_connector_scope`、`mcp_connector_policy` | global/project 作用域；connection/server/tool 三层 allow/deny/inherit；预览、应用、回滚 | 待建：作用域与策略只读摘要；变更入口先接 preview，再接 apply |
+| 会话工具可见性 | `mcp_connector_session_tools` | 搜索、状态、preview-activate、activate、deactivate；激活只对用户明确指定的精确工具生效 | 待建：展示会话工具状态；默认不自动激活，激活动作需显式确认 |
+| 配置迁移 | `mcp_connector_export_config`、`mcp_connector_import_json`、`mcp_connector_snapshot`、`mcp_connector_install_from_url` | 脱敏导出、批量导入、快照、厂商描述 URL 安装 | 规划：管理页先只读展示脱敏信息；导入/迁移入口放二级操作 |
+
+事实边界：`mcp_connector_*` 是 DSH 平台能力，不自动等于 MetaDream UI 能力。MetaDream 侧新增范围是聚合页面、状态模型、关联数据、入口编排、权限呈现与审计记录；底座连接、鉴权、工具发现、作用域执行继续复用 DSH。
+
+### B.3 连接器管理页第一版 PRD（P1 待建）
+
+#### B.3.1 页面目标
+
+1. 把 DSH 已有 MCP Connector 能力聚合成能力中心的一等入口，让用户能发现、连接、启用、配置、授权、诊断和管理作用域。
+2. 对同一连接给出一致的状态与工具清单，避免用户在多个 DSH 工具入口之间自行拼装信息。
+3. 为技能详情提供「依赖连接器」跳转目标，为连接器详情提供「可用于技能」反查视图。
+4. 明确展示敏感操作结果和错误码；凭据值不进入页面正文与前端日志。
+
+#### B.3.2 信息架构
+
+```text
+能力中心
+├─ 技能 /skills                 ← 本文 P0 对象
+├─ 连接器 /connectors           ← P1 待建：连接器管理页
+│  ├─ 概览：连接总数 / 已启用 / 需授权 / 异常
+│  ├─ 已连接：按状态、启用、作用域筛选
+│  ├─ 目录：DSH connector catalog 的只读视图 + 连接入口
+│  └─ 详情：状态 / 工具 / 健康 / 配置 / 作用域 / 可用于技能
+├─ 插件                         ← P2 规划：运行时扩展单元
+└─ 套件                         ← P2 规划：场景组合包
+```
+
+入口来源：
+
+- 能力中心一级入口：技能页头「连接器」入口跳转到 `/connectors`。
+- 技能详情入口：P1 的「依赖连接器」chips 点击后打开目标连接器详情，并高亮关联来源。
+- 连接器详情入口：「可用于技能」列表点击后跳转到技能详情或打开技能详情抽屉。
+
+#### B.3.3 核心字段
+
+| 字段 | 来源 | 用途 | 备注 |
+|---|---|---|---|
+| `connectionKey` | DSH `mcp_connector_status` | 连接唯一标识、操作目标 | UI 可截断展示，审计记录必填 |
+| `connectorId` | DSH `mcp_connector_catalog` | 目录项标识 | 与技能依赖键做匹配 |
+| `name` / `displayName` | DSH 目录或连接状态 | 列表标题 | 用户侧只显示「连接器名称」 |
+| `connectionType` | DSH `mcp_connector_status` | OAuth / API Key / Bearer / stdio 等类型标识 | 用中文标签展示，保留 tooltip |
+| `enabled` | DSH `mcp_connector_status` | 启用/停用状态 | 与健康状态正交 |
+| `serverKeys` | DSH 连接状态 / 工具清单 | 已启用 Server 列表 | 用于工具清单分组 |
+| `toolCount` / `tools[]` | DSH `mcp_connector_tools_list` | 工具数量与清单 | 详情页展开，列表只显示数量 |
+| `authStatus` / `expiresAt` / `needsReauthorization` | DSH `mcp_connector_status` | 授权状态、过期时间、重授权提示 | 过期前给出提示，不显示 token |
+| `lastError` | DSH `mcp_connector_status` | 最近错误摘要 | 长文本折叠，保留错误码 |
+| `healthStage` / `healthCode` / `healthAdvice` | DSH `mcp_connector_health_check` | 健康检查结果 | 与启用状态分开表达 |
+| `scope` / `workspaceIds` | DSH `mcp_connector_scope` | global/project 作用域 | 只展示摘要，变更走 preview/apply |
+| `policySummary` | DSH `mcp_connector_policy` | connection/server/tool 策略摘要 | 精确规则在展开区展示 |
+| `sessionToolVisibility` | DSH `mcp_connector_session_tools` | 会话工具可见性 | 默认仅展示状态，激活需显式确认 |
+| `relatedSkills[]` | MetaDream P1 关联表 | 可用于技能列表 | 由技能依赖反向索引生成 |
+| `secretFields[]` | DSH `mcp_connector_get_editable_config` | 配置表单字段元信息 | 敏感字段只显示保留标记，不回填明文 |
+
+#### B.3.4 状态机
+
+页面把「生命周期状态」和「健康状态」拆成两个正交维度，避免一个 badge 表达两种语义。
+
+```text
+生命周期：
+未连接 ──配置/授权──> 已连接·启用 ──停用──> 已连接·停用
+   ↑                       │   └──启用──────┘
+   └──断连──────────────────┘
+已连接·启用/停用 ──授权过期或凭据失效──> 需重新授权 ──重新授权──> 已连接·启用
+
+健康：
+未知 ──健康检查──> 正常 / 降级 / 异常
+异常 ──重连/配置修正──> 重新健康检查
+```
+
+状态到动作的对应关系：
+
+| 状态 | 主要动作 | 说明 |
+|---|---|---|
+| 未连接 | 查看目录、连接、配置 | 目录项显示厂商/分类/标签；动作落到 DSH 连接能力 |
+| 已连接·启用 | 查看工具、健康检查、配置、作用域、停用 | 可展示技能依赖与会话工具状态 |
+| 已连接·停用 | 启用、配置、健康检查 | 停用不删除配置与作用域 |
+| 需重新授权 | 重新授权、配置凭据、查看错误 | 工具清单标记为过期数据，避免误导 |
+| 健康异常 | 健康检查、重连、配置修正、查看错误码 | 健康异常与启用状态分别显示 |
+
+#### B.3.5 关键操作
+
+| 操作 | DSH 能力 | MetaDream 侧交互 | 验收要点 |
+|---|---|---|---|
+| 查看 | `status` / `tools_list` / `tool_detail` / `health_check` | 列表进详情；工具清单分页或分组；错误码可复制 | 状态与工具数据来自 DSH，不展示 Mock 数据 |
+| 启用 / 停用 | `set_enabled` | 二次确认；成功后回写状态与计数 | 停用后仍保留配置、作用域与关联技能 |
+| 配置 | `configure` / `reconfigure` / `get_editable_config` | 表单字段按 DSH 可编辑配置生成；敏感字段保留标记 | 页面与前端日志均不保存密钥明文 |
+| 重连 | `reconnect` | 展示当前 Host 注册状态；重连后自动刷新健康 | 成功/失败均给出明确状态与错误码 |
+| 授权 | `connect` / `status` | OAuth 跳转或 API Key / Bearer 配置；过期项显示「重新授权」 | `needsReauthorization` 状态在列表与详情一致 |
+| 健康检查 | `health_check` | 手动触发；展示阶段、错误码、建议动作 | 健康结果与启用状态互不覆盖 |
+| 作用域 | `scope` / `policy` | 先 preview 再 apply；展示 global/project 与策略摘要 | 变更记录写入审计；策略优先级按 DSH 规则表达 |
+| 会话工具可见性 | `session_tools` | 只展示当前可见性；激活前列出精确工具名并要求确认 | 默认不自动激活；不改变连接生命周期 |
+| 关联技能 | MetaDream 关联表 | 详情页「可用于技能」列表；点击进入技能详情 | 关联数据与技能侧 chips 一致 |
+
+#### B.3.6 空态、错误态与反馈
+
+| 场景 | 页面表现 | 动作 |
+|---|---|---|
+| 无已连接连接器 | 文字标记「连」，文案「还没有连接器。可从目录连接一个。」 | 「浏览目录」 |
+| 目录无结果 | 「没有匹配的连接器。」 | 「清空筛选」 |
+| 已连接但无工具 | 「该连接器当前没有可用工具。」 | 「刷新工具清单」「健康检查」 |
+| 无关联技能 | 「还没有技能声明依赖这个连接器。」 | 「去技能页」 |
+| 需重新授权 | 状态 badge「需重新授权」；工具清单标为可能过期 | 「重新授权」「查看配置」 |
+| 健康检查异常 | 展示阶段、错误码、建议动作；保留原始摘要折叠区 | 「重连」「配置修正」 |
+| 配置失败 | 保持原状态；展示 DSH 返回错误码与建议动作 | 「重试」「查看配置」 |
+| 作用域变更冲突 | 展示 preview 结果与冲突原因；不直接 apply | 「刷新状态」「重新预览」 |
+| 会话工具未激活 | 「本次会话未启用该工具。」 | 「预览要激活的工具」（显式确认后） |
+
+#### B.3.7 权限与审计
+
+- 只读操作：目录、状态、工具清单、健康结果、作用域摘要、关联技能列表；登录用户可读，页面按 DSH 返回状态渲染。
+- 写操作：连接、配置、启用/停用、断连、重连、授权、作用域、策略、会话工具激活；由 DSH 权限与鉴权状态决定可执行性，MetaDream 侧按返回结果更新 UI。
+- 敏感值：API Key、Bearer Token、OAuth Grant、stdio env/本地路径等只在 DSH 侧保留；MetaDream 页面显示保留标记或脱敏摘要，导出配置使用 DSH 脱敏结果。
+- 审计口径：MetaDream 侧记录操作人、动作、目标 `connectionKey`、连接器名称、时间、结果、错误码；凭据值不进入审计与前端日志。若平台已有审计总线则复用，本阶段不假设字段已经存在。
+- 关联变更：技能依赖声明属于 MetaDream 数据，变更同样记录操作人、技能 ID、连接器键、变更前后差异。
+
+### B.4 技能↔连接器双向关联规则（P1 待建）
+
+#### B.4.1 数据来源
+
+1. 技能侧依赖声明：在 P1 技能模型增加 `dependencies.connectors[]`，每项包含 `connectorKey`、`required`、`reason?`、`displayName?`。`connectorKey` 优先用 DSH `connectorId`，可连接实例再附 `connectionKey`。
+2. 连接器侧反查视图：由技能侧依赖声明聚合生成「可用于技能」，不在连接器对象里写死技能列表。
+3. DSH 目录/状态只提供连接器的名称、状态、工具与健康信息，是展示与状态源；关联关系的权威源是 MetaDream 技能依赖声明。
+4. 技能导入 P0 不解析连接器依赖；P1 可在导入预览中展示「检测到依赖连接器（待确认）」，经用户确认后写入依赖表。
+
+#### B.4.2 单向与双向一致性
+
+- 技能详情必须显示依赖连接器 chips：来自 `dependencies.connectors[]`，按 `connectorKey` 去重；每个 chip 显示连接器名称与状态摘要。
+- 连接器详情必须显示「可用于技能」：由所有引用该 `connectorKey` 的技能反查生成；点击后跳到技能详情。
+- 一致性规则：技能侧声明存在 A→B，则连接器 B 的反查列表必须包含技能 A；连接器详情的反查项点击后必须回到同一技能与同一依赖声明。
+- 单向声明允许存在，但要在连接器详情标注「仅技能侧声明」：表示 DSH 中尚无同名连接或未配置连接；这类项计入缺失提示，不计入异常数据。
+- 重复与别名：同一 `connectorKey` 多条技能依赖合并展示；不同 `connectorKey` 但同名目录项保持独立，避免把两个连接器合并。
+
+#### B.4.3 缺失依赖提示
+
+| 情况 | 技能详情提示 | 跳转 |
+|---|---|---|
+| `connectorKey` 在 DSH 目录中无匹配 | 「依赖连接器未在目录中找到」 | 打开连接器目录并带入关键词 |
+| 目录有匹配但未连接 | 「依赖连接器尚未连接」 | 打开连接器详情「连接」入口 |
+| 已连接但已停用 | 「依赖连接器已停用」 | 打开连接器详情，定位启停开关 |
+| 需重新授权 | 「依赖连接器需要重新授权」 | 打开连接器详情，定位授权入口 |
+| 健康异常 | 「依赖连接器健康异常」 | 打开连接器详情，展示健康检查摘要 |
+| 工具清单为空或缺少技能要求的工具 | 「依赖连接器缺少所需工具」 | 打开工具清单，显示期望工具名 |
+
+#### B.4.4 AC 编号建议
+
+扩展 `§15.2` 的 P1-AC-05，不新增 P0 验收项：
+
+| 建议编号 | 验收项 | 通过标准 |
+|---|---|---|
+| P1-AC-05 | 连接器双向关联（总项） | 技能详情依赖 chips、连接器详情「可用于技能」、一致性、缺失提示四项全部通过；由独立连接器 PRD 与本文共同验收 |
+| P1-AC-05a | 技能详情 chips | 技能详情展示 `dependencies.connectors[]` 的去重 chips；点击 chip 进入对应连接器详情；无依赖时显示「该技能不依赖连接器」 |
+| P1-AC-05b | 连接器反查 | 连接器详情展示所有引用该 `connectorKey` 的技能；点击跳回技能详情；无关联技能时显示空态与「去技能页」 |
+| P1-AC-05c | 双向一致性 | 构造 3 个技能、2 个连接器的依赖矩阵；技能侧声明与连接器侧反查逐项一致；删除/改名/停用依赖后两侧同步 |
+| P1-AC-05d | 缺失依赖 | 未找到、未连接、已停用、需授权、健康异常、工具缺失六类场景分别给出对应提示与正确跳转 |
+| P1-AC-05e | 敏感信息 | 关联 chips、反查列表、审计记录与前端日志均不出现 token、API Key、OAuth Grant 或 stdio env 明文 |
+
+### B.5 分阶段实施清单与验收口径
+
+| 阶段 | 范围 | DSH 平台已有能力 | MetaDream 侧新增工作 | 验收口径 |
+|---|---|---|---|---|
+| P0（本次范围） | 技能重构、技能页连接器入口、文档口径 | 无新增调用；保留平台能力现状说明 | 文档补全；技能页头入口可达 | AC-20 通过；页面无 owner/repo 手填；文档状态与代码状态一致 |
+| P1-A（连接器管理页首版） | 目录、已连接、详情、工具、健康、配置、启停、重连、授权、作用域 | `catalog`、`status`、`tools_list`、`health_check`、`connect`、`configure`、`set_enabled`、`disconnect`、`reconnect`、`scope`、`policy`、`session_tools` | 路由 `/connectors`、BFF/代理层、状态模型、列表/详情组件、错误码映射、审计记录 | 六类关键操作均可执行并回写；状态与 DSH 返回一致；敏感值不落前端；错误态有明确动作 |
+| P1-B（双向关联） | 技能依赖声明、依赖 chips、连接器反查、缺失提示 | 目录与状态用于展示，不作为关联权威源 | 依赖字段、关联表、反向索引、跳转链路、缺失提示、一致性校验、P1-AC-05 扩展 | P1-AC-05a..e 全部通过；3×2 依赖矩阵一致；六类缺失提示正确跳转 |
+| P2（规划） | 套件、批量治理、策略细化、配置迁移入口 | `scope`、`policy`、`snapshot`、`export_config`、`import_json`、`install_from_url` | 套件原子安装、批量操作、策略模板、脱敏配置迁移 UI、跨模块统一搜索 | P2-AC-02 原子安装通过；批量动作失败不产生半成品；策略变更可 preview/apply/rollback |
+
+阶段界限：P1 交付「能看、能连、能诊断、能关联」；P2 交付「能组合、能批量、能治理」。所有 DSH 已有能力只复用平台语义；MetaDream 侧新增的是产品化入口、视图、数据与审计，不重造 MCP 底座。

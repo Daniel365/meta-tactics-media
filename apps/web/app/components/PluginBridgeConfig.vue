@@ -114,10 +114,25 @@
                   </span>
                 </button>
 
-                <span
+                <button
                   v-if="!e.installed"
-                  class="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10.5px] text-muted-foreground"
-                >未安装</span>
+                  type="button"
+                  :class="
+                    cn(
+                      'inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-wait disabled:opacity-70',
+                      e.installKind === 'open'
+                        ? 'border-border bg-background text-foreground hover:bg-secondary'
+                        : 'border-primary/30 bg-primary/10 text-primary hover:bg-primary/15',
+                    )
+                  "
+                  :disabled="engineInstalling.has(e.id)"
+                  :aria-label="e.installKind === 'open' ? `去官网下载 ${e.label}` : `安装 ${e.label}`"
+                  @click="installEngine(e)"
+                >
+                  <RefreshCw v-if="engineInstalling.has(e.id)" class="size-3 animate-spin" />
+                  <Download v-else class="size-3" />
+                  {{ installButtonLabel(e) }}
+                </button>
                 <Switch
                   v-else
                   :model-value="e.enabled !== false"
@@ -158,8 +173,19 @@
                     <span>已禁用：不参与桥接探测与模型接入，本机程序保持原样；打开右上角开关即可恢复。</span>
                   </p>
 
+                  <p v-if="installErrors[e.id]" class="flex items-start gap-1.5 text-destructive">
+                    <Info class="mt-[3px] size-3 shrink-0" />
+                    <span class="min-w-0 break-words">安装失败：{{ installErrors[e.id] }}</span>
+                  </p>
+
                   <div v-if="!e.installed" class="grid gap-1.5">
-                    <p class="text-muted-foreground">本机未检测到，可执行下面的命令安装：</p>
+                    <p class="text-muted-foreground">
+                      {{
+                        e.installKind === 'open'
+                          ? '本机未检测到，点上方「去下载」打开官网安装；也可手动执行：'
+                          : '本机未检测到，点上方「安装」自动执行；也可手动复制命令：'
+                      }}
+                    </p>
                     <code class="block select-all break-all rounded-md bg-secondary/70 px-2 py-1.5 font-mono text-[11px] text-foreground/90">{{ e.install }}</code>
                     <div class="flex flex-wrap items-center gap-3">
                       <button
@@ -214,7 +240,7 @@
 </template>
 
 <script setup lang="ts">
-import { Check, ChevronDown, Copy, ExternalLink, Info, RefreshCw, SlidersHorizontal, Terminal } from 'lucide-vue-next';
+import { Check, ChevronDown, Copy, Download, ExternalLink, Info, RefreshCw, SlidersHorizontal, Terminal } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { notify } from '~/composables/useSession';
 import type { PluginBridgeProbe, PluginEvent, PluginItem } from '~/types/plugin';
@@ -251,6 +277,26 @@ const copied = ref('');
 const expanded = reactive(new Set<string>());
 const engineBusy = reactive(new Set<string>());
 const failedLogos = reactive(new Set<string>());
+const engineInstalling = reactive(new Set<string>());
+const installErrors = reactive<Record<string, string>>({});
+/** 正在轮询安装状态的引擎 id（防止 loadEngines 和点击按钮各起一条轮询） */
+const pollingInstalls = new Set<string>();
+
+interface BridgeInstallJob {
+  engineId: string;
+  status: 'running' | 'succeeded' | 'failed';
+  startedAt: number;
+  finishedAt?: number;
+  exitCode?: number | null;
+  output?: string;
+  error?: string;
+}
+interface BridgeInstallResponse {
+  ok: boolean;
+  error?: string;
+  alreadyInstalled?: boolean;
+  job?: BridgeInstallJob | null;
+}
 
 /**
  * 图标走 Vite 静态资源导入（app/assets/icons/engines/*.svg），不走 public/：
@@ -318,6 +364,13 @@ const loadEngines = async (force = false) => {
     if (force && after !== before) {
       await usePluginCenter().fetchDetail(props.plugin.id).catch(() => null);
     }
+    // 页面刷新/切回时如果后端还在装，自动接上轮询
+    for (const e of engines.value) {
+      if (e.installing) {
+        engineInstalling.add(e.id);
+        void pollInstall(e);
+      }
+    }
   } catch (e: any) {
     enginesError.value = e?.message ?? '读取引擎清单失败';
   } finally {
@@ -346,6 +399,107 @@ const toggleEngine = async (e: EngineView, enabled: boolean) => {
     notify(err?.message || '引擎开关失败');
   } finally {
     engineBusy.delete(e.id);
+  }
+};
+
+const installButtonLabel = (e: EngineView): string => {
+  if (engineInstalling.has(e.id)) return e.installKind === 'open' ? '打开中…' : '安装中…';
+  return e.installKind === 'open' ? '去下载' : '安装';
+};
+
+const formatInstallError = (job: BridgeInstallJob): string => {
+  const tail = String(job.output || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(-2)
+    .join(' · ');
+  return ([job.error, tail].filter(Boolean).join('：') || '安装失败').slice(0, 300);
+};
+
+/** 轮询安装任务直到完成/失败；完成后强制重新探测（force=true 跳过 15s 缓存） */
+const pollInstall = async (e: EngineView): Promise<void> => {
+  if (pollingInstalls.has(e.id)) return;
+  pollingInstalls.add(e.id);
+  engineInstalling.add(e.id);
+  const base = `/plugins/${encodeURIComponent(props.plugin.id)}/engines/${encodeURIComponent(e.id)}/install`;
+  try {
+    // 最多约 11 分钟（后端 10 分钟超时），防止异常情况下无限轮询
+    for (let i = 0; i < 550; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const res = await api.get<BridgeInstallResponse>(base);
+      if (!res?.ok) {
+        const msg = res?.error || '读取安装状态失败';
+        installErrors[e.id] = msg;
+        notify(`${e.label} 安装失败：${msg}`);
+        break;
+      }
+      const job = res.job;
+      if (!job) break; // 后端重启/任务不存在：恢复按钮，不假装仍在安装
+      if (job.status === 'running') continue;
+      if (job.status === 'succeeded') {
+        delete installErrors[e.id];
+        notify(
+          e.installKind === 'open'
+            ? `已打开 ${e.label} 官网，请在浏览器中完成下载安装`
+            : `${e.label} 安装完成`,
+        );
+        await loadEngines(true);
+        if (e.installKind !== 'open') emit('probe', props.plugin.id);
+      } else {
+        const msg = formatInstallError(job);
+        installErrors[e.id] = msg;
+        expanded.add(e.id);
+        notify(`${e.label} 安装失败：${msg}`);
+        await loadEngines(true);
+      }
+      break;
+    }
+  } catch (err: any) {
+    const msg = err?.message || '安装状态读取失败';
+    installErrors[e.id] = msg;
+    notify(`${e.label} 安装失败：${msg}`);
+  } finally {
+    pollingInstalls.delete(e.id);
+    engineInstalling.delete(e.id);
+  }
+};
+
+/**
+ * 一键安装：Web 不能直接执行本机命令，这里调本机后端 API，由后端按引擎白名单
+ * 执行安装命令（见 apps/api/src/plugins/local-engines.ts），随后轮询任务状态。
+ */
+const installEngine = async (e: EngineView): Promise<void> => {
+  if (engineInstalling.has(e.id)) return;
+  delete installErrors[e.id];
+  engineInstalling.add(e.id);
+  const base = `/plugins/${encodeURIComponent(props.plugin.id)}/engines/${encodeURIComponent(e.id)}/install`;
+  try {
+    const res = await api.post<BridgeInstallResponse>(base, {});
+    if (!res?.ok) {
+      const msg = res?.error || '安装启动失败';
+      installErrors[e.id] = msg;
+      notify(`${e.label} 安装失败：${msg}`);
+      return;
+    }
+    if (res.alreadyInstalled) {
+      notify(`${e.label} 已安装`);
+      await loadEngines(true);
+      emit('probe', props.plugin.id);
+      return;
+    }
+    notify(
+      e.installKind === 'open'
+        ? `正在打开 ${e.label} 官网…`
+        : `开始安装 ${e.label}，完成后会自动刷新状态`,
+    );
+    await pollInstall(e);
+  } catch (err: any) {
+    const msg = err?.message || '安装失败';
+    installErrors[e.id] = msg;
+    notify(`${e.label} 安装失败：${msg}`);
+  } finally {
+    if (!pollingInstalls.has(e.id)) engineInstalling.delete(e.id);
   }
 };
 

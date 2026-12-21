@@ -63,6 +63,8 @@
             </Label>
             <Label label="清晰度">
               <Segmented :model-value="form.resolution" :options="resolutionOptions" @update:model-value="pickResolution($event as string)" />
+              <p v-if="compatNotice" class="mt-1.5 text-[11px] leading-relaxed text-warning" role="status">{{ compatNotice }}</p>
+              <p v-else class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">划线清晰度为当前模型不支持，已禁用。</p>
             </Label>
             <Label label="模型">
               <!-- 分组：内置 → 各本地引擎分组（Codex CLI / OpenCode / CodeBuddy Code …）→ 自定义 -->
@@ -129,7 +131,7 @@
                 </div>
                 <div class="flex items-center gap-1.5">
                   <Badge :tone="statusTone(job.status)">{{ statusLabel(job.status) }}</Badge>
-                  <Button size="sm" variant="ghost" :disabled="busy" @click="removeJob(job)"><Trash2 class="h-3.5 w-3.5" />删除</Button>
+                  <Button size="sm" variant="ghost" :disabled="removingId === job.id" @click="removeJob(job)"><Trash2 class="h-3.5 w-3.5" />删除</Button>
                 </div>
               </div>
 
@@ -160,10 +162,11 @@
                     字幕断句由「{{ job.result.model_use.label }}」生成（{{ job.result.model_use.segments }} 段 · {{ job.result.model_use.latencyMs }}ms）
                   </small>
                   <div class="flex flex-wrap gap-1.5">
+                    <Button size="sm" variant="primary" as="a" :href="coverHref(job)">下一步：做封面 →</Button>
                     <Button size="sm" as="a" :href="job.output_url" download><Download class="h-3.5 w-3.5" />下载 MP4</Button>
                     <Button v-if="job.srt_url" size="sm" as="a" :href="job.srt_url" download><Download class="h-3.5 w-3.5" />下载字幕</Button>
                     <Button v-if="job.result?.jianying_url" size="sm" as="a" :href="job.result.jianying_url" download><Scissors class="h-3.5 w-3.5" />剪映草稿（可剪辑）</Button>
-                    <Button size="sm" variant="primary" data-inline-publish @click="openPublish(job)"><Send class="h-3.5 w-3.5" />一键发布</Button>
+                    <Button size="sm" data-inline-publish @click="openPublish(job)"><Send class="h-3.5 w-3.5" />一键发布</Button>
                   </div>
                 </div>
               </div>
@@ -222,9 +225,22 @@ const videoEff = computed(() => effectiveScene('video', platformConfig.value, cu
 const videoScene = SCENE_CONFIG.video;
 const videoRatioKeys = computed(() => videoEff.value.ratios);
 /** 场景选项一律从工作台有效场景派生，禁止在页面手写比例/清晰度/模型 */
-const ratioOptions = computed(() => videoEff.value.ratios.map((r) => ({ key: r, label: r, ratio: r })));
+const ratioOptions = computed(() =>
+  videoEff.value.ratios.map((r) => ({
+    key: r,
+    label: allowedRatios.value.includes(r) ? r : `${r}（不支持）`,
+    ratio: r,
+    disabled: !allowedRatios.value.includes(r),
+    hint: '当前模型不支持这个画幅',
+  })),
+);
 const resolutionOptions = computed(() =>
-  (videoEff.value.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') })),
+  (videoEff.value.resolutions.video ?? []).map((r) => ({
+    key: r,
+    label: allowedResolutions.value.includes(r) ? resolutionLabel(r, 'video') : `${resolutionLabel(r, 'video')}（不支持）`,
+    disabled: !allowedResolutions.value.includes(r),
+    hint: '当前模型不支持这个清晰度',
+  })),
 );
 /** 模型下拉分组：内置 / 各本地引擎分组（Codex CLI、OpenCode、CodeBuddy Code …）/ 自定义 */
 const modelGroups = computed(() => modelOptionGroups(videoEff.value.models, customModels.value));
@@ -324,6 +340,20 @@ const form = reactive({
 const ratioTouched = ref(false);
 const resolutionTouched = ref(false);
 const modelTouched = ref(false);
+/** 当前模型真正能生成的画幅/清晰度（场景开放范围 ∩ 模型能力），UI 禁用与提交拦截共用 */
+const allowedRatios = computed(() => {
+  const byModel = configForScene('video', form.model, customModels.value).ratios;
+  return videoEff.value.ratios.filter((r) => byModel.includes(r));
+});
+const allowedResolutions = computed(() => {
+  const byModel = configForScene('video', form.model, customModels.value).resolutions.video ?? [];
+  return (videoEff.value.resolutions.video ?? []).filter((r) => byModel.includes(r));
+});
+const compatNotice = ref('');
+const coverHref = (job: Job) => {
+  const cid = job.content_id || sourceQuery.value.content;
+  return cid ? `/cover?content=${encodeURIComponent(cid)}&from=pipeline` : '/cover';
+};
 /** 切模型时按 configForScene 收窄可用比例/清晰度（再与工作台开放范围求交），非法当前值回落到第一项 */
 const pickModel = (m: ModelKey) => {
   modelTouched.value = true;
@@ -334,15 +364,28 @@ const pickModel = (m: ModelKey) => {
   if (ratios.length && !(ratios as readonly string[]).includes(form.ratio)) form.ratio = ratios[0];
   const allowedRes = (narrowed.resolutions.video ?? []).filter((r) => (videoEff.value.resolutions.video ?? []).includes(r));
   const res = allowedRes.length ? allowedRes : (videoEff.value.resolutions.video ?? []);
-  if (res.length && !(res as readonly string[]).includes(form.resolution)) form.resolution = res[0];
+  if (res.length && !(res as readonly string[]).includes(form.resolution)) {
+    const prev = form.resolution;
+    form.resolution = (res as readonly string[]).includes('720p') ? ('720p' as ResolutionKey) : res[0];
+    compatNotice.value = `当前模型不支持清晰度 ${prev}，已自动切换为 ${form.resolution}。`;
+  }
 };
 watch(() => form.model, (m) => { if (m) pickModel(m as ModelKey); });
 const pickRatio = (v: string) => {
+  if (!allowedRatios.value.includes(v as RatioKey)) {
+    compatNotice.value = `当前模型不支持画幅 ${v}，请选未划线的画幅，或先切换模型。`;
+    return;
+  }
   ratioTouched.value = true;
   form.ratio = v as RatioKey;
 };
 const pickResolution = (v: string) => {
+  if (!allowedResolutions.value.includes(v as ResolutionKey)) {
+    compatNotice.value = `当前模型不支持清晰度 ${v}，请选未划线的清晰度，或先切换模型。`;
+    return;
+  }
   resolutionTouched.value = true;
+  compatNotice.value = '';
   form.resolution = v as ResolutionKey;
 };
 
@@ -417,6 +460,19 @@ async function reload(force = false) {
 async function submit() {
   const script = form.script.trim();
   if (!script) return;
+  // 提交前拦截不兼容组合并一键改选，不等后端英文报错
+  if (!allowedResolutions.value.includes(form.resolution) || !allowedRatios.value.includes(form.ratio)) {
+    const prevRes = form.resolution;
+    if (!allowedResolutions.value.includes(form.resolution)) {
+      form.resolution = allowedResolutions.value.includes('720p' as ResolutionKey)
+        ? ('720p' as ResolutionKey)
+        : allowedResolutions.value[0] ?? form.resolution;
+    }
+    if (!allowedRatios.value.includes(form.ratio)) form.ratio = allowedRatios.value[0] ?? form.ratio;
+    compatNotice.value = `当前模型不支持清晰度 ${prevRes}，已改选 ${form.resolution}，请确认后再次点击生成。`;
+    notify(compatNotice.value);
+    return;
+  }
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
   if (!id) return;
   busy.value = true;
@@ -438,21 +494,24 @@ async function submit() {
       skills: activeSkills.value,
     });
     jobs.value = [job, ...jobs.value];
-    form.script = '';
-    form.title = '';
+    // 不清空口播稿/标题：清空会让「生成成片」因无稿被禁用，用户还得刷新重填才能再生成一版
     notify('成片任务已提交，正在后台合成');
     await reload();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '提交失败';
+    const msg = e instanceof Error ? e.message : '提交失败';
+    error.value = /resolution|ratio/i.test(msg)
+      ? `当前模型不支持所选画幅/清晰度（${form.ratio} · ${form.resolution}），请改选未划线的选项后重试。`
+      : msg;
   } finally {
     busy.value = false;
   }
 }
 
+const removingId = ref('');
 async function removeJob(job: Job) {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
   if (!id) return;
-  busy.value = true;
+  removingId.value = job.id;
   try {
     await api.del(`/workspaces/${id}/production/jobs/${job.id}`);
     jobs.value = jobs.value.filter((j) => j.id !== job.id);
@@ -460,7 +519,7 @@ async function removeJob(job: Job) {
   } catch (e) {
     error.value = e instanceof Error ? e.message : '删除失败';
   } finally {
-    busy.value = false;
+    removingId.value = '';
   }
 }
 
@@ -488,8 +547,40 @@ const loadVoices = async () => {
   if (!voiceTouched.value) form.voice = tts.defaultVoice.value.key;
 };
 
+/** 选项按流水线持久化：刷新/切回来不丢清晰度、音色、模型（localStorage，按 content 分键） */
+const optionsKey = () => `metadream:production-options:${workspace.value?.id ?? ''}:${sourceQuery.value.content || 'global'}`;
+const restoreOptions = () => {
+  try {
+    const raw = localStorage.getItem(optionsKey());
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved.ratio) { form.ratio = saved.ratio; ratioTouched.value = true; }
+    if (saved.resolution) { form.resolution = saved.resolution; resolutionTouched.value = true; }
+    if (saved.model) { form.model = saved.model; modelTouched.value = true; }
+    if (saved.voice) { form.voice = saved.voice; voiceTouched.value = true; }
+    if (saved.visual) form.visual = saved.visual;
+    if (saved.render_mode) form.render_mode = saved.render_mode;
+    if (saved.avatar_id) form.avatar_id = saved.avatar_id;
+    // 恢复的组合若与当前模型不兼容，立即纠正而不是等生成报错
+    pickModel(form.model as ModelKey);
+  } catch { /* 旧数据损坏时用默认值 */ }
+};
+watch(
+  () => [form.ratio, form.resolution, form.model, form.voice, form.visual, form.render_mode, form.avatar_id],
+  () => {
+    try {
+      localStorage.setItem(optionsKey(), JSON.stringify({
+        ratio: form.ratio, resolution: form.resolution, model: form.model, voice: form.voice,
+        visual: form.visual, render_mode: form.render_mode, avatar_id: form.avatar_id,
+      }));
+    } catch { /* 存储不可用时静默 */ }
+  },
+);
+
+watch(() => workspace.value?.id, (id) => { if (id) restoreOptions(); });
 let timer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
+  restoreOptions();
   void loadSceneConfig();
   void loadVoices();
   void dh.load(workspace.value?.id ?? '');

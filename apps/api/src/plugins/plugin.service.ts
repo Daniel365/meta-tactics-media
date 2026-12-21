@@ -6,8 +6,10 @@ import { StorageService } from '../storage/storage.service';
 import {
   detectBridgeAgents,
   engineSpec,
+  getBridgeInstallJob,
   LOCAL_ENGINE_PLUGIN_ID,
   setDisabledEngines,
+  startBridgeAgentInstall,
   type BridgeAgentStatus,
 } from './local-engines';
 import { assertAllowedUrl } from '../skills/skill.service';
@@ -547,6 +549,58 @@ export class PluginService implements OnModuleInit {
       detail: `${on ? '启用' : '禁用'}本地引擎 ${spec.label}`,
     });
     return { ok: true as const, engine: engineId, enabled: on };
+  }
+
+  /**
+   * 一键安装本地引擎：由后端在本机执行白名单里的安装命令。
+   * 只接受清单里存在的 engineId，命令永远取服务端 BRIDGE_AGENTS[id].install，前端不能传命令。
+   * 返回 job 供前端轮询；已安装/正在安装都返回 ok:true，由前端按状态提示。
+   */
+  async installEngine(id: string, engineId: string) {
+    const m = this.manifests.get(id);
+    if (!m) return { ok: false as const, error: '插件不存在' };
+    if (!needBridge(m)) return { ok: false as const, error: '该插件没有本地引擎' };
+    const spec = engineSpec(engineId);
+    if (!spec) return { ok: false as const, error: `未知引擎：${engineId}` };
+
+    const started = startBridgeAgentInstall(engineId);
+    if (!started.ok) return { ok: false as const, error: started.error || '安装启动失败' };
+    if (started.alreadyInstalled) {
+      this.record({ kind: 'engine', pluginId: id, ok: true, detail: `本地引擎 ${spec.label} 已安装` });
+      return { ok: true as const, alreadyInstalled: true, job: null };
+    }
+
+    const isOpen = spec.install.trimStart().startsWith('open ');
+    this.record({
+      kind: 'engine',
+      pluginId: id,
+      ok: true,
+      detail: isOpen ? `打开 ${spec.label} 官方下载页` : `开始安装本地引擎 ${spec.label}`,
+    });
+    // 只有本次真正启动了新任务才挂完成回调；重复点击/另一个标签页复用同一任务，不重复记事件
+    started.done?.then((job) => {
+      const ok = job.status === 'succeeded';
+      this.record({
+        kind: 'engine',
+        pluginId: id,
+        ok,
+        detail: ok
+          ? isOpen
+            ? `已打开 ${spec.label} 官方下载页`
+            : `本地引擎 ${spec.label} 安装完成`
+          : `本地引擎 ${spec.label} 安装失败：${job.error || '未知错误'}`,
+      });
+    });
+    return { ok: true as const, alreadyInstalled: false, job: started.job ?? null };
+  }
+
+  /** 查询某引擎最近一次安装任务（前端轮询进度/结果用） */
+  getEngineInstall(id: string, engineId: string) {
+    const m = this.manifests.get(id);
+    if (!m) return { ok: false as const, error: '插件不存在' };
+    if (!needBridge(m)) return { ok: false as const, error: '该插件没有本地引擎' };
+    if (!engineSpec(engineId)) return { ok: false as const, error: `未知引擎：${engineId}` };
+    return { ok: true as const, job: getBridgeInstallJob(engineId) };
   }
 
   /** 探测某插件的桥接可用性：HTTP 端点 + 本机可执行文件，二者其一即 ok。 */

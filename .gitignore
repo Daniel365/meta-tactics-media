@@ -16,6 +16,8 @@ apps/api/data/*.db-*
 apps/api/data/*.sqlite3
 apps/api/data/*.sqlite3-*
 apps/api/data/covers/
+# 封面/成片发布生成的临时图片等运行产物
+apps/api/data/publish/
 # sherpa-onnx 流式 ASR 模型（约 340MB）：用 apps/api/scripts/setup-sherpa.sh 下载，不进版本库
 apps/api/data/sherpa-streaming-zh-en/
 apps/api/data/production/

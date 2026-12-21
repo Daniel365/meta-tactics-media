@@ -77,6 +77,10 @@ export interface EngineView {
   enabled?: boolean;
   path?: string;
   version?: string;
+  /** command = 后端执行安装命令；open = 打开官方下载页（桌面应用） */
+  installKind?: 'command' | 'open';
+  /** 后端正在执行该引擎的安装命令 */
+  installing?: boolean;
 }
 
 /** 模型分组：一个本地引擎接入后形成的组（Codex CLI / OpenCode / Pi …） */

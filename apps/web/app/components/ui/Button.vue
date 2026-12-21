@@ -1,5 +1,5 @@
 <template>
-  <component :is="tag" :class="cn(buttonVariants({ variant, size }), $attrs.class as string)" v-bind="rest">
+  <component :is="tag" :class="cn(buttonVariants({ variant, size }), $attrs.class as string)" v-bind="rest" :type="tag === 'button' ? (($attrs.type as string) || 'button') : undefined">
     <slot />
   </component>
 </template>

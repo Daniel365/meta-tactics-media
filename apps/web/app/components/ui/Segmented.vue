@@ -4,13 +4,17 @@
       v-for="o in options"
       :key="o.key"
       type="button"
+      :disabled="o.disabled"
+      :title="o.disabled ? (o.hint || '当前模型不支持') : undefined"
       :aria-pressed="modelValue === o.key"
       :class="
         cn(
           'flex items-center rounded-full border px-3 py-1 text-[12.5px] transition-colors',
-          modelValue === o.key
-            ? 'border-accent bg-selected font-semibold text-accent'
-            : 'border-border text-muted hover:text-ink',
+          o.disabled
+            ? 'cursor-not-allowed border-border text-muted/50 line-through decoration-muted/40'
+            : modelValue === o.key
+              ? 'border-accent bg-selected font-semibold text-accent'
+              : 'border-border text-muted hover:text-ink',
         )
       "
       @click="emit('update:modelValue', o.key)"
@@ -30,6 +34,6 @@
 import { cn } from '~/lib/utils';
 import RatioGlyph from '~/components/ratio/RatioGlyph.vue';
 defineOptions({ inheritAttrs: false });
-defineProps<{ modelValue: string; options: { key: string; label: string; ratio?: string }[] }>();
+defineProps<{ modelValue: string; options: { key: string; label: string; ratio?: string; disabled?: boolean; hint?: string }[] }>();
 const emit = defineEmits<{ 'update:modelValue': [string] }>();
 </script>

@@ -22,7 +22,8 @@ export function usePipeline(workspaceId: MaybeRef<string>) {
 
   async function refresh() {
     if (!id.value) return;
-    loading.value = true;
+    // 轮询时不闪 loading，只在首次无数据时展示
+    if (!data.value) loading.value = true;
     error.value = '';
     try {
       data.value = await api.get<PipelineData>(base.value);
@@ -46,6 +47,8 @@ export function usePipeline(workspaceId: MaybeRef<string>) {
     void refreshSummary();
     sharedTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      // data（流程条）与 summary（进度中心）同轮刷新，避免两处状态一新一旧
+      void refresh();
       void refreshSummary();
     }, 3000);
     pollRefs = 1;

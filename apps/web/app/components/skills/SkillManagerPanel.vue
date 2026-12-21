@@ -1,7 +1,7 @@
 <template>
-  <div :class="cn('mx-auto w-full @container', embedded ? 'px-0 py-0' : 'px-4 py-5 sm:px-6', !embedded && 'max-w-[1600px]')">
+  <div :class="cn('mx-auto w-full @container', embedded ? 'px-0 py-0' : 'px-4 py-6 sm:px-8', !embedded && 'max-w-[1600px]')">
     <!-- ===== 全页页头 ===== -->
-    <PageHeader v-if="!embedded" title="技能" description="按创作环节找到技能，管理启停与挂载。导入或安装的技能默认停用，由你决定用不用。">
+    <PageHeader v-if="!embedded" class="mb-5" title="技能" description="按创作环节找到技能，管理启停与挂载。导入或安装的技能默认停用，由你决定用不用。">
       <template #actions>
         <Button size="sm" variant="secondary" @click="marketOpen = true">
           <Compass class="mr-1 h-3.5 w-3.5" />发现技能
@@ -21,21 +21,21 @@
     </div>
 
     <!-- ===== 摘要条（全页一行 chips，替代 4 张 Stat） ===== -->
-    <div v-if="!embedded" class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-card px-3 py-2 text-[12px] text-muted-foreground">
-      <span>已安装 <strong class="font-mono text-foreground">{{ all.length }}</strong></span>
+    <div v-if="!embedded" class="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border bg-card px-4 py-2.5 text-[12.5px] text-muted-foreground">
+      <span>已安装 <strong class="ml-0.5 font-mono text-[13px] font-semibold text-foreground">{{ all.length }}</strong></span>
       <span class="text-border">·</span>
-      <span>已启用 <strong class="font-mono text-foreground">{{ enabledCount }}</strong></span>
+      <span>已启用 <strong class="ml-0.5 font-mono text-[13px] font-semibold text-foreground">{{ enabledCount }}</strong></span>
       <span class="text-border">·</span>
-      <span>覆盖 <strong class="font-mono text-foreground">{{ mountedSurfaceCount }}</strong> 个环节</span>
+      <span>覆盖 <strong class="ml-0.5 font-mono text-[13px] font-semibold text-foreground">{{ mountedSurfaceCount }}</strong> 个环节</span>
       <span class="text-border">·</span>
-      <span>本地导入 <strong class="font-mono text-foreground">{{ localCount }}</strong></span>
+      <span>本地导入 <strong class="ml-0.5 font-mono text-[13px] font-semibold text-foreground">{{ localCount }}</strong></span>
     </div>
 
     <!-- ===== 主体：左栏 + 内容 + 详情 ===== -->
     <div
       :class="
         cn(
-          'grid min-w-0 gap-3',
+          'grid min-w-0 gap-4',
           embedded
             ? '@min-[620px]:grid-cols-[176px_minmax(0,1fr)] gap-2.5'
             : 'min-[1024px]:grid-cols-[208px_minmax(0,1fr)] min-[1440px]:grid-cols-[224px_minmax(0,1fr)_340px]',
@@ -43,8 +43,8 @@
       "
     >
       <!-- 左栏分类（单轴：全部 / 环节 / 全局；嵌入式：当前环节 / 全部 / 已启用） -->
-      <aside v-if="!embedded || !detailSkill" :class="cn('h-fit', embedded ? 'hidden p-0 @min-[620px]:block' : 'rounded-lg border border-border bg-card p-2')">
-        <p v-if="!embedded" class="px-2 pb-1 pt-1.5 text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">按环节</p>
+      <aside v-if="!embedded || !detailSkill" :class="cn('h-fit', embedded ? 'hidden p-0 @min-[620px]:block' : 'rounded-xl border border-border bg-card p-2.5')">
+        <p v-if="!embedded" class="px-2 pb-1.5 pt-1 text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">按环节</p>
         <button
           v-for="node in leftNodes"
           :key="node.key"
@@ -90,7 +90,7 @@
         </div>
 
         <!-- 工具条：搜索 / 来源 / 状态 / 排序 / 清空 -->
-        <div class="mb-2.5 flex flex-wrap items-center gap-1.5">
+        <div class="mb-3 flex flex-wrap items-center gap-2">
           <div class="relative min-w-[140px] flex-1">
             <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
@@ -120,13 +120,13 @@
         </div>
 
         <!-- 当前视角标题 -->
-        <div class="mb-2 flex items-center gap-1.5">
+        <div class="mb-2.5 flex items-center gap-1.5">
           <component :is="embedded ? 'h3' : 'h2'" class="text-[13.5px] font-semibold">{{ active.label }}</component>
           <Badge tone="outline" class="font-mono">{{ shown.length }}</Badge>
         </div>
 
         <!-- 加载骨架 -->
-        <div v-if="loading && !all.length" :class="cn('grid gap-2.5', embedded ? '@xl:grid-cols-2' : 'sm:grid-cols-2 xl:grid-cols-3')">
+        <div v-if="loading && !all.length" :class="cn('grid gap-3', embedded ? '@xl:grid-cols-2' : 'sm:grid-cols-2 xl:grid-cols-3')">
           <div v-for="i in 6" :key="i" :class="cn('animate-pulse rounded-lg border border-border bg-secondary/40', embedded ? 'h-[150px]' : 'h-[164px]')" />
         </div>
 
@@ -150,7 +150,7 @@
         </Empty>
 
         <!-- 卡片网格 -->
-        <div v-else :class="cn('grid gap-2.5', embedded ? 'grid-cols-1' : 'sm:grid-cols-2 xl:grid-cols-3')">
+        <div v-else :class="cn('grid gap-3', embedded ? 'grid-cols-1' : 'sm:grid-cols-2 xl:grid-cols-3')">
           <div v-for="s in shown" :key="s.id" :class="cn('min-w-0 rounded-lg transition-shadow', detailId === s.id && 'ring-2 ring-accent')">
             <SkillCard
               :skill="s"
