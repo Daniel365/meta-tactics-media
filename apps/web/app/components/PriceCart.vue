@@ -25,6 +25,9 @@ const fmt = (n: number | null) => (n === null ? '—' : n > 0 ? `+${n}` : `${n}`
       <template v-if="cart.listTotal.value && total !== null && cart.listTotal.value > total">
         （原价 {{ cart.listTotal.value }}，已省 {{ cart.listTotal.value - total }}）
       </template>
+      <span v-if="cart.capped.value" class="ml-1 rounded bg-emerald-600/10 px-1.5 py-0.5 text-emerald-600">
+        已封顶 {{ cart.capCredits.value }} 积分，封顶抵扣 {{ cart.capOffset.value }}
+      </span>
       <template v-if="hint"> · {{ hint }}</template>
       <button v-if="hasDetail" type="button" class="ml-1 text-accent hover:underline" @click="open = !open">
         价格明细 {{ open ? '收起' : '展开' }}

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { RefreshCw, Search } from 'lucide-vue-next'
-import { fenToYuan, fmtDate, pick, queryString, shortId, toPaged, yuanToFen } from '~/utils/format'
+import { fenToYuan, fmtDate, num, pick, queryString, shortId, toPaged, yuanToFen } from '~/utils/format'
+import {
+  ORDER_CHANNEL_OPTIONS, ORDER_FULFILLMENT_OPTIONS, ORDER_SOURCE_OPTIONS,
+  ORDER_STATUS_OPTIONS, ORDER_TYPE_OPTIONS, PRODUCT_TYPE_OPTIONS,
+} from '~/utils/options'
 import type { Row } from '~/types/admin'
 
 const api = useAdminApi()
@@ -9,10 +13,10 @@ const { confirm } = useConfirm()
 const auth = useAuth()
 const canRefund = computed(() => auth.can(['orders:refund', 'orders:write']))
 
-const source = ref('')
-const channel = ref('')
-const status = ref('')
 const route = useRoute()
+const source = ref(typeof route.query.source === 'string' ? route.query.source : '')
+const channel = ref(typeof route.query.channel === 'string' ? route.query.channel : '')
+const status = ref(typeof route.query.status === 'string' ? route.query.status : '')
 const q = ref(typeof route.query.q === 'string' ? route.query.q : '')
 const page = ref(1)
 const pageSize = ref(20)
@@ -47,18 +51,60 @@ watch([page, pageSize], ([p, ps], [, prevPs]) => {
 watch(() => route.query.q, (v) => { q.value = typeof v === 'string' ? v : ''; search() })
 onMounted(load)
 
-/* 详情 */
-const detailOpen = ref(false)
-const detail = ref<Row | null>(null)
-async function openDetail(row: Row) {
-  detail.value = row
-  detailOpen.value = true
-  try {
-    detail.value = (await api.get(`/orders/${encodeURIComponent(row.id)}`)) ?? row
-  } catch { /* 保留列表行 */ }
+/* 商品映射：后端 presentOrder 已做快照优先 + products fallback，前端只展示 */
+function productOf(row: Row | null | undefined): Row {
+  return (row?.product && typeof row.product === 'object' ? row.product : {}) as Row
+}
+function productName(row: Row): string {
+  return String(pick(productOf(row), ['name'], '') || pick(row, ['product_name', 'product_label', 'sku', 'title'], '—'))
+}
+function productMeta(row: Row): string {
+  const p = productOf(row)
+  const parts: string[] = []
+  if (p.sku || row.sku) parts.push(String(p.sku ?? row.sku))
+  if (Number(p.credits ?? row.credits) > 0) parts.push(`${num(p.credits ?? row.credits)} 积分`)
+  if (Number(p.days) > 0) parts.push(`${num(p.days)} 天`)
+  return parts.join(' · ')
+}
+const PRODUCT_INFO_SOURCE_LABELS: Record<string, string> = {
+  snapshot: '建单快照', product: '商品表（无快照）', sku: '仅 SKU',
+}
+function canRefundRow(row: Row | null | undefined): boolean {
+  return !!row && canRefund.value && ['paid', 'partial_refunded'].includes(String(row.status))
+}
+function refundableFen(row: Row): number {
+  const paid = Number(pick(row, ['paid_fen', 'amount_fen', 'payable_fen'], 0)) || 0
+  const refunded = Number(pick(row, ['refund_fen', 'refunded_fen'], 0)) || 0
+  return Math.max(0, paid - refunded)
 }
 
-/* 退款（必填原因，可部分退款） */
+/* 详情：行点击打开，先用列表行渲染，再拉详情接口补佣金/支付事件 */
+const detailOpen = ref(false)
+const detail = ref<Row | null>(null)
+const detailCommissions = ref<Row[]>([])
+const detailEvents = ref<Row[]>([])
+const detailLoading = ref(false)
+async function openDetail(row: Row) {
+  detail.value = row
+  detailCommissions.value = []
+  detailEvents.value = []
+  detailOpen.value = true
+  detailLoading.value = true
+  try {
+    const data = await api.get(`/orders/${encodeURIComponent(row.id)}`, { silent: true })
+    if (data?.order) {
+      detail.value = data.order
+      detailCommissions.value = Array.isArray(data.commissions) ? data.commissions : []
+      detailEvents.value = Array.isArray(data.payment_events) ? data.payment_events : []
+    } else if (data) {
+      detail.value = data
+    }
+  } catch { /* 保留列表行 */ } finally {
+    detailLoading.value = false
+  }
+}
+
+/* 退款（必填原因，可部分退款；默认金额为剩余可退） */
 const refundOpen = ref(false)
 const refundTarget = ref<Row | null>(null)
 const refundYuan = ref('')
@@ -66,7 +112,7 @@ const refundReason = ref('')
 const refundBusy = ref(false)
 function openRefund(row: Row) {
   refundTarget.value = row
-  refundYuan.value = String((Number(pick(row, ['amount_fen', 'pay_amount_fen', 'total_fen'], 0)) || 0) / 100)
+  refundYuan.value = String(refundableFen(row) / 100)
   refundReason.value = ''
   refundOpen.value = true
 }
@@ -74,6 +120,7 @@ async function submitRefund() {
   if (!refundTarget.value) return
   const amountFen = yuanToFen(refundYuan.value)
   if (amountFen <= 0) { toast.error('退款金额须大于 0'); return }
+  if (amountFen > refundableFen(refundTarget.value)) { toast.error('退款金额超过剩余可退金额'); return }
   if (!refundReason.value.trim()) { toast.error('退款原因必填'); return }
   const ok = await confirm({
     title: `确认退款 ${fenToYuan(amountFen)}？`,
@@ -111,15 +158,11 @@ async function closeOrder(row: Row) {
   toast.success('订单已关闭')
   load()
 }
-
-const CHANNEL_LABELS: Record<string, string> = {
-  wechat: '微信支付', alipay: '支付宝', mock: '模拟支付', balance: '余额', redeem: '兑换码',
-}
 </script>
 
 <template>
   <div class="grid gap-5">
-    <PageHeader title="订单管理" desc="会员与积分购买订单；金额以元显示">
+    <PageHeader title="订单管理" desc="会员与积分购买订单；点击行查看详情，金额以元显示">
       <template #actions>
         <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
@@ -130,26 +173,19 @@ const CHANNEL_LABELS: Record<string, string> = {
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
           <div class="relative min-w-52 flex-1 sm:max-w-xs">
             <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="q" class="pl-8" placeholder="搜索订单号 / 用户邮箱" />
+            <Input v-model="q" class="pl-8" placeholder="搜索订单号 / 用户邮箱 / 商品" />
           </div>
           <Select v-model="source" class="w-32" :options="[
             { value: '', label: '全部来源' },
-            { value: 'membership', label: '会员购买' },
-            { value: 'credits', label: '积分充值' },
-            { value: 'redeem', label: '兑换码' },
+            ...ORDER_SOURCE_OPTIONS.map(({ label, value }) => ({ label, value })),
           ]" />
           <Select v-model="channel" class="w-32" :options="[
             { value: '', label: '全部渠道' },
-            { value: 'wechat', label: '微信支付' },
-            { value: 'alipay', label: '支付宝' },
-            { value: 'mock', label: '模拟支付' },
+            ...ORDER_CHANNEL_OPTIONS.map(({ label, value }) => ({ label, value })),
           ]" />
           <Select v-model="status" class="w-32" :options="[
             { value: '', label: '全部状态' },
-            { value: 'pending', label: '待支付' },
-            { value: 'paid', label: '已支付' },
-            { value: 'closed', label: '已关闭' },
-            { value: 'refunded', label: '已退款' },
+            ...ORDER_STATUS_OPTIONS.map(({ label, value }) => ({ label, value })),
           ]" />
           <Button type="submit" size="sm">查询</Button>
         </form>
@@ -161,23 +197,38 @@ const CHANNEL_LABELS: Record<string, string> = {
             <TableHeader>
               <TableRow>
                 <TableHead>订单号</TableHead><TableHead>用户</TableHead><TableHead>商品</TableHead>
-                <TableHead>金额</TableHead><TableHead>渠道</TableHead><TableHead>状态</TableHead>
-                <TableHead>创建时间</TableHead><TableHead class="text-right">操作</TableHead>
+                <TableHead>来源</TableHead><TableHead>金额</TableHead><TableHead>渠道</TableHead>
+                <TableHead>状态</TableHead><TableHead>创建时间</TableHead><TableHead class="text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow v-for="o in items" :key="String(o.id)">
+              <TableRow v-for="o in items" :key="String(o.id)" class="cursor-pointer" @click="openDetail(o)">
                 <TableCell class="font-mono text-[12px]">{{ shortId(pick(o, ['order_no', 'id']), 20) }}</TableCell>
                 <TableCell>{{ pick(o, ['user_email', 'email', 'user_id'], '—') }}</TableCell>
-                <TableCell>{{ pick(o, ['product_name', 'sku', 'title', 'source'], '—') }}</TableCell>
-                <TableCell class="font-medium">{{ fenToYuan(pick(o, ['amount_fen', 'pay_amount_fen', 'total_fen'])) }}</TableCell>
-                <TableCell>{{ CHANNEL_LABELS[String(pick(o, ['channel', 'pay_channel']))] ?? pick(o, ['channel', 'pay_channel'], '—') }}</TableCell>
-                <TableCell><StatusBadge :value="o.status" /></TableCell>
-                <TableCell class="text-muted-foreground">{{ fmtDate(o.created_at) }}</TableCell>
                 <TableCell>
+                  <div class="grid gap-1">
+                    <span class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-medium">{{ productName(o) }}</span>
+                      <OptionLabel :options="PRODUCT_TYPE_OPTIONS" :value="pick(productOf(o), ['kind'], o.product_kind)" badge />
+                    </span>
+                    <span v-if="productMeta(o)" class="text-[12px] text-muted-foreground">{{ productMeta(o) }}</span>
+                  </div>
+                </TableCell>
+                <TableCell><OptionLabel :options="ORDER_SOURCE_OPTIONS" :value="o.source" badge /></TableCell>
+                <TableCell>
+                  <div class="grid gap-0.5">
+                    <span class="font-medium">{{ fenToYuan(pick(o, ['payable_fen', 'amount_fen', 'total_fen'])) }}</span>
+                    <span v-if="Number(o.refund_fen) > 0" class="text-[12px] text-muted-foreground">已退 {{ fenToYuan(o.refund_fen) }}</span>
+                    <span v-else-if="o.paid_fen !== null && o.paid_fen !== undefined && Number(o.paid_fen) !== Number(pick(o, ['payable_fen', 'amount_fen'], 0))" class="text-[12px] text-muted-foreground">实付 {{ fenToYuan(o.paid_fen) }}</span>
+                  </div>
+                </TableCell>
+                <TableCell><OptionLabel :options="ORDER_CHANNEL_OPTIONS" :value="pick(o, ['channel', 'pay_channel'])" badge tone="outline" /></TableCell>
+                <TableCell><OptionLabel :options="ORDER_STATUS_OPTIONS" :value="o.status" badge /></TableCell>
+                <TableCell class="text-muted-foreground">{{ fmtDate(o.created_at) }}</TableCell>
+                <TableCell @click.stop>
                   <div class="flex justify-end gap-1">
                     <Button variant="ghost" size="sm" @click="openDetail(o)">详情</Button>
-                    <Button v-if="canRefund && o.status === 'paid'" variant="ghost" size="sm" class="text-destructive" @click="openRefund(o)">退款</Button>
+                    <Button v-if="canRefundRow(o)" variant="ghost" size="sm" class="text-destructive" @click="openRefund(o)">退款</Button>
                     <Button v-if="canRefund && ['pending', 'unpaid', 'created'].includes(String(o.status))" variant="ghost" size="sm" @click="closeOrder(o)">关闭</Button>
                   </div>
                 </TableCell>
@@ -189,28 +240,94 @@ const CHANNEL_LABELS: Record<string, string> = {
       </CardContent>
     </Card>
 
-    <Dialog v-model:open="detailOpen" title="订单详情" class="max-w-xl">
-      <dl v-if="detail" class="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 text-sm">
-        <dt class="text-muted-foreground">订单号</dt><dd class="break-all font-mono text-[12px]">{{ pick(detail, ['order_no', 'id']) }}</dd>
-        <dt class="text-muted-foreground">用户</dt><dd>{{ pick(detail, ['user_email', 'email', 'user_id'], '—') }}</dd>
-        <dt class="text-muted-foreground">商品</dt><dd>{{ pick(detail, ['product_name', 'sku', 'title'], '—') }}</dd>
-        <dt class="text-muted-foreground">来源</dt><dd>{{ pick(detail, ['source'], '—') }}</dd>
-        <dt class="text-muted-foreground">金额</dt><dd>{{ fenToYuan(pick(detail, ['amount_fen', 'pay_amount_fen', 'total_fen'])) }}</dd>
-        <dt class="text-muted-foreground">已退款</dt><dd>{{ fenToYuan(pick(detail, ['refunded_fen', 'refund_amount_fen'], 0)) }}</dd>
-        <dt class="text-muted-foreground">支付渠道</dt><dd>{{ CHANNEL_LABELS[String(pick(detail, ['channel', 'pay_channel']))] ?? pick(detail, ['channel', 'pay_channel'], '—') }}</dd>
-        <dt class="text-muted-foreground">渠道流水号</dt><dd class="break-all font-mono text-[12px]">{{ pick(detail, ['transaction_id', 'channel_trade_no', 'trade_no'], '—') }}</dd>
-        <dt class="text-muted-foreground">状态</dt><dd><StatusBadge :value="detail.status" /></dd>
-        <dt class="text-muted-foreground">创建时间</dt><dd>{{ fmtDate(detail.created_at) }}</dd>
-        <dt class="text-muted-foreground">支付时间</dt><dd>{{ fmtDate(pick(detail, ['paid_at', 'pay_time'])) }}</dd>
-        <dt class="text-muted-foreground">关闭/退款时间</dt><dd>{{ fmtDate(pick(detail, ['closed_at', 'refunded_at'])) }}</dd>
-      </dl>
+    <Dialog v-model:open="detailOpen" title="订单详情" :desc="detailLoading ? '正在加载完整详情…' : undefined" class="max-w-2xl">
+      <div v-if="detail" class="grid gap-5 text-sm">
+        <section class="grid gap-2">
+          <h3 class="font-medium">基本信息</h3>
+          <dl class="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2">
+            <dt class="text-muted-foreground">订单号</dt><dd class="break-all font-mono text-[12px]">{{ pick(detail, ['order_no', 'id']) }}</dd>
+            <dt class="text-muted-foreground">用户</dt><dd>{{ pick(detail, ['user_email', 'email'], '—') }}<span v-if="detail.user_id" class="ml-2 font-mono text-[12px] text-muted-foreground">{{ shortId(detail.user_id, 16) }}</span></dd>
+            <dt class="text-muted-foreground">邀请人</dt>
+            <dd v-if="detail.inviter_id">{{ pick(detail, ['inviter_email'], '—') }}<span class="ml-2 font-mono text-[12px] text-muted-foreground">{{ shortId(detail.inviter_id, 16) }}</span></dd>
+            <dd v-else>—</dd>
+            <dt class="text-muted-foreground">来源 / 类型</dt>
+            <dd class="flex flex-wrap gap-1.5">
+              <OptionLabel :options="ORDER_SOURCE_OPTIONS" :value="detail.source" badge />
+              <OptionLabel :options="ORDER_TYPE_OPTIONS" :value="detail.type ?? 'normal'" badge />
+            </dd>
+            <dt class="text-muted-foreground">状态 / 履约</dt>
+            <dd class="flex flex-wrap gap-1.5">
+              <OptionLabel :options="ORDER_STATUS_OPTIONS" :value="detail.status" badge />
+              <OptionLabel :options="ORDER_FULFILLMENT_OPTIONS" :value="detail.fulfillment_status" badge />
+            </dd>
+          </dl>
+        </section>
+
+        <section class="grid gap-2">
+          <h3 class="font-medium">商品快照</h3>
+          <dl class="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2">
+            <dt class="text-muted-foreground">商品名称</dt>
+            <dd class="flex flex-wrap items-center gap-1.5">
+              <span class="font-medium">{{ productName(detail) }}</span>
+              <OptionLabel :options="PRODUCT_TYPE_OPTIONS" :value="pick(productOf(detail), ['kind'], detail.product_kind)" badge />
+            </dd>
+            <dt class="text-muted-foreground">SKU</dt><dd class="font-mono text-[12px]">{{ pick(productOf(detail), ['sku'], detail.sku ?? '—') }}</dd>
+            <dt class="text-muted-foreground">到账积分</dt><dd>{{ num(pick(productOf(detail), ['credits'], detail.credits)) }}</dd>
+            <dt v-if="Number(productOf(detail).days) > 0" class="text-muted-foreground">会员天数</dt>
+            <dd v-if="Number(productOf(detail).days) > 0">{{ num(productOf(detail).days) }} 天</dd>
+            <dt class="text-muted-foreground">商品价</dt><dd>{{ fenToYuan(productOf(detail).amount_fen) }}</dd>
+            <dt v-if="productOf(detail).description" class="text-muted-foreground">商品说明</dt>
+            <dd v-if="productOf(detail).description" class="text-muted-foreground">{{ productOf(detail).description }}</dd>
+            <dt class="text-muted-foreground">信息来源</dt><dd>{{ PRODUCT_INFO_SOURCE_LABELS[String(productOf(detail).info_source)] ?? '—' }}</dd>
+          </dl>
+        </section>
+
+        <section class="grid gap-2">
+          <h3 class="font-medium">金额与支付</h3>
+          <dl class="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2">
+            <dt class="text-muted-foreground">应付</dt><dd class="font-medium">{{ fenToYuan(pick(detail, ['payable_fen', 'amount_fen'])) }}</dd>
+            <dt class="text-muted-foreground">优惠</dt><dd>{{ fenToYuan(pick(detail, ['discount_fen'], 0)) }}</dd>
+            <dt class="text-muted-foreground">实付</dt><dd>{{ fenToYuan(detail.paid_fen) }}</dd>
+            <dt class="text-muted-foreground">已退款</dt>
+            <dd>{{ fenToYuan(pick(detail, ['refund_fen', 'refunded_fen'], 0)) }}<span v-if="canRefundRow(detail)" class="ml-2 text-[12px] text-muted-foreground">剩余可退 {{ fenToYuan(refundableFen(detail)) }}</span></dd>
+            <dt class="text-muted-foreground">支付渠道</dt><dd><OptionLabel :options="ORDER_CHANNEL_OPTIONS" :value="pick(detail, ['channel', 'pay_channel'])" badge tone="outline" /></dd>
+            <dt class="text-muted-foreground">渠道交易号</dt><dd class="break-all font-mono text-[12px]">{{ pick(detail, ['channel_trade_no', 'transaction_id', 'trade_no'], '—') }}</dd>
+          </dl>
+        </section>
+
+        <section class="grid gap-2">
+          <h3 class="font-medium">时间</h3>
+          <dl class="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2">
+            <dt class="text-muted-foreground">创建时间</dt><dd>{{ fmtDate(detail.created_at) }}</dd>
+            <dt class="text-muted-foreground">支付时间</dt><dd>{{ fmtDate(pick(detail, ['paid_at', 'pay_time'])) }}</dd>
+            <dt class="text-muted-foreground">履约时间</dt><dd>{{ fmtDate(detail.fulfilled_at) }}</dd>
+            <dt class="text-muted-foreground">关闭时间</dt><dd>{{ fmtDate(detail.closed_at) }}</dd>
+            <dt class="text-muted-foreground">过期时间</dt><dd>{{ fmtDate(detail.expires_at) }}</dd>
+          </dl>
+        </section>
+
+        <section v-if="detailCommissions.length || detailEvents.length" class="grid gap-2">
+          <h3 class="font-medium">关联记录</h3>
+          <p v-if="detailCommissions.length" class="text-muted-foreground">
+            邀请佣金 {{ detailCommissions.length }} 条，合计 {{ fenToYuan(detailCommissions.reduce((s, c) => s + (Number(c.amount_fen) || 0), 0)) }}
+          </p>
+          <ul v-if="detailEvents.length" class="grid gap-1 text-[12px] text-muted-foreground">
+            <li v-for="e in detailEvents" :key="String(e.id)" class="flex flex-wrap gap-x-2">
+              <span>{{ fmtDate(e.created_at) }}</span>
+              <OptionLabel :options="ORDER_CHANNEL_OPTIONS" :value="e.channel" />
+              <span class="font-mono">{{ e.event_type }}</span>
+              <span>{{ Number(e.verified) ? '验签通过' : '未验签' }}</span>
+            </li>
+          </ul>
+        </section>
+      </div>
       <template #footer>
         <Button variant="outline" @click="detailOpen = false">关闭</Button>
-        <Button v-if="canRefund && detail?.status === 'paid'" variant="destructive" @click="detailOpen = false; detail && openRefund(detail)">发起退款</Button>
+        <Button v-if="canRefundRow(detail)" variant="destructive" @click="detailOpen = false; detail && openRefund(detail)">发起退款</Button>
       </template>
     </Dialog>
 
-    <Dialog v-model:open="refundOpen" title="订单退款" :desc="`订单 ${pick(refundTarget ?? {}, ['order_no', 'id'])} · 实付 ${fenToYuan(pick(refundTarget ?? {}, ['amount_fen', 'pay_amount_fen']))}`" class="max-w-md">
+    <Dialog v-model:open="refundOpen" title="订单退款" :desc="`订单 ${pick(refundTarget ?? {}, ['order_no', 'id'])} · 实付 ${fenToYuan(pick(refundTarget ?? {}, ['paid_fen', 'amount_fen']))} · 剩余可退 ${refundTarget ? fenToYuan(refundableFen(refundTarget)) : '—'}`" class="max-w-md">
       <div class="grid gap-4">
         <div class="grid gap-2">
           <Label required>退款金额（元，可部分退款）</Label>

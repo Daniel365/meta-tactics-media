@@ -3,8 +3,8 @@
  * 用法: ego-browser nodejs < e2e/voice-input-component-spec.mjs
  *
  * 覆盖：
- *   C1  全局搜索 Dialog 输入框：统一 SearchBox（无 smart/无 AI），语音默认关闭，autofocus + 占位正确
- *   C1b 语音开关默认关→开→录音写回搜索框→再关（SearchBox voice prop）
+ *   C1  全局搜索 Dialog 输入框：统一 SearchBox（无 smart/无 AI），voice=true 直接渲染麦克风，autofocus + 占位正确
+ *   C1b 语音按钮录音写回搜索框；素材库/来源抽屉默认无语音按钮（voice=false）
  *   C2  搜索框输入 + 一键清空 + 回车跳转
  *   C3 AI 助手 CopilotComposer：语音转写填入草稿，不自动发送
  *   C4 组件实例隔离/coordinator：一个录音时另一个不能同时持有麦克风
@@ -106,7 +106,7 @@ async function micBox(testId) {
   }, testId);
 }
 
-console.log('\n===== C1/C1b/C2 搜索框：统一 SearchBox，语音默认关闭、开关可开 =====');
+console.log('\n===== C1/C1b/C2 搜索框：统一 SearchBox，voice 由调用方控制显隐 =====');
 await login();
 await openSearchDialog();
 await run('C1', '搜索 Dialog 输入框为统一 SearchBox（语音默认关闭 / 无 smart），autofocus + 占位正确', async () => {
@@ -117,7 +117,7 @@ await run('C1', '搜索 Dialog 输入框为统一 SearchBox（语音默认关闭
       found: !!inp,
       placeholder: inp?.getAttribute('placeholder') ?? '',
       recBtn: !!wrap?.querySelector('[data-testid="input-voice-btn"]'),
-      voiceToggle: !!wrap?.querySelector('[data-testid="search-voice-toggle-on"]'),
+      muteIcon: !!wrap?.querySelector('[data-testid="search-voice-toggle-on"]') || !!wrap?.querySelector('[data-testid="search-voice-toggle-off"]'),
       smartId: inp?.getAttribute('data-smart-input-id') ?? null,
       focused: document.activeElement === inp,
     };
@@ -125,21 +125,12 @@ await run('C1', '搜索 Dialog 输入框为统一 SearchBox（语音默认关闭
   ok(s.found, '搜索输入框不存在');
   ok(s.focused, '搜索输入框未 autofocus');
   ok(s.placeholder === '标题、正文关键词或作者', `占位不符: ${s.placeholder}`);
-  ok(s.voiceToggle, '语音开关未渲染（应在全局弹窗提供）');
-  ok(!s.recBtn, '语音默认应为关闭态，不应挂载录音键');
+  ok(s.recBtn, '全局弹窗 voice=true，麦克风按钮应直接渲染');
+  ok(!s.muteIcon, '不应出现静音开关图标（voice 由调用方控制，框内无开关）');
   ok(!s.smartId, '搜索框仍在用 smart Input');
 });
-await run('C1b', '语音开关默认关→开→转写写回搜索框→再关', async () => {
+await run('C1b', '语音按钮录音→转写写回搜索框；素材库/来源抽屉默认无语音按钮', async () => {
   await installEngine(['语音搜一下']);
-  await page.click('css=[data-testid="search-voice-toggle-on"]');
-  await page.waitForTimeout(300);
-  const opened = await page.evaluate(() => ({
-    rec: !!document.querySelector('[data-testid="input-voice-btn"]'),
-    off: !!document.querySelector('[data-testid="search-voice-toggle-off"]'),
-    on: !!document.querySelector('[data-testid="search-voice-toggle-on"]'),
-  }));
-  ok(opened.rec, '打开后录音键未出现');
-  ok(opened.off && !opened.on, '打开后开关状态未切换到关闭按钮');
   // tap-toggle：第一次点开始录音，第二次点结束定稿并写回
   await page.click('css=[data-testid="input-voice-btn"]');
   await page.waitForTimeout(500);
@@ -147,14 +138,24 @@ await run('C1b', '语音开关默认关→开→转写写回搜索框→再关',
   await page.waitForTimeout(700);
   const val = await page.evaluate(() => document.querySelector('[data-testid="global-search-input"]')?.value ?? '');
   ok(val.includes('语音搜一下'), `转写未写回搜索框: ${val}`);
-  await page.click('css=[data-testid="search-voice-toggle-off"]');
-  await page.waitForTimeout(200);
-  const closed = await page.evaluate(() => !!document.querySelector('[data-testid="input-voice-btn"]'));
-  ok(!closed, '关闭后录音键仍在');
   // 复位输入，避免影响 C2
   await page.fill('css=[data-testid="global-search-input"]', '');
+  // 素材库/来源抽屉：默认 voice=false，搜索框内应无麦克风按钮
+  for (const [url, inputTestId] of [
+    [`${WEB}/library`, 'library-keyword'],
+    [`${WEB}/sources`, 'drawer-keyword'],
+  ]) {
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForTimeout(700);
+    const leaked = await page.evaluate((inputTestId) => {
+      const inp = document.querySelector(`[data-testid="${inputTestId}"]`);
+      return !!(inp?.parentElement?.querySelector('[data-testid="input-voice-btn"]'));
+    }, inputTestId);
+    ok(!leaked, `${url} 不应渲染语音按钮（voice 默认关闭）`);
+  }
 });
 await run('C2', '搜索框输入 + 一键清空 + 回车跳转', async () => {
+  await openSearchDialog();
   await page.fill('css=[data-testid="global-search-input"]', '抖音爆款');
   await page.waitForTimeout(200);
   const s = await page.evaluate(() => {

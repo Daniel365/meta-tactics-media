@@ -53,6 +53,12 @@ export interface CreateProductionDto {
    * openfilm 路径暂不支持关闭，false 时自动回落 legacy 并在结果 warnings 里说明。
    */
   subtitles?: boolean;
+  /** 增值项 key（购物车 addon 行，如 resolution_1080p / subtitles）；后端按扣分表定价，前端只传选择意图 */
+  addons?: string[];
+  /** 前端预估积分，仅核对：与后端重算不一致返回 PRICE_CHANGED，不作扣费依据 */
+  expected_credits?: number;
+  /** 幂等键：重复提交拒绝，防重复扣费 */
+  idempotency_key?: string;
 }
 
 interface JobRow {

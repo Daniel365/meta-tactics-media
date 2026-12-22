@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RefreshCw, Search } from 'lucide-vue-next'
 import { fmtDate, num, pick, queryString, shortId, toPaged } from '~/utils/format'
+import { LEDGER_KIND_OPTIONS, optionLabel } from '~/utils/options'
 import type { Row } from '~/types/admin'
 
 /** 积分账本：只读流水，调账请到用户管理页操作 */
@@ -15,6 +16,8 @@ const loading = ref(true)
 const error = ref('')
 const items = ref<Row[]>([])
 const total = ref(0)
+/** 后端 kinds 全量聚合：[{ kind, n, delta_sum }]，给类型筛选带计数 */
+const kindCounts = ref<Array<{ kind: string; n: number; delta_sum?: number }>>([])
 
 async function load() {
   loading.value = true
@@ -27,6 +30,7 @@ async function load() {
     const paged = toPaged(data, page.value, pageSize.value)
     items.value = paged.items
     total.value = paged.total
+    if (Array.isArray(data?.kinds)) kindCounts.value = data.kinds
   } catch (e: any) {
     error.value = e?.status === 403 ? '无权限查看积分账本' : (e?.message ?? '加载失败')
   } finally {
@@ -41,13 +45,38 @@ watch([page, pageSize], ([p, ps], [, prevPs]) => {
 })
 onMounted(load)
 
-const KIND_LABELS: Record<string, string> = {
-  purchase: '购买到账', grant: '系统发放', consume: '功能消费', refund: '退款回收',
-  adjust: '管理员调账', invite_bonus: '邀请奖励', redeem: '兑换码', expire: '到期清零',
-  membership: '会员到账', bonus: '活动奖励',
-}
+/**
+ * 类型筛选与列表徽章共用 LEDGER_KIND_OPTIONS：
+ * 有后端计数时只列实际出现的类型并带条数，未知 kind 追加原值选项保证可筛；
+ * 计数未到（首屏/旧后端）时回退全量 options。
+ */
+const kindFilterOptions = computed(() => {
+  const allCount = kindCounts.value.reduce((s, k) => s + (Number(k.n) || 0), 0)
+  const head = { value: '', label: allCount ? `全部类型（${num(allCount)}）` : '全部类型' }
+  if (!kindCounts.value.length) {
+    return [head, ...LEDGER_KIND_OPTIONS.map(({ label, value }) => ({ label, value }))]
+  }
+  const countByKind = new Map(kindCounts.value.map((k) => [String(k.kind), Number(k.n) || 0]))
+  const known = LEDGER_KIND_OPTIONS
+    .filter((o) => countByKind.has(o.value) || o.value === kind.value)
+    .map((o) => ({
+      value: o.value,
+      label: countByKind.has(o.value) ? `${o.label}（${num(countByKind.get(o.value))}）` : o.label,
+    }))
+  const unknown = kindCounts.value
+    .filter((k) => !LEDGER_KIND_OPTIONS.some((o) => o.value === String(k.kind)))
+    .map((k) => ({ value: String(k.kind), label: `${optionLabel(LEDGER_KIND_OPTIONS, k.kind)}（${num(k.n)}）` }))
+  return [head, ...known, ...unknown]
+})
+
 function deltaOf(row: Row): number {
   return Number(pick(row, ['delta', 'amount', 'credits', 'change'], 0)) || 0
+}
+function deltaClass(row: Row): string {
+  const d = deltaOf(row)
+  if (d > 0) return 'font-medium text-emerald-700'
+  if (d < 0) return 'font-medium text-destructive'
+  return 'font-medium text-muted-foreground'
 }
 </script>
 
@@ -64,19 +93,10 @@ function deltaOf(row: Row): number {
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
           <div class="relative min-w-52 flex-1 sm:max-w-xs">
             <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="q" class="pl-8" placeholder="搜索备注 / 关联单号" />
+            <Input v-model="q" class="pl-8" placeholder="搜索说明 / 关联单号 / 用户邮箱" />
           </div>
           <Input v-model="userId" class="w-52" placeholder="用户 ID（精确）" />
-          <Select v-model="kind" class="w-36" :options="[
-            { value: '', label: '全部类型' },
-            { value: 'purchase', label: '购买到账' },
-            { value: 'consume', label: '功能消费' },
-            { value: 'adjust', label: '管理员调账' },
-            { value: 'invite_bonus', label: '邀请奖励' },
-            { value: 'redeem', label: '兑换码' },
-            { value: 'refund', label: '退款回收' },
-            { value: 'grant', label: '系统发放' },
-          ]" />
+          <Select v-model="kind" class="w-48" :options="kindFilterOptions" />
           <Button type="submit" size="sm">查询</Button>
         </form>
 
@@ -87,7 +107,7 @@ function deltaOf(row: Row): number {
             <TableHeader>
               <TableRow>
                 <TableHead>时间</TableHead><TableHead>用户</TableHead><TableHead>类型</TableHead>
-                <TableHead>变动积分</TableHead><TableHead>变动后余额</TableHead><TableHead>关联</TableHead><TableHead>备注</TableHead>
+                <TableHead>变动积分</TableHead><TableHead>变动后余额</TableHead><TableHead>关联</TableHead><TableHead>说明</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -95,16 +115,18 @@ function deltaOf(row: Row): number {
                 <TableCell class="text-muted-foreground">{{ fmtDate(r.created_at) }}</TableCell>
                 <TableCell>{{ pick(r, ['user_email', 'email'], shortId(r.user_id, 14)) }}</TableCell>
                 <TableCell>
-                  <Badge variant="outline">{{ KIND_LABELS[String(pick(r, ['kind', 'type']))] ?? pick(r, ['kind', 'type'], '—') }}</Badge>
+                  <OptionLabel :options="LEDGER_KIND_OPTIONS" :value="pick(r, ['kind', 'type'])" badge />
                 </TableCell>
-                <TableCell :class="deltaOf(r) >= 0 ? 'font-medium text-emerald-700' : 'font-medium text-destructive'">
+                <TableCell :class="deltaClass(r)">
                   {{ deltaOf(r) > 0 ? '+' : '' }}{{ num(deltaOf(r)) }}
                 </TableCell>
                 <TableCell>{{ num(pick(r, ['balance_after', 'balance', 'after_balance'])) }}</TableCell>
                 <TableCell class="font-mono text-[12px] text-muted-foreground">
-                  {{ shortId(pick(r, ['ref_id', 'order_id', 'related_id', 'biz_id']), 16) }}
+                  {{ shortId(pick(r, ['reference', 'ref_id', 'order_id', 'related_id', 'biz_id']), 16) }}
                 </TableCell>
-                <TableCell class="max-w-64 truncate text-muted-foreground">{{ pick(r, ['reason', 'remark', 'note', 'description'], '—') }}</TableCell>
+                <TableCell class="max-w-64 truncate text-muted-foreground" :title="String(pick(r, ['label', 'reason', 'remark', 'note', 'description'], ''))">
+                  {{ pick(r, ['label', 'reason', 'remark', 'note', 'description'], '—') }}
+                </TableCell>
               </TableRow>
             </TableBody>
           </Table>

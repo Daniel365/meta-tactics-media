@@ -1347,13 +1347,14 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         ['transcription', '转写', 5, 5, '5分钟', { type: 'per_block', block_seconds: 300 }, 60],
         ['analysis', '爆款拆解', 5, 5, '条', { type: 'fixed' }, 70],
         ['knowledge_analysis', '知识库分析', 2, 2, '条', { type: 'per_item', min: 5, max: 60 }, 80],
-        ['collection', '采集', 2, 2, '词×平台', { type: 'per_keyword_platform' }, 90],
+        ['collection', '采集（免费）', 0, 0, '次', { type: 'fixed' }, 90],
         ['topic_daily', '今日选题', 0, 0, '次', { type: 'fixed' }, 100],
         ['image', '长文配图', 4, 4, '张', { type: 'per_image', max_images: 6 }, 110],
-        // 增值项（组合定价购物车）：默认 0 免费，后台扣分表改价即时生效
-        ['addon:resolution_1080p', '增值 · 1080P 高清', 0, 0, '次', { type: 'addon', mode: 'fixed' }, 300],
-        ['addon:subtitles', '增值 · 字幕', 0, 0, '次', { type: 'addon', mode: 'fixed' }, 301],
-        ['addon:lip_sync', '增值 · 真口型驱动（预留）', 0, 0, '10秒', { type: 'addon', mode: 'per_unit', unit: '10秒' }, 302],
+        // 增值项（组合定价购物车）：默认 0 免费，后台扣分表改价即时生效；
+        // label 只存裸名，「增值 · 」前缀由 entitlements 拼行标签时统一加（存量带前缀行由 stripLabelPrefix 兜底）
+        ['addon:resolution_1080p', '1080P 高清', 0, 0, '次', { type: 'addon', mode: 'fixed' }, 300],
+        ['addon:subtitles', '字幕', 0, 0, '次', { type: 'addon', mode: 'fixed' }, 301],
+        ['addon:lip_sync', '真口型驱动（预留）', 0, 0, '10秒', { type: 'addon', mode: 'per_unit', unit: '10秒' }, 302],
       ];
       for (const [key, label, base, member, unit, formula, sort] of prices) {
         this.run(
@@ -1363,6 +1364,11 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           key, label, base, member, unit, JSON.stringify(formula), sort,
         );
       }
+      // 采集免费定版：存量库 collection 扣分行强制置 0（种子 INSERT OR IGNORE 不更新旧行）
+      this.run(
+        `UPDATE feature_prices SET label='采集（免费）', base_price=0, member_price=0,
+           unit='次', formula_json='{"type":"fixed"}' WHERE feature_key='collection'`,
+      );
       // meta-tactics-gateway 场景映射种子：默认资产留空待同步后在后台选
       const scenes: Array<[string, string]> = [
         ['writing', 'model'],

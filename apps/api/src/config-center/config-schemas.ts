@@ -36,9 +36,11 @@ export const CONFIG_COMPONENT_LABELS: Record<string, string> = {
   site: '站点',
   credits: '积分',
   membership: '会员',
+  billing: '计费展示',
   feature: '功能开关',
   security: '安全',
   gateway: 'meta-tactics-gateway 网关',
+  risk: '风控处罚',
 };
 
 export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
@@ -84,6 +86,7 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
 
   // ---- 积分 / 会员 ----
   { key: 'credits.exchange_rate_display', component: 'credits', label: '积分兑换展示比', desc: '仅展示用：1 元 = N 积分的文案换算，不参与实际扣费', type: 'number', defaultValue: 10 },
+  { key: 'credits.single_charge_cap', component: 'credits', label: '单次生成封顶（积分）', desc: '组合型定价单次结算封顶：购物车总价超过此值时 cap 行抵扣到封顶价，后端权威重算；0 = 不封顶', type: 'number', defaultValue: 50 },
   { key: 'membership.benefit_version_policy', component: 'membership', label: '权益版本策略', desc: '会员权益变更时的生效策略：follow_discount_lock_grant = 跟随折扣、锁定发放', type: 'string', defaultValue: 'follow_discount_lock_grant' },
   { key: 'membership.expire_remind_days', component: 'membership', label: '到期提醒（天）', desc: '会员到期前多少天开始提醒续费', type: 'number', defaultValue: 3 },
   { key: 'membership.digital_human_monthly_minutes', component: 'membership', label: '会员数字人月额度（分钟）', desc: '会员每月数字人生成分钟数；权益模板 quota 配置优先于此值', type: 'number', defaultValue: 60 },
@@ -91,6 +94,8 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'membership.nonmember_digital_human_monthly_minutes', component: 'membership', label: '非会员数字人月额度（分钟）', desc: '非会员仅基础库数字人，每月生成分钟数', type: 'number', defaultValue: 5 },
   { key: 'membership.nonmember_tts_monthly_chars', component: 'membership', label: '非会员 TTS 月额度（字）', desc: '非会员仅基础库音色，每月配音字数', type: 'number', defaultValue: 5000 },
   { key: 'membership.coupon_default_sku', component: 'membership', label: '兑换会员默认套餐', desc: '兑换会员天数且用户无现有套餐时落的商品 sku（决定权益绑定）', type: 'string', defaultValue: 'creator' },
+  { key: 'billing.credit_perks', component: 'billing', label: '积分充值权益说明', desc: '积分充值卡展示的通用权益文案列表（JSON string[]）', type: 'json', defaultValue: ['积分长期有效，不过期', '可与会员权益叠加使用', '平台原因失败自动退回积分'] },
+  { key: 'billing.display_rules', component: 'billing', label: '计费标准说明', desc: '计费标准 tab 展示的动态说明文案列表（JSON string[]）', type: 'json', defaultValue: ['会员写稿 2 积分/篇，非会员 4 积分/篇', '公众号深度长文正文 2 积分/篇，配图按张计费', '实际动态配图张数计费，平台原因失败自动退分'] },
 
   // ---- 功能开关 ----
   { key: 'feature.referral_enabled', component: 'feature', label: '邀请分佣总开关', desc: '关闭后邀请入口隐藏且不再产生新佣金', type: 'boolean', defaultValue: true },
@@ -109,6 +114,16 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'gateway.api_key', component: 'gateway', label: '网关密钥', desc: 'meta-tactics-gateway 鉴权密钥，请求以 X-API-KEY（现有 gateway-proxy 方式）+ Authorization: Bearer 携带；加密落库、后台只回掩码', type: 'string', defaultValue: '', secret: true },
   { key: 'gateway.sync_enabled', component: 'gateway', label: '资产定时同步', desc: '开启后按 gateway.sync_interval_minutes 定时增量同步网关目录（ETag 304 不更新）；默认关闭、仅后台手动同步', type: 'boolean', defaultValue: false },
   { key: 'gateway.sync_interval_minutes', component: 'gateway', label: '资产同步间隔（分钟）', desc: '定时同步开启时的间隔（分钟），默认 5；0 = 不自动同步', type: 'number', defaultValue: 5 },
+
+  // ---- 风控处罚（采集免费，异常由网关报警、后台处罚） ----
+  { key: 'risk.enforcement_enabled', component: 'risk', label: '接收处罚开关', desc: '开启（默认）：接收网关风控信号并可处罚（throttle 自动限流、管理员封禁/IP 禁止/限流、采集接口拦截生效）；关闭：只记录告警不处罚（不自动限流、封禁等动作禁用、存量处罚暂不拦截，解除处罚仍可用）。后台风控页与配置中心均可调，变更记审计', type: 'boolean', defaultValue: true },
+  { key: 'risk.sync_enabled', component: 'risk', label: '风控事件定时拉取', desc: '开启后按 risk.sync_interval_minutes 拉取网关 GET /api/v1/risk/events（internal key 复用 gateway.base_url/api_key）；关闭后仅后台手动同步与 webhook', type: 'boolean', defaultValue: true },
+  { key: 'risk.sync_interval_minutes', component: 'risk', label: '风控拉取间隔（分钟）', desc: '定时拉取网关风控事件的间隔（分钟），网关建议 1 分钟轮询；0 = 不自动拉取', type: 'number', defaultValue: 1 },
+  { key: 'risk.webhook_secret', component: 'risk', label: '风控 webhook 密钥', desc: '网关推送 POST /api/risk/webhook 的签名密钥：X-Risk-Signature=sha256=HMAC(secret,"<X-Risk-Timestamp>.<body>")；未配置时拒绝接收 webhook；加密落库、后台只回掩码', type: 'string', defaultValue: '', secret: true },
+  { key: 'risk.auto_throttle_enabled', component: 'risk', label: 'throttle 自动限流', desc: '收到 throttle 级信号自动限流账号/IP 并告警待确认；关闭后只告警。ban_suggest 永远只告警、封禁需管理员确认', type: 'boolean', defaultValue: true },
+  { key: 'risk.throttle_limit_per_hour', component: 'risk', label: '限流额度（次/小时）', desc: '自动/手动限流默认额度：账号或 IP 每小时采集尝试上限，事件 metrics 带 limit_per_hour 时以事件为准', type: 'number', defaultValue: 10 },
+  { key: 'risk.throttle_duration_hours', component: 'risk', label: '限流时长（小时）', desc: '自动/手动限流默认时长（小时），到期自动解除；事件 metrics 带 duration_hours 时以事件为准', type: 'number', defaultValue: 24 },
+  { key: 'risk.trust_forwarded_for', component: 'risk', label: '信任 X-Forwarded-For', desc: '开启后采集 IP 取 X-Forwarded-For 首段（仅在可信反代后开启，否则可伪造绕过 IP 处罚）；默认取 socket IP', type: 'boolean', defaultValue: false },
 ];
 
 export const CONFIG_SCHEMA_MAP: Map<string, ConfigSchemaItem> = new Map(

@@ -4,7 +4,8 @@ export const PRICES = {
   continuation: 4,
   rewrite_variants: 12,
   topic_daily: 10,
-  collection: 2,
+  /** 采集免费（定版）：不扣积分，异常走网关风控报警+后台处罚 */
+  collection: 0,
   analysis: 5,
   knowledge_analysis: 2,
   transcription: 5,
@@ -101,16 +102,9 @@ export function quote(
         breakdown: [{ label: `知识库分析 × ${count} 条`, credits }],
       };
     }
-    case 'collection': {
-      const kw = Math.max(1, num(params.keywords, 1));
-      const pf = Math.max(1, num(params.platforms, 1));
-      const credits = kw * pf * PRICES.collection;
-      return {
-        kind,
-        credits,
-        breakdown: [{ label: `采集 ${kw} 词 × ${pf} 平台`, credits }],
-      };
-    }
+    case 'collection':
+      // 采集免费：0 积分且不进价格购物车收费行（用量只记运维成本账）
+      return { kind, credits: 0, breakdown: [] };
     case 'video_cover':
       return {
         kind,

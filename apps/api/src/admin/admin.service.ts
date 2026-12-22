@@ -1,6 +1,9 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   OnModuleInit,
@@ -13,6 +16,23 @@ import { DynamicConfigService } from '../config-center/dynamic-config.service';
 
 const now = () => new Date().toISOString();
 export const ADMIN_COOKIE = 'admin_sid';
+
+/**
+ * 旧版种子默认密码（仅用于识别「仍是种子默认密码、尚未初始化」的存量库）。
+ * 新部署不再种子默认密码账号：无管理员时走本机 /setup 引导创建首个超管，
+ * 或用 ADMIN_INITIAL_PASSWORD 环境变量种子。切勿把此值当作可用凭据宣传。
+ */
+const SEED_DEFAULT_PASSWORD = 'admin123456';
+
+export type AdminSetupReason = 'no_admin' | 'seed_default_password' | 'initialized';
+
+export interface AdminSetupStatus {
+  initialized: boolean;
+  needs_setup: boolean;
+  reason: AdminSetupReason;
+  /** setup 永远只对本机开放，前端据此提示「请在本机浏览器打开」 */
+  local_only: true;
+}
 
 /** scrypt 密码摘要：salt:hash(64B)，与 api/auth/auth.service.ts 同格式 */
 function hashPassword(password: string): string {
@@ -60,7 +80,7 @@ function presentAdmin(row: AdminRow): AdminInfo {
 
 const SEED_ROLES = [
   { code: 'super_admin', name: '超级管理员', description: '全部权限（通配 *）' },
-  { code: 'operator', name: '运营', description: '日常运营：除退款、用户调账、佣金结算、权益发布、插件/技能写操作外全部' },
+  { code: 'operator', name: '运营', description: '日常运营：除退款、用户调账、佣金结算、权益发布、插件/技能写操作、系统用户管理外全部' },
   { code: 'finance', name: '财务', description: '概览/订单/流水/分佣/支付与配置/审计只读 + 退款与佣金结算' },
 ];
 
@@ -76,7 +96,7 @@ const SEED_ROLES = [
 const SEED_MENUS = [
   // ---- 页面菜单（visible=1） ----
   { id: 'menu_dashboard', parent_id: null, type: 'menu', name: '概览', path: '/', permission: 'dashboard:read', sort_order: 1, visible: 1 },
-  { id: 'menu_users', parent_id: null, type: 'menu', name: '用户', path: '/users', permission: 'users:read', sort_order: 2, visible: 1 },
+  { id: 'menu_users', parent_id: null, type: 'menu', name: '用户管理', path: '/users', permission: 'users:read', sort_order: 2, visible: 1 },
   { id: 'menu_products', parent_id: null, type: 'menu', name: '商品套餐', path: '/products', permission: 'products:read', sort_order: 3, visible: 1 },
   { id: 'menu_benefits', parent_id: null, type: 'menu', name: '会员权益', path: '/benefits', permission: 'benefits:read', sort_order: 4, visible: 1 },
   { id: 'menu_feature_prices', parent_id: null, type: 'menu', name: '扣分表', path: '/feature-prices', permission: 'prices:read', sort_order: 5, visible: 1 },
@@ -99,6 +119,8 @@ const SEED_MENUS = [
   { id: 'menu_compliance', parent_id: null, type: 'menu', name: '合规规则库', path: '/compliance', permission: 'compliance:read', sort_order: 22, visible: 1 },
   { id: 'menu_help_content', parent_id: null, type: 'menu', name: '帮助手册', path: '/help-content', permission: 'help:read', sort_order: 23, visible: 1 },
   { id: 'menu_storage', parent_id: null, type: 'menu', name: '存储治理', path: '/storage', permission: 'storage:read', sort_order: 24, visible: 1 },
+  { id: 'menu_system_users', parent_id: null, type: 'menu', name: '系统用户', path: '/system-users', permission: 'system-users:read', sort_order: 25, visible: 1 },
+  { id: 'menu_risk_alerts', parent_id: null, type: 'menu', name: '风控告警', path: '/risk-alerts', permission: 'risk:read', sort_order: 26, visible: 1 },
   // ---- 旧目录（保留兼容，visible=0） ----
   { id: 'dir_system', parent_id: null, type: 'directory', name: '系统管理', path: null, permission: null, sort_order: 110, visible: 0 },
   { id: 'dir_orders', parent_id: null, type: 'directory', name: '订单管理', path: null, permission: null, sort_order: 120, visible: 0 },
@@ -114,6 +136,7 @@ const SEED_MENUS = [
   { id: 'perm_orders_refund', parent_id: 'dir_orders', type: 'permission', name: '订单退款', path: null, permission: 'orders:refund', sort_order: 223, visible: 0 },
   { id: 'perm_users_read', parent_id: 'dir_users', type: 'permission', name: '用户查看', path: null, permission: 'users:read', sort_order: 231, visible: 0 },
   { id: 'perm_users_adjust', parent_id: 'dir_users', type: 'permission', name: '用户调账', path: null, permission: 'users:adjust', sort_order: 232, visible: 0 },
+  { id: 'perm_users_write', parent_id: 'dir_users', type: 'permission', name: '用户维护', path: null, permission: 'users:write', sort_order: 233, visible: 0 },
   { id: 'perm_referral_read', parent_id: 'dir_referral', type: 'permission', name: '分佣查看', path: null, permission: 'referral:read', sort_order: 241, visible: 0 },
   { id: 'perm_referral_write', parent_id: 'dir_referral', type: 'permission', name: '分佣维护', path: null, permission: 'referral:write', sort_order: 242, visible: 0 },
   { id: 'perm_referral_settle', parent_id: 'dir_referral', type: 'permission', name: '佣金结算', path: null, permission: 'referral:settle', sort_order: 243, visible: 0 },
@@ -141,12 +164,17 @@ const SEED_MENUS = [
   { id: 'perm_help_write', parent_id: 'dir_system', type: 'permission', name: '帮助内容维护', path: null, permission: 'help:write', sort_order: 274, visible: 0 },
   { id: 'perm_storage_read', parent_id: 'dir_system', type: 'permission', name: '存储查看', path: null, permission: 'storage:read', sort_order: 275, visible: 0 },
   { id: 'perm_storage_write', parent_id: 'dir_system', type: 'permission', name: '存储治理', path: null, permission: 'storage:write', sort_order: 276, visible: 0 },
+  { id: 'perm_system_users_read', parent_id: 'dir_system', type: 'permission', name: '系统用户查看', path: null, permission: 'system-users:read', sort_order: 277, visible: 0 },
+  { id: 'perm_system_users_write', parent_id: 'dir_system', type: 'permission', name: '系统用户维护', path: null, permission: 'system-users:write', sort_order: 278, visible: 0 },
+  { id: 'perm_risk_read', parent_id: 'dir_users', type: 'permission', name: '风控告警查看', path: null, permission: 'risk:read', sort_order: 279, visible: 0 },
+  { id: 'perm_risk_write', parent_id: 'dir_users', type: 'permission', name: '风控处罚处理', path: null, permission: 'risk:write', sort_order: 280, visible: 0 },
+  { id: 'perm_risk_ban', parent_id: 'dir_users', type: 'permission', name: '风控封禁账号', path: null, permission: 'risk:ban', sort_order: 281, visible: 0 },
 ];
 
 /**
  * 各角色默认授权的菜单 id：
  * - super_admin 全给（另有通配 *）；
- * - operator 除退款 / 用户调账 / 佣金结算 / 权益发布外全给；
+ * - operator 除退款 / 用户调账 / 佣金结算 / 权益发布 / 插件技能写 / 系统用户外全给（含 users:write）；
  * - finance 只给概览/订单/流水/分佣/支付/配置/审计只读 + 退款、结算。
  */
 function seedRoleMenus(): Record<string, string[]> {
@@ -159,6 +187,12 @@ function seedRoleMenus(): Record<string, string[]> {
     // 插件/技能可注入指令或在本机执行：写权限只给超管，运营只读
     'perm_plugins_write',
     'perm_skills_write',
+    // 系统用户（后台账号）只给超管：运营不可见不可管；users:write 给运营
+    'menu_system_users',
+    'perm_system_users_read',
+    'perm_system_users_write',
+    // 风控封禁账号只给超管：运营可看告警、限流/IP 禁止/忽略，不可封禁
+    'perm_risk_ban',
   ]);
   return {
     super_admin: all,
@@ -312,26 +346,195 @@ export class AdminService implements OnModuleInit {
           );
         }
       }
-      // 无任何管理员时种初始超管，避免后台无人能进
+      // 无任何管理员时：仅当显式配置 ADMIN_INITIAL_PASSWORD 才种子初始超管；
+      // 否则不创建默认密码账号（避免公开默认凭据被远程抢先登录），
+      // 等待本机打开后台 /setup 引导创建首个超管（见 setupStatus/initializeAdmin）。
+      // 存量库若仍是旧版种子 admin + 默认密码 + must_change_password=1，
+      // setupStatus 会判定为未初始化，可在本机 setup 中直接替换账号/密码；
+      // 若直接用种子密码登录，则仍走既有强制改密流程。
       const adminCount = this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM admin_users')?.n ?? 0;
       if (adminCount === 0) {
         const initial = process.env.ADMIN_INITIAL_PASSWORD;
-        const password = initial || 'admin123456';
-        this.db.run(
-          `INSERT INTO admin_users (id,username,password_hash,role_code,status,must_change_password,last_login_at,created_at)
-           VALUES (?,?,?,?,?,?,?,?)`,
-          randomUUID(), 'admin', hashPassword(password), 'super_admin', 'active',
-          initial ? 0 : 1, null, now(),
-        );
         if (initial) {
+          this.db.run(
+            `INSERT INTO admin_users (id,username,password_hash,role_code,status,must_change_password,last_login_at,created_at)
+             VALUES (?,?,?,?,?,?,?,?)`,
+            randomUUID(), 'admin', hashPassword(initial), 'super_admin', 'active',
+            0, null, now(),
+          );
           this.logger.log('已种子初始管理员 admin（密码取自 ADMIN_INITIAL_PASSWORD）');
         } else {
           this.logger.warn(
-            '已种子初始管理员 admin，初始密码为默认 admin123456 且首次登录必须改密；生产请用 ADMIN_INITIAL_PASSWORD 指定',
+            '尚无管理员账号：请在本机浏览器打开后台（3102）完成 /setup 初始化引导，或运行 scripts/init-admin.mjs；setup 仅限本机访问',
           );
         }
       }
     });
+  }
+
+  /* --------------------------- 初始化引导 --------------------------- */
+
+  /** setup POST 限频记录（进程内）：ip -> 近期尝试时间戳 */
+  private setupAttempts = new Map<string, number[]>();
+  /** setup 状态缓存：签名含密码摘要，账号/密码一变即失效，避免每次探测都跑 scrypt */
+  private setupCache: { sig: string; reason: AdminSetupReason; seedAdminId: string | null } | null = null;
+
+  /**
+   * 未初始化判定（唯一口径）：
+   * - no_admin：无任何未删除管理员（新部署未种子默认密码，或管理员全被软删后的本机恢复）；
+   * - seed_default_password：仅有 1 个管理员，且是旧版种子 admin（super_admin、active、
+   *   must_change_password=1、密码仍为种子默认密码）——尚未被任何人认领；
+   * - initialized：其余一切情况（含 ADMIN_INITIAL_PASSWORD 种子、已改密、已有多个管理员、
+   *   种子账号被停用）。已初始化后 setup 永久锁定，重复初始化一律 409。
+   */
+  private setupState(): { reason: AdminSetupReason; seedAdminId: string | null } {
+    this.ensureReady();
+    const rows = this.db.all<AdminRow>(
+      "SELECT * FROM admin_users WHERE COALESCE(status,'active') != 'deleted' ORDER BY created_at, id",
+    );
+    if (rows.length === 0) return { reason: 'no_admin', seedAdminId: null };
+    if (rows.length > 1) return { reason: 'initialized', seedAdminId: null };
+    const only = rows[0];
+    const sig = [only.id, only.username, only.role_code, only.status, only.must_change_password, only.password_hash].join('|');
+    if (this.setupCache?.sig === sig) {
+      return { reason: this.setupCache.reason, seedAdminId: this.setupCache.seedAdminId };
+    }
+    const isSeedDefault =
+      only.username?.toLowerCase() === 'admin' &&
+      only.role_code === 'super_admin' &&
+      only.status === 'active' &&
+      only.must_change_password === 1 &&
+      verifyPassword(SEED_DEFAULT_PASSWORD, only.password_hash);
+    const state = isSeedDefault
+      ? { reason: 'seed_default_password' as AdminSetupReason, seedAdminId: only.id }
+      : { reason: 'initialized' as AdminSetupReason, seedAdminId: null };
+    this.setupCache = { sig, ...state };
+    return state;
+  }
+
+  /** 初始化状态（公开接口，但仅本机可查：远程不泄露是否未初始化） */
+  setupStatus(req: any): AdminSetupStatus {
+    this.assertLocalSetupRequest(req);
+    if (!this.dbReady) throw new Error('数据库尚未就绪，稍后再试');
+    const { reason } = this.setupState();
+    return {
+      initialized: reason === 'initialized',
+      needs_setup: reason !== 'initialized',
+      reason,
+      local_only: true,
+    };
+  }
+
+  /**
+   * 本机校验：socket 对端必须是 loopback，且 Host 为本机名，Origin/Referer
+   * 若携带也必须是本机。防远程抢注与恶意站点借浏览器 CSRF 打本机 setup。
+   * 注意 3102 devProxy changeOrigin 会把 Host 改写为 localhost:3101，属本机，放行；
+   * X-Forwarded-For 若出现非本机地址（经反代转发的远程请求）直接拒绝。
+   */
+  private assertLocalSetupRequest(req: any): string {
+    const remote = String(
+      req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? req?.ip ?? '',
+    );
+    const forwarded = String(req?.headers?.['x-forwarded-for'] ?? '')
+      .split(',').map((v: string) => v.trim()).filter(Boolean);
+    const host = String(req?.headers?.host ?? '');
+    const origin = String(req?.headers?.origin ?? req?.headers?.referer ?? '');
+    const ok =
+      isLoopbackAddress(remote) &&
+      forwarded.every(isLoopbackAddress) &&
+      isLocalHostname(hostnameOf(host)) &&
+      (!origin || isLocalHostname(hostnameOf(origin)));
+    if (!ok) {
+      throw new ForbiddenException('管理员初始化仅限在本机访问，请在部署机器的浏览器打开后台完成初始化');
+    }
+    return remote;
+  }
+
+  /** setup POST 限频：同一来源 10 分钟内最多 5 次尝试（成功后清零） */
+  private assertSetupRateLimit(ip: string) {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    const recent = (this.setupAttempts.get(ip) ?? []).filter((t) => t > cutoff);
+    if (recent.length >= 5) {
+      this.setupAttempts.set(ip, recent);
+      throw new HttpException('初始化尝试过于频繁，请 10 分钟后再试', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    recent.push(Date.now());
+    this.setupAttempts.set(ip, recent);
+  }
+
+  /**
+   * 创建首个超级管理员（仅未初始化 + 本机，完成后锁定）：
+   * - no_admin：新建 super_admin；
+   * - seed_default_password：原地替换种子 admin 的用户名/密码并清其会话，
+   *   旧默认密码立即失效；
+   * 密码由用户自设且强度达标，must_change_password=0，不再二次强制改密；
+   * 不直接发会话，完成后跳登录页用新密码登录验证。审计只记用户名/原因/来源，不记密码。
+   */
+  initializeAdmin(
+    req: any,
+    body: { username?: string; password?: string; confirm_password?: string; confirmPassword?: string },
+  ) {
+    const ip = this.assertLocalSetupRequest(req);
+    if (!this.dbReady) throw new Error('数据库尚未就绪，稍后再试');
+    this.assertSetupRateLimit(ip);
+
+    const username = String(body?.username ?? '').trim();
+    const password = String(body?.password ?? '');
+    const confirm = body?.confirm_password ?? body?.confirmPassword;
+    if (!/^[A-Za-z0-9_.-]{2,32}$/.test(username)) {
+      throw new BadRequestException('用户名需为 2-32 位字母、数字、下划线、点或连字符');
+    }
+    if (password.length < 10) throw new BadRequestException('管理员密码至少 10 位');
+    if (password === SEED_DEFAULT_PASSWORD) {
+      throw new BadRequestException('不能使用旧版种子默认密码，请设置自己的密码');
+    }
+    if (password.toLowerCase() === username.toLowerCase()) {
+      throw new BadRequestException('密码不能与用户名相同');
+    }
+    if (confirm !== undefined && String(confirm) !== password) {
+      throw new BadRequestException('两次输入的密码不一致');
+    }
+
+    let reason: AdminSetupReason = 'initialized';
+    let adminId = '';
+    // BEGIN IMMEDIATE 事务内复查状态，防并发/重复初始化抢注
+    this.db.tx(() => {
+      const state = this.setupState();
+      reason = state.reason;
+      if (reason === 'initialized') {
+        throw new ConflictException('管理员已初始化，初始化引导已锁定，请直接登录');
+      }
+      const clash = this.db.get<{ id: string }>(
+        'SELECT id FROM admin_users WHERE username = ? COLLATE NOCASE LIMIT 1',
+        username,
+      );
+      if (clash && clash.id !== state.seedAdminId) {
+        throw new BadRequestException('该用户名已被占用（可能为已删除账号），请换一个用户名');
+      }
+      if (reason === 'seed_default_password' && state.seedAdminId) {
+        adminId = state.seedAdminId;
+        this.db.run(
+          `UPDATE admin_users
+           SET username = ?, password_hash = ?, role_code = 'super_admin',
+               status = 'active', must_change_password = 0, last_login_at = NULL
+           WHERE id = ?`,
+          username, hashPassword(password), adminId,
+        );
+        this.db.run('DELETE FROM admin_sessions WHERE admin_id = ?', adminId);
+      } else {
+        adminId = randomUUID();
+        this.db.run(
+          `INSERT INTO admin_users (id,username,password_hash,role_code,status,must_change_password,last_login_at,created_at)
+           VALUES (?,?,?,?,?,?,?,?)`,
+          adminId, username, hashPassword(password), 'super_admin', 'active', 0, null, now(),
+        );
+      }
+    });
+    this.setupCache = null;
+    this.setupAttempts.delete(ip);
+    this.audit(adminId, 'admin:setup_initialize', username, { reason, ip });
+    this.logger.log(`管理员初始化完成：${username}（${reason}），setup 已锁定`);
+    return { ok: true, initialized: true, username, next: '/login' };
   }
 
   /* ------------------------------ 会话 ------------------------------ */
@@ -507,4 +710,30 @@ export class AdminService implements OnModuleInit {
       this.logger.warn(`审计写入失败 ${action}: ${(e as Error).message}`);
     }
   }
+}
+
+/** loopback 地址判定：127.0.0.0/8、::1、IPv4-mapped IPv6 */
+function isLoopbackAddress(address: string): boolean {
+  const a = String(address ?? '').trim().toLowerCase().replace(/^::ffff:/, '');
+  return a === '::1' || a === 'localhost' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a);
+}
+
+/** 从 Host 头或 Origin/Referer URL 中取主机名（去端口/括号，失败返回空串） */
+function hostnameOf(value: string): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return new URL(raw).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    return end > 0 ? raw.slice(1, end).toLowerCase() : '';
+  }
+  return raw.split(':')[0].toLowerCase();
+}
+
+function isLocalHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname.endsWith('.localhost') || isLoopbackAddress(hostname);
 }

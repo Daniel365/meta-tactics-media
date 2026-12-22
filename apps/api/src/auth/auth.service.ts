@@ -49,14 +49,14 @@ export class AuthService {
     }
   }
 
-  /** 真实登录用户 id，未登录返回空串（不回落演示账号）；后台禁用（users.status='disabled'）视为未登录 */
+  /** 真实登录用户 id，未登录返回空串（不回落演示账号）；后台禁用/软删（users.status='disabled'/'deleted'）视为未登录 */
   realUserId(sid?: string): string {
     if (!sid) return '';
     const userId = this.lookupSession(sid);
     if (!userId) return '';
     try {
       const row = this.db.get(
-        "SELECT id FROM users WHERE id = ? AND COALESCE(status,'active') != 'disabled'",
+        "SELECT id FROM users WHERE id = ? AND COALESCE(status,'active') NOT IN ('disabled','deleted')",
         userId,
       );
       return row ? userId : '';
@@ -183,10 +183,13 @@ export class AuthService {
     if (!EMAIL_RE.test(email)) throw new BadRequestException('请输入有效的邮箱地址');
     if (password.length < 6) throw new BadRequestException('密码至少 6 位');
 
-    let user = this.db.get<{ id: string; email: string; name: string; wechat_openid?: string; password_hash?: string }>(
-      'SELECT id,email,name,wechat_openid,password_hash FROM users WHERE email = ?',
+    let user = this.db.get<{ id: string; email: string; name: string; wechat_openid?: string; password_hash?: string; status?: string }>(
+      'SELECT id,email,name,wechat_openid,password_hash,status FROM users WHERE email = ?',
       email,
     );
+    if (user && ['disabled', 'deleted'].includes(user.status ?? 'active')) {
+      throw new UnauthorizedException('账号已被禁用，请联系管理员');
+    }
     let isNew = false;
     if (!user) {
       const id = `u_${randomBytes(10).toString('hex')}`;
@@ -219,10 +222,13 @@ export class AuthService {
     if (!code) throw new BadRequestException('微信登录凭证缺失');
     // 用 code 派生稳定 openid，保证同一浏览器重复扫码拿到同一账号
     const openid = `wechat.${createHash('sha256').update(code).digest('hex').slice(0, 24)}`;
-    let user = this.db.get<{ id: string; email: string; name: string; wechat_openid?: string }>(
-      'SELECT id,email,name,wechat_openid FROM users WHERE wechat_openid = ?',
+    let user = this.db.get<{ id: string; email: string; name: string; wechat_openid?: string; status?: string }>(
+      'SELECT id,email,name,wechat_openid,status FROM users WHERE wechat_openid = ?',
       openid,
     );
+    if (user && ['disabled', 'deleted'].includes(user.status ?? 'active')) {
+      throw new UnauthorizedException('账号已被禁用，请联系管理员');
+    }
     let isNew = false;
     if (!user) {
       const id = `u_${randomBytes(10).toString('hex')}`;

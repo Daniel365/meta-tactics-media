@@ -7,6 +7,7 @@
     "dev": "node scripts/dev-guard.mjs && pnpm --parallel --filter \"./apps/*\" dev",
     "dev:web": "pnpm --filter @metadream/web dev",
     "dev:api": "pnpm --filter @metadream/api dev",
+    "dev:admin": "pnpm --filter @metadream/admin dev",
     "guard": "node scripts/dev-guard.mjs",
     "build": "pnpm --filter @metadream/api build && pnpm --filter @metadream/web build",
     "start": "pnpm --parallel --filter \"./apps/*\" start",

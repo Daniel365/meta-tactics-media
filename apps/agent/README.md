@@ -35,9 +35,9 @@ APP_ENV=dev \
 OPENAI_BASE_URL=https://your-llm-gateway/v1 \
 OPENAI_API_KEY=xxx \
 OPENAI_MODEL=doubao-seed-2-1-pro-260915 \
-BFF_BASE_URL=http://127.0.0.1:3000 \
+BFF_BASE_URL=http://127.0.0.1:3101 \
 BACKEND_API_KEY=shared-secret \
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8100
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 3103
 ```
 
 Python 3.9 需 `eval_type_backport`（已在 requirements）。jieba 可选：缺失时 SAG2 中文分词降级为 CJK 单字 + ASCII 词，仍可运行。
@@ -61,7 +61,7 @@ Python 3.9 需 `eval_type_backport`（已在 requirements）。jieba 可选：�
 | `SIGNATURE_WINDOW_SECONDS` | `300` | 签名时间窗 ±s |
 | `USER_TICKET_MAX_TTL` | `300` | 票据最大 TTL（调研建议 120s） |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | — | 模型通道 |
-| `BFF_BASE_URL` / `MCP_PATH` | `http://127.0.0.1:3000` / `/mcp` | NestJS MCP 门面 |
+| `BFF_BASE_URL` / `MCP_PATH` | `http://127.0.0.1:3101` / `/mcp` | NestJS MCP 门面（端口登记见根目录 PORTS.md） |
 | `RETRIEVAL_DB_PATH` / `RETRIEVAL_MAX_HOPS` / `RETRIEVAL_TOP_K` | `data/retrieval.sqlite3` / `2` / `10` | SAG2 |
 
 ## 冒烟状态（2026-12-14）

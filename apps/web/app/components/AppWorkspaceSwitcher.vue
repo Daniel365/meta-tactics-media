@@ -11,7 +11,8 @@
       "
       :aria-expanded="open"
       :aria-label="collapsed ? `切换工作台：${current?.name ?? '选择工作台'}` : undefined"
-      aria-haspopup="listbox"
+      aria-haspopup="dialog"
+      aria-controls="workspace-switcher-panel"
       :title="collapsed ? `切换工作台 · ${current?.name ?? '选择工作台'}` : undefined"
       @click="open = !open"
     >
@@ -41,9 +42,11 @@
       <Transition enter-active-class="transition duration-150" enter-from-class="opacity-0 translate-y-1">
         <div
           v-if="open"
-          class="fixed z-[126] w-[300px] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl"
+          id="workspace-switcher-panel"
+          class="fixed z-[126] flex w-[320px] flex-col overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover shadow-2xl"
           :style="panelStyle"
-          role="listbox"
+          role="dialog"
+          aria-label="切换工作台与模板"
         >
           <header class="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
             <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">切换工具台</span>
@@ -56,7 +59,7 @@
             </button>
           </header>
 
-          <ul class="max-h-[320px] overflow-y-auto p-1.5">
+          <ul class="grid max-h-[192px] shrink-0 gap-0.5 overflow-y-auto overscroll-contain p-1.5" aria-label="我的工作台">
             <li v-for="w in workspaces" :key="w.id">
               <button
                 type="button"
@@ -103,6 +106,58 @@
             </li>
           </ul>
 
+          <section class="border-t border-border" aria-labelledby="switcher-template-title">
+            <div class="flex items-center justify-between gap-2 px-3 pb-1 pt-2.5">
+              <span
+                id="switcher-template-title"
+                class="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground"
+              >
+                <LayoutTemplate class="h-3 w-3" /> 当前工具台模板
+              </span>
+              <span v-if="applyingKey" class="inline-flex items-center gap-1 text-[10.5px] text-primary">
+                <LoaderCircle class="h-3 w-3 animate-spin" /> 正在切换
+              </span>
+            </div>
+            <p class="px-3 pb-1.5 text-[10.5px] leading-relaxed text-muted-foreground">
+              按模板重置阶段与规则，素材和稿件保留。
+            </p>
+            <ul v-if="templates.length" class="grid gap-0.5 px-1.5 pb-1.5" aria-label="切换工具台模板">
+              <li v-for="t in templates" :key="t.key">
+                <button
+                  type="button"
+                  :aria-pressed="t.key === activeTemplate"
+                  :disabled="Boolean(applyingKey)"
+                  :class="
+                    cn(
+                      'flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-wait disabled:opacity-60',
+                      t.key === activeTemplate ? 'bg-primary/8' : 'hover:bg-secondary/60',
+                    )
+                  "
+                  @click="applyTemplate(t)"
+                >
+                  <span class="min-w-0 flex-1">
+                    <span class="flex items-baseline justify-between gap-2">
+                      <strong
+                        class="truncate text-[12px] font-semibold leading-snug"
+                        :class="t.key === activeTemplate ? 'text-primary' : 'text-foreground'"
+                      >{{ t.label }}</strong>
+                      <span class="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">{{ t.stages_count }} 步</span>
+                    </span>
+                    <span class="mt-0.5 line-clamp-2 block text-[10.5px] leading-[1.5] text-muted-foreground">{{ t.summary }}</span>
+                  </span>
+                  <span class="mt-0.5 grid h-4 w-4 shrink-0 place-items-center">
+                    <Check v-if="t.key === activeTemplate" class="h-3.5 w-3.5 text-primary" />
+                  </span>
+                </button>
+              </li>
+            </ul>
+            <p v-else-if="templatesLoading" class="px-3 pb-2.5 text-[10.5px] text-muted-foreground">正在读取模板…</p>
+            <p v-else class="flex items-center gap-2 px-3 pb-2.5 text-[10.5px] text-muted-foreground">
+              模板列表暂时没取到
+              <button type="button" class="text-primary underline-offset-2 hover:underline" @click="ensureTemplates">重试</button>
+            </p>
+          </section>
+
           <footer class="grid gap-1 border-t border-border px-3 py-2">
             <button
               type="button"
@@ -122,7 +177,7 @@
 </template>
 
 <script setup lang="ts">
-import { Check, ChevronsUpDown, Plus, SlidersHorizontal } from 'lucide-vue-next';
+import { Check, ChevronsUpDown, LayoutTemplate, LoaderCircle, Plus, SlidersHorizontal } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { WORKSPACE_STAGES } from '~/types/pipeline';
 
@@ -133,16 +188,25 @@ const brandName = useAppConfig().brand.name;
 const workspace = useWorkspace();
 const workspaces = useWorkspaces();
 const settingsCache = useWorkspaceSettings();
+const templates = useWorkspaceTemplates();
 const api = useApi();
 const open = ref(false);
 const createOpen = ref(false);
 const root = ref<HTMLElement | null>(null);
 const panelStyle = ref<Record<string, string>>({});
+const templatesLoading = ref(false);
+const applyingKey = ref('');
 
 const current = computed(() => workspace.value ?? workspaces.value[0] ?? null);
 const stageList = WORKSPACE_STAGES;
 /** 阶段开关以规则设置为准（设置里刚改过、还没重拉列表时也能对上） */
 const stagesOf = (w: any) => settingsCache.value[w?.id ?? '']?.stages ?? w?.stages ?? {};
+/** 模板高亮同样以规则缓存为准；从设置页或这里切换都写回同一份缓存 */
+const activeTemplate = computed(() => {
+  const w = current.value;
+  if (!w) return '';
+  return settingsCache.value[w.id]?.template ?? w.template ?? '';
+});
 const stageCount = computed(() => {
   const s = stagesOf(current.value);
   return stageList.filter((x) => s[x.key] !== false).length;
@@ -162,7 +226,11 @@ const place = () => {
   if (!el) return;
   const r = el.getBoundingClientRect();
   const left = props.collapsed ? r.right + 8 : r.left;
-  panelStyle.value = { left: `${Math.max(8, left)}px`, top: `${r.bottom + 6}px` };
+  panelStyle.value = {
+    left: `${Math.max(8, left)}px`,
+    top: `${r.bottom + 6}px`,
+    maxHeight: `${Math.max(180, window.innerHeight - r.bottom - 14)}px`,
+  };
 };
 
 const pick = async (w: any) => {
@@ -177,6 +245,29 @@ const refresh = async () => {
   } catch { /* noop */ }
 };
 
+const ensureTemplates = async () => {
+  if (templatesLoading.value) return;
+  templatesLoading.value = true;
+  try {
+    await loadWorkspaceTemplates();
+  } catch { /* 下拉里显示重试，不打断工作台切换 */ }
+  finally { templatesLoading.value = false; }
+};
+
+const applyTemplate = async (t: any) => {
+  const id = current.value?.id;
+  if (!id || !t?.key || activeTemplate.value === t.key || applyingKey.value) return;
+  applyingKey.value = t.key;
+  try {
+    const s = await applyWorkspaceTemplate(t.key, id);
+    if (s) notify(`已切换为「${t.label}」模板`);
+  } catch (e: any) {
+    notify(e?.message ?? '模板切换失败');
+  } finally {
+    applyingKey.value = '';
+  }
+};
+
 const onCreated = async (ws: any) => {
   await refresh();
   if (ws?.id) await switchWorkspace(ws.id, { silent: true });
@@ -185,14 +276,24 @@ const onCreated = async (ws: any) => {
 };
 
 watch(open, (v) => {
-  if (v) place();
+  if (v) {
+    place();
+    if (!templates.value.length) ensureTemplates();
+  }
 });
 const onKeydown = (e: KeyboardEvent) => {
   if (e.key === 'Escape' && open.value) open.value = false;
 };
+const onResize = () => {
+  if (open.value) place();
+};
 onMounted(() => {
   document.addEventListener('keydown', onKeydown);
+  window.addEventListener('resize', onResize);
   if (!workspaces.value.length) refresh();
 });
-onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown));
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown);
+  window.removeEventListener('resize', onResize);
+});
 </script>

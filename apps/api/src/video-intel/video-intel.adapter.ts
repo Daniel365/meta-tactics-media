@@ -27,6 +27,8 @@ export interface VideoItem {
   hashtags: string[];
   status?: string;
   fetched_at: string;
+  /** 发布时间（gateway ContentItem.published_at）；上游不给时为 null，不拿抓取时间冒充 */
+  published_at?: string | null;
 }
 
 export interface CollectorAdapter {

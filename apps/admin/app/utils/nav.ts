@@ -32,6 +32,8 @@ export const NAV_GROUPS: NavGroup[] = [
     name: '用户与会员',
     items: [
       { path: '/users', name: '用户管理', icon: 'Users', description: '查用户、调积分、改会员状态', permissions: ['users:read'] },
+      { path: '/system-users', name: '系统用户', icon: 'UserCog', description: '后台管理员账号、角色与启停', permissions: ['system-users:read'] },
+      { path: '/risk-alerts', name: '风控告警', icon: 'ShieldAlert', description: '网关风控信号处理：限流、IP 禁止与封禁确认', permissions: ['risk:read'] },
       { path: '/products', name: '商品套餐', icon: 'Package', description: '会员套餐与积分包的定价和上下架', permissions: ['products:read', 'system:read'] },
       { path: '/benefits', name: '会员权益', icon: 'Gift', description: '会员权益版本发布与回滚', permissions: ['benefits:read', 'system:read'] },
       { path: '/feature-prices', name: '扣分表', icon: 'Tags', description: '各功能每次扣多少积分', permissions: ['prices:read', 'pricing:read', 'feature-prices:read', 'config:read'] },

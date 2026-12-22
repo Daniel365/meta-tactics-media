@@ -84,7 +84,8 @@ export function isTruthy(v: unknown): boolean {
 /** 统一把接口返回收敛为分页结构；非分页（数组 / {items}）也兼容 */
 export function toPaged<T = Record<string, any>>(data: any, page = 1, pageSize = 20): { items: T[]; total: number; page: number; page_size: number } {
   if (Array.isArray(data)) return { items: data, total: data.length, page: 1, page_size: data.length || pageSize }
-  const items: T[] = data?.items ?? data?.list ?? data?.rows ?? []
+  // templates：GET /admin/benefits 返回 { types, templates, bindings }，无 items 时兜底
+  const items: T[] = data?.items ?? data?.list ?? data?.rows ?? data?.templates ?? []
   return {
     items: Array.isArray(items) ? items : [],
     total: Number(data?.total ?? items.length ?? 0),

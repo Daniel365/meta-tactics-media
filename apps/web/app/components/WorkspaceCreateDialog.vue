@@ -174,7 +174,7 @@ const emit = defineEmits<{ created: [any] }>();
 const api = useApi();
 const workspace = useWorkspace();
 const workspaces = ref<any[]>([]);
-const templates = ref<any[]>([]);
+const templates = useWorkspaceTemplates();
 const step = ref(1);
 const mode = ref<'template' | 'copy'>('template');
 const picked = ref('ai_media');
@@ -227,9 +227,7 @@ const stagePreset = (t: any) =>
     .join(' / ') || '只建骨架';
 
 const load = async () => {
-  if (!templates.value.length) {
-    try { templates.value = await api.get('/workspaces/templates'); } catch { templates.value = []; }
-  }
+  try { await loadWorkspaceTemplates(); } catch { /* 模板列表保留已缓存内容 */ }
   try { workspaces.value = (await api.get('/workspaces')).filter((w: any) => w.id !== workspace.value?.id); } catch { workspaces.value = []; }
   if (!copyFrom.value && workspaces.value.length) copyFrom.value = workspaces.value[0].id;
 };

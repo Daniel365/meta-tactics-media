@@ -47,7 +47,7 @@ class Settings:
     retrieval_top_k: int = field(default_factory=lambda: _env_int("RETRIEVAL_TOP_K", 10))
 
     # 工具执行网关（NestJS MCP 门面地址）
-    bff_base_url: str = field(default_factory=lambda: _env("BFF_BASE_URL", "http://127.0.0.1:3000"))
+    bff_base_url: str = field(default_factory=lambda: _env("BFF_BASE_URL", "http://127.0.0.1:3101"))
     mcp_path: str = field(default_factory=lambda: _env("MCP_PATH", "/mcp"))
 
     @property

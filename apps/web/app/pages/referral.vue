@@ -5,58 +5,67 @@
       <Button variant="primary" size="sm" @click="navigateTo('/login')">去登录</Button>
     </div>
     <header class="rounded-[16px] border border-border bg-gradient-to-br from-paper to-selected/50 p-5 sm:p-7">
-      <span class="font-mono text-[10.5px] uppercase tracking-wider text-accent">PARTNER REWARDS · 邀请奖励</span>
-      <h1 class="mt-1.5 font-serif text-[24px] font-bold leading-tight sm:text-[30px]">邀请同行好友使用{{ brandName }}，享首单 20% + 复购 10% 现金返佣。</h1>
-      <p class="mt-2 max-w-3xl text-[12.5px] leading-relaxed text-muted">单级直推透明分佣：好友通过你的专属链接或推广码注册下单，按实际支付金额计算现金佣金，满 15 天自动解冻进入可结算余额。<template v-if="(data?.invite_bonus_credits ?? 0) > 0">好友绑定邀请人得 <b class="text-ink">{{ data.invite_bonus_credits }} 积分</b>。</template></p>
-      <div class="mt-4"><Button size="sm" :disabled="busy" @click="load">{{ busy ? '刷新中…' : '刷新返佣数据' }}</Button></div>
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="font-serif text-[24px] font-bold leading-tight sm:text-[30px]">邀请同行好友使用{{ brandName }}，享首单 20% + 复购 10% 现金返佣。</h1>
+          <p class="mt-2 max-w-3xl text-[12.5px] leading-relaxed text-muted">单级直推透明分佣：好友通过你的专属链接或推广码注册下单，按实际支付金额计算现金佣金，满 15 天自动解冻进入可结算余额。<template v-if="(data?.invite_bonus_credits ?? 0) > 0">好友绑定邀请人得 <b class="text-ink">{{ data.invite_bonus_credits }} 积分</b>。</template></p>
+        </div>
+        <Button size="sm" :disabled="busy" @click="load">{{ busy ? '刷新中…' : '刷新' }}</Button>
+      </div>
 
-      <div class="mt-4 grid gap-2.5 rounded-[12px] border border-border bg-paper p-3.5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-        <label class="grid gap-1">
+      <div class="mt-5 grid gap-3 rounded-[12px] border border-border bg-paper p-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+        <label class="grid min-w-0 gap-1.5">
           <span class="text-[12px] text-muted">我的专属推广链接</span>
           <Input :model-value="data?.url ?? ''" readonly aria-label="我的专属推广链接" />
         </label>
         <div class="flex flex-wrap items-center gap-2">
           <Button variant="primary" @click="copy(data?.url, '推广链接已复制')">复制推广链接</Button>
-          <Button @click="copy(data?.code, '推广码已复制')">复制推广码：{{ data?.code ?? '—' }}</Button>
-          <span class="text-[11.5px] text-muted">已成功邀请 <b class="text-ink">{{ data?.invited_count ?? 0 }}</b> 人</span>
+          <Button @click="copy(data?.code, '推广码已复制')">复制推广码</Button>
         </div>
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11.5px] text-muted">
+        <span>推广码 <button type="button" class="rounded bg-selected px-1.5 py-0.5 font-mono text-ink underline-offset-2 transition hover:underline" :disabled="!data?.code" @click="copy(data?.code, '推广码已复制')">{{ data?.code ?? '—' }}</button></span>
+        <span>已成功邀请 <b class="text-ink">{{ data?.invited_count ?? 0 }}</b> 人</span>
       </div>
 
-      <div class="mt-2.5 grid gap-2.5 sm:grid-cols-3">
-        <div class="rounded-[12px] border border-border bg-paper p-3.5">
-          <div class="flex items-center justify-between gap-2"><span class="text-[12px] text-muted">好友首单现金返佣</span><span class="rounded-full bg-selected px-2 py-0.5 text-[10.5px] text-muted">首笔实付</span></div>
-          <strong class="mt-1 block font-serif text-[22px]">20%</strong>
-          <p class="mt-1 text-[11px] leading-relaxed text-muted">好友首次开通 ¥89 会员返 ¥17.80 · 开通 ¥139 会员返 ¥27.80</p>
+      <section class="mt-5 grid gap-x-6 gap-y-2.5 border-t border-border pt-4 sm:grid-cols-3">
+        <div class="min-w-0">
+          <h2 class="text-[12.5px] font-semibold">首单返佣 <span class="text-accent">20%</span></h2>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-muted">好友首次开通 ¥89 会员返 ¥17.80 · 开通 ¥139 会员返 ¥27.80</p>
         </div>
-        <div class="rounded-[12px] border border-border bg-paper p-3.5">
-          <div class="flex items-center justify-between gap-2"><span class="text-[12px] text-muted">90 天内复购返佣</span><span class="rounded-full bg-selected px-2 py-0.5 text-[10.5px] text-muted">持续收益</span></div>
-          <strong class="mt-1 block font-serif text-[22px]">10%</strong>
-          <p class="mt-1 text-[11px] leading-relaxed text-muted">首单后 90 天内续费或充值享 10% 返佣（续费 ¥139 返 ¥13.90）</p>
+        <div class="min-w-0">
+          <h2 class="text-[12.5px] font-semibold">90 天内复购返佣 <span class="text-accent">10%</span></h2>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-muted">首单后 90 天内续费或充值享 10% 返佣（续费 ¥139 返 ¥13.90）</p>
         </div>
-        <div class="rounded-[12px] border border-border bg-paper p-3.5">
-          <div class="flex items-center justify-between gap-2"><span class="text-[12px] text-muted">解冻与结算周期</span><span class="rounded-full bg-selected px-2 py-0.5 text-[10.5px] text-muted">月度打款</span></div>
-          <strong class="mt-1 block font-serif text-[17px]">满 15 天解冻月结</strong>
-          <p class="mt-1 text-[11px] leading-relaxed text-muted">支付满 15 天未退款自动转为可结算余额，按自然月统一打款结算</p>
+        <div class="min-w-0">
+          <h2 class="text-[12.5px] font-semibold">满 15 天解冻月结</h2>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-muted">支付满 15 天未退款自动转为可结算余额，按自然月统一打款结算</p>
         </div>
-      </div>
+      </section>
     </header>
 
     <Panel title="我的返佣收益账本" :description="`推广码：${data?.code ?? '—'} · 累计邀请 ${data?.invited_count ?? 0} 位创作者`">
-      <div class="grid gap-2.5 sm:grid-cols-3">
-        <div class="rounded-[12px] border border-border p-3.5">
-          <span class="text-[12px] text-muted">冻结中佣金（未满 15 天）</span>
-          <strong class="mt-1 block font-serif text-[22px]">{{ yuan(data?.frozen_fen ?? 0) }}</strong>
-          <p class="mt-1 text-[11px] leading-relaxed text-muted">订单支付满 15 天无退款后自动转入可结算余额</p>
+      <div class="grid gap-x-6 gap-y-3 sm:grid-cols-3">
+        <div class="min-w-0">
+          <div class="flex items-baseline gap-2">
+            <span class="text-[11.5px] text-muted">冻结中佣金（未满 15 天）</span>
+            <strong class="font-serif text-[19px] tabular-nums">{{ yuan(data?.frozen_fen ?? 0) }}</strong>
+          </div>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-muted">订单支付满 15 天无退款后自动转入可结算余额</p>
         </div>
-        <div class="rounded-[12px] border border-border p-3.5">
-          <span class="text-[12px] text-muted">可结算现金余额</span>
-          <strong class="mt-1 block font-serif text-[22px]">{{ yuan(data?.available_fen ?? 0) }}</strong>
-          <p class="mt-1 text-[11px] leading-relaxed text-muted">已过 15 天观察期，将在月度结算时线下打款并登记回执</p>
+        <div class="min-w-0">
+          <div class="flex items-baseline gap-2">
+            <span class="text-[11.5px] text-muted">可结算现金余额</span>
+            <strong class="font-serif text-[19px] tabular-nums text-accent">{{ yuan(data?.available_fen ?? 0) }}</strong>
+          </div>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-muted">已过 15 天观察期，将在月度结算时线下打款并登记回执</p>
         </div>
-        <div class="rounded-[12px] border border-border p-3.5">
-          <span class="text-[12px] text-muted">累计已结算金额</span>
-          <strong class="mt-1 block font-serif text-[22px]">{{ yuan(data?.settled_fen ?? 0) }}</strong>
-          <p class="mt-1 text-[11px] leading-relaxed text-muted">历史已完成打款结算的返佣总额</p>
+        <div class="min-w-0">
+          <div class="flex items-baseline gap-2">
+            <span class="text-[11.5px] text-muted">累计已结算金额</span>
+            <strong class="font-serif text-[19px] tabular-nums">{{ yuan(data?.settled_fen ?? 0) }}</strong>
+          </div>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-muted">历史已完成打款结算的返佣总额</p>
         </div>
       </div>
     </Panel>
@@ -75,11 +84,11 @@
           </tbody>
         </table>
       </div>
-      <div class="mt-3 grid gap-2.5 sm:grid-cols-3">
-        <article v-for="r in rules" :key="r.title" class="grid gap-1 rounded-[10px] bg-selected/40 p-3">
+      <div class="mt-3 grid gap-x-6 gap-y-2 sm:grid-cols-3">
+        <div v-for="r in rules" :key="r.title" class="min-w-0">
           <h4 class="text-[12.5px] font-semibold">{{ r.title }}</h4>
-          <p class="text-[11px] leading-relaxed text-muted">{{ r.desc }}</p>
-        </article>
+          <p class="mt-0.5 text-[11px] leading-relaxed text-muted">{{ r.desc }}</p>
+        </div>
       </div>
     </Panel>
 

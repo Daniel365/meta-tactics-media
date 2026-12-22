@@ -86,8 +86,6 @@
         @click="view = v.key"
       >{{ v.label }}</button>
       <span class="text-[11.5px] leading-snug text-muted-foreground">{{ currentView?.desc }}</span>
-      <!-- 报价没回来前不显示占位的「0 积分」 -->
-      <span v-if="view === 'board' && collectQuote?.credits != null" class="ml-auto text-[10.5px] text-muted-foreground/80">{{ collectQuote.credits }} 积分 / 次采集</span>
     </div>
     <div v-else class="flex flex-wrap items-center gap-2 text-[12.5px]">
       <button
@@ -166,6 +164,12 @@
           判定口径说明。门槛来自工作台采集规则，必须摆出来——
           否则用户看到角标不出现，会以为是采集坏了，其实是自己把门槛调高了。
         -->
+        <p v-if="collectStatus" class="mb-2 rounded-lg px-2.5 py-2 text-[11.5px] leading-relaxed" :class="collectStatus.kind === 'error' ? 'border border-destructive/30 bg-destructive/8 text-destructive' : 'bg-secondary/50 text-muted-foreground'" data-collect-status aria-live="polite">
+          {{ collectStatus.text }}
+        </p>
+        <p v-else-if="collectQuote?.channel?.configured === false" class="mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-700">
+          采集通道未配置：{{ collectQuote.channel.reason }}
+        </p>
         <!-- 采集规则没回来前不摆默认门槛数字冒充真实规则 -->
         <p v-if="collectQuote?.rules" class="mb-2 flex items-start gap-1.5 rounded-lg bg-secondary/40 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-muted-foreground" data-board-explainer>
           <span aria-hidden="true">ⓘ</span>
@@ -236,7 +240,7 @@
                   <Button size="sm" variant="ghost" :disabled="busy" @click="collect('rules')">按规则采集一批</Button>
                 </div>
                 <p v-if="!collectQuote?.rules?.keywords?.length" class="max-w-md text-[11px] leading-relaxed text-amber-600">
-                  当前工作台还没配采集关键词，直接采集只会抓热榜；建议先去「采集规则」填上关键词，并确认平台包含抖音。
+                  当前工作台还没保存采集关键词：点「去配置采集规则」填好关键词并立即保存，再按规则采集；直接采集只会抓热榜。
                 </p>
               </div>
             </Empty>
@@ -445,10 +449,15 @@
       :count-by-platform="countByPlatform"
       :count-by-taxonomy="countByTaxonomy"
       :collecting="busy"
+      :saving="savingRules"
+      :rules="collectQuote?.rules"
+      :channel="collectQuote?.channel"
+      :collect-status="collectStatus"
       @update:filters="filters = $event"
       @remove="removeChip"
       @reset="resetFilters"
       @collect="collect"
+      @save-rules="saveCollectRules"
     />
   </div>
 </template>
@@ -503,6 +512,9 @@ const taskOf = (item: any) => extractJobs.taskOf(String(item?.id ?? ''));
 const topics = ref<any[]>([]);
 const topicsLoaded = ref(false);
 const collectQuote = ref<any>(null);
+const savingRules = ref(false);
+/** 最近一次采集的状态/结果/失败原因；抽屉与看板共用，关抽屉也能看到 */
+const collectStatus = ref<{ kind: 'info' | 'error' | 'success'; text: string } | null>(null);
 const topicQuote = ref<any>(null);
 const importOpen = ref(false);
 /** 右侧筛选抽屉开合（纯 UI 状态，关闭不清空筛选） */
@@ -863,25 +875,78 @@ const load = async () => {
 const refresh = async () => { busy.value = true; await load(); busy.value = false; notify('已刷新选题雷达'); };
 
 /** 空态引导：直达配置页，别让用户对着空列表发懵 */
-const goCollectRules = () => navigateTo('/settings?tab=rules');
+const goCollectRules = () => { filterDrawerOpen.value = true; };
 const goCollectChannels = () => notify('采集通道由平台管理员在后台「系统运维」维护，如持续无数据请联系管理员'); 
 
-const collect = async (mode: 'rules' | 'hot' = 'rules') => {
-  const ws = await ensureWorkspace();
-  const id = ws?.id;
-  if (!id) return;
-  busy.value = true;
+/** 立即保存采集规则：落库后回填 collectQuote，抽屉回显与采集都读保存值 */
+const saveCollectRules = async (rules: any) => {
+  const id = await resolveWorkspaceId();
+  if (!id) { notify('保存失败：未找到工作台'); return; }
+  savingRules.value = true;
   try {
-    /** 热点采集走上升选题的关键词（热榜口径），按规则采集走用户在规则抽屉里填的词 */
-    const words = (mode === 'hot' ? filters.value.keywords : filters.value.keywords)
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    await api.post(`/workspaces/${id}/sources/collect`, { words, mode });
-    await load();
-    notify(mode === 'hot' ? '热点采集完成，已同步到选题雷达' : '采集完成，已同步到选题雷达');
+    const res = await api.put(`/workspaces/${id}/sources/collect/rules`, rules);
+    if (collectQuote.value) {
+      collectQuote.value = { ...collectQuote.value, rules: res.rules, channel: res.channel };
+    }
+    applyRules(res.rules);
+    collectStatus.value = { kind: 'success', text: `采集规则已保存：${res.rules.keywords.length} 个关键词、排除词 ${res.rules.exclude.length} 个、${res.rules.days ? `近 ${res.rules.days} 天` : '不限时间'}、最低点赞 ${res.rules.min_likes}、每平台 ${res.rules.per_platform} 条。现在可以点「按规则采集」。` };
+    notify('采集规则已保存');
   } catch (e: any) {
-    notify(e.message ?? '采集失败');
+    collectStatus.value = { kind: 'error', text: `保存采集规则失败：${e?.message ?? '未知错误'}` };
+    notify(e?.message ?? '保存采集规则失败');
+  } finally {
+    savingRules.value = false;
+  }
+};
+
+/**
+ * 采集是异步任务：提交后轮询 job 到终态再报结果。
+ * 旧实现提交完立刻 load + 报「采集完成」，任务还在跑/已经失败都看不到，
+ * 用户只看到列表没变化，以为规则采集坏了。
+ */
+const collect = async (mode: 'rules' | 'hot' = 'rules') => {
+  const id = await resolveWorkspaceId();
+  if (!id) { notify('采集失败：未找到工作台'); return; }
+  busy.value = true;
+  collectStatus.value = { kind: 'info', text: mode === 'hot' ? '热点采集中，正在调用采集通道…' : '按规则采集中，正在按已保存规则调用采集通道…' };
+  try {
+    const res = await api.post(`/workspaces/${id}/sources/collect`, { mode });
+    const jobId = res?.job_id;
+    if (!jobId) throw new Error('采集任务创建失败');
+    let job: any = null;
+    for (let i = 0; i < 90; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      job = await api.get(`/workspaces/${id}/jobs/${jobId}`);
+      if (job?.status === 'success' || job?.status === 'failed' || job?.status === 'cancelled') break;
+      collectStatus.value = { kind: 'info', text: `采集中…（${job?.stageLabel || job?.status || '进行中'}）` };
+    }
+    if (!job || (job.status !== 'success' && job.status !== 'failed' && job.status !== 'cancelled')) {
+      collectStatus.value = { kind: 'info', text: '采集任务仍在后台运行，稍后刷新列表查看结果。' };
+      return;
+    }
+    if (job.status !== 'success') {
+      const msg = job.error || '采集任务失败（采集免费，未扣积分）';
+      collectStatus.value = { kind: 'error', text: `采集失败：${msg}` };
+      notify(`采集失败：${msg}`);
+      return;
+    }
+    const r = job.result ?? {};
+    await load();
+    if (r.degraded || (Number(r.added ?? 0) + Number(r.updated ?? 0) === 0)) {
+      // 通道未配置/被规则滤光/返回 0 条在后端已分开说明，这里原样展示，不报假成功
+      collectStatus.value = { kind: 'error', text: r.reason || '本次采集没有新数据（采集免费，未扣积分）。' };
+      notify('本次采集没有新数据，原因见页面提示');
+      return;
+    }
+    const filtered = Number(r.filtered_exclude ?? 0) + Number(r.filtered_min_likes ?? 0) + Number(r.filtered_days ?? 0);
+    const parts = [`采集完成：新增 ${r.added ?? 0} 条、更新 ${r.updated ?? 0} 条（通道返回 ${r.fetched ?? 0} 条`];
+    if (filtered) parts.push(`规则过滤 ${filtered} 条`);
+    if (r.errors?.length) parts.push(`部分失败：${r.errors.slice(0, 2).join('；')}`);
+    collectStatus.value = { kind: 'success', text: `${parts.join('，')}）。` };
+    notify(`采集完成，新增 ${r.added ?? 0} 条`);
+  } catch (e: any) {
+    collectStatus.value = { kind: 'error', text: `采集失败：${e?.message ?? '未知错误'}` };
+    notify(e?.message ?? '采集失败');
   } finally {
     busy.value = false;
   }

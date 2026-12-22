@@ -1,9 +1,10 @@
-import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { StorageService, DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { toVideoItems } from '../collect/gateway-item';
+import { TO_GATEWAY } from '../collect/gateway-platform';
 import { quote } from '../common/pricing';
 import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
 import { request, requestJson } from '../common/net';
@@ -11,6 +12,7 @@ import { transcribePython } from '../common/python-runtime';
 import { SourceAnalysisService, isRealTranscript } from './source-analysis.service';
 import { resolveWebArticle } from './web-article.resolver';
 import { VideoIntelService } from '../video-intel/video-intel.service';
+import { RiskService } from '../risk/risk.service';
 import type { VideoItem } from '../video-intel/video-intel.adapter';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -57,6 +59,8 @@ export class SourcesService {
      * Optional：没有情报模块时文案分析仍要能跑，只是「评论需求」段如实留空。
      */
     @Optional() private readonly videoIntel?: VideoIntelService,
+    /** 风控/用量：采集免费记账 + 限流计数（RiskModule 全局） */
+    @Optional() private readonly risk?: RiskService,
   ) {}
 
   /**
@@ -670,7 +674,7 @@ export class SourcesService {
       const url = await this.resolveShortUrl(input);
       if (platform === 'douyin') {
         if (this.gateway.configured) {
-          const r = await this.gateway.url(url);
+          const r = await this.gateway.url(url, { workspaceId, userId: this.risk?.userIdForRequest({}, workspaceId) });
           const v = toVideoItems(r.items ?? [], 'url')[0];
           if (v) {
             meta = {
@@ -769,7 +773,7 @@ export class SourcesService {
     if (src.aweme_id && this.gateway.configured) {
       try {
         const link = /^https?:\/\//.test(url) ? url : `https://www.douyin.com/video/${src.aweme_id}`;
-        const r = await this.gateway.url(link);
+        const r = await this.gateway.url(link, { workspaceId: src.workspace_id ?? '', userId: this.risk?.userIdForRequest({}, src.workspace_id ?? '') });
         const c: any = (r.items ?? [])[0];
         const mediaUrl = String(c?.media?.[0]?.url ?? '');
         if (/^https?:\/\//.test(mediaUrl)) return { url: mediaUrl, referer: 'https://www.douyin.com/' };
@@ -1213,98 +1217,284 @@ export class SourcesService {
       : fallbackKeys.length
         ? fallbackKeys
         : sourceKeys.slice(0, 3);
+    const clampInt = (v: any, fallback: number, min: number, max: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+    };
+    // 最低点赞：新字段 min_likes 优先，旧数据只有 low_fans_min_likes 时回落到它，
+    // 两个字段保存时同步写，避免「采集门槛」和「低粉爆款门槛」各说各话。
+    const minLikes = clampInt(parsed.min_likes ?? parsed.low_fans_min_likes, 1000, 0, 10_000_000);
     return {
-      keywords: Array.isArray(parsed.keywords) ? parsed.keywords.filter(Boolean) : [],
+      keywords: (Array.isArray(parsed.keywords) ? parsed.keywords : []).map((k: any) => String(k).trim()).filter(Boolean).slice(0, 20),
       platforms,
-      per_platform: Number(parsed.per_platform ?? 10),
-      low_fans_max: Number(parsed.low_fans_max ?? 10000),
-      low_fans_min_likes: Number(parsed.low_fans_min_likes ?? 1000),
-      days: Number(parsed.days ?? 7),
-      exclude: Array.isArray(parsed.exclude) ? parsed.exclude.filter(Boolean) : [],
+      per_platform: clampInt(parsed.per_platform, 10, 1, 50),
+      low_fans_max: clampInt(parsed.low_fans_max, 10000, 0, 100_000_000),
+      low_fans_min_likes: minLikes,
+      min_likes: minLikes,
+      days: clampInt(parsed.days, 7, 0, 365),
+      exclude: (Array.isArray(parsed.exclude) ? parsed.exclude : []).map((k: any) => String(k).trim()).filter(Boolean).slice(0, 20),
+      monitor_note: String(parsed.monitor_note ?? '').slice(0, 500),
     };
   }
 
-  /** 报价按规则算：词数 × 平台数，和真正采集时用的规则一致 */
-  collectQuote(workspaceId: string, body: { keywords?: number; platforms?: number } = {}) {
+  /** 采集免费（定版）：报价恒 0、不进购物车收费行、不入账本；规则/通道状态照常回给前端。
+   *  credits/breakdown/line_items 在此显式写死 0/空，不再经 quote() 间接取值——
+   *  免得定价表/PRICES 日后被改回非 0 时报价与「采集免费」按钮、购物车口径不一致。 */
+  collectQuote(workspaceId: string, _body: { keywords?: number; platforms?: number } = {}) {
     const r = this.rules(workspaceId);
-    const kw = body.keywords ?? Math.max(1, r.keywords.length);
-    const pf = body.platforms ?? Math.max(1, r.platforms.length);
-    return { ...quote('collection', { keywords: kw, platforms: pf }), rules: r };
+    return {
+      kind: 'collection',
+      credits: 0,
+      breakdown: [] as Array<{ label: string; credits: number }>,
+      line_items: [] as Array<Record<string, unknown>>,
+      list_credits: 0,
+      free: true,
+      free_note: '采集免费，不扣积分',
+      rules: r,
+      channel: this.channelInfo(r),
+    };
+  }
+
+  /** 通道状态：configured 只代表配了 key，不代表网关活着；活没活要真调一次才知道 */
+  private channelInfo(r: ReturnType<SourcesService['rules']>) {
+    const supported = r.platforms.filter((k) => (TO_GATEWAY as any)[k]);
+    const unsupported = r.platforms.filter((k) => !(TO_GATEWAY as any)[k]);
+    return {
+      configured: this.gateway.configured,
+      supported_platforms: supported,
+      unsupported_platforms: unsupported,
+      reason: !this.gateway.configured
+        ? '采集通道未配置：管理员需在后台配置中心填写网关地址与网关 Key（GATEWAY_URL / GATEWAY_KEY），并确认网关采集供给已开通对应平台账号/额度。'
+        : unsupported.length
+          ? `以下平台网关暂不支持采集：${unsupported.map((k) => platformLabel(k as any)).join('、')}，本次只采 ${supported.map((k) => platformLabel(k as any)).join('、') || '无'}。`
+          : '',
+    };
+  }
+
+  /**
+   * 保存采集规则到本工作台（workspace_settings.collect_rules）。
+   * 只合并采集字段，不动平台清单与其它阶段规则——平台清单由工作台统一配置维护，
+   * 在这里顺手改会把一稿多吃平台也搅进来。保存后 rules() 立刻读到新值，
+   * 抽屉回显与按规则采集用同一份，不再出现「填了但没存、刷新被覆盖」。
+   */
+  saveCollectRules(workspaceId: string, body: any = {}) {
+    const row = this.db.get('SELECT collect_rules FROM workspace_settings WHERE workspace_id = ?', workspaceId) as any;
+    if (!row) throw new NotFoundException('工作台不存在或尚未初始化设置');
+    let parsed: any = {};
+    try { parsed = JSON.parse(row.collect_rules || '{}'); } catch { parsed = {}; }
+    const list = (v: any) => (Array.isArray(v) ? v : String(v ?? '').split(/[,，\n]/))
+      .map((k: any) => String(k).trim()).filter(Boolean).slice(0, 20);
+    const clampInt = (v: any, fallback: number, min: number, max: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+    };
+    const cur = this.rules(workspaceId);
+    const minLikes = clampInt(body.min_likes ?? body.low_fans_min_likes, cur.min_likes, 0, 10_000_000);
+    const next = {
+      ...parsed,
+      keywords: body.keywords !== undefined ? list(body.keywords) : cur.keywords,
+      exclude: body.exclude !== undefined ? list(body.exclude) : cur.exclude,
+      per_platform: clampInt(body.per_platform, cur.per_platform, 1, 50),
+      days: clampInt(body.days, cur.days, 0, 365),
+      min_likes: minLikes,
+      low_fans_min_likes: minLikes,
+      monitor_note: body.monitor_note !== undefined ? String(body.monitor_note ?? '').slice(0, 500) : cur.monitor_note,
+    };
+    this.db.run(
+      'UPDATE workspace_settings SET collect_rules=?, updated_at=? WHERE workspace_id=?',
+      JSON.stringify(next), now(), workspaceId,
+    );
+    const rules = this.rules(workspaceId);
+    return { ok: true, rules, channel: this.channelInfo(rules) };
+  }
+
+  /** 已保存规则 + 通道状态（抽屉打开时回显用） */
+  collectRules(workspaceId: string) {
+    const rules = this.rules(workspaceId);
+    return { rules, channel: this.channelInfo(rules) };
   }
 
   private isDemoWorkspace(workspaceId: string) {
     return workspaceId === DEMO_WORKSPACE_ID;
   }
 
-  collect(workspaceId: string, body: { keywords?: number; platforms?: number; words?: string[] }) {
+  /**
+   * 按规则采集 / 热点采集。
+   *
+   * 旧实现的问题（用户反馈「规则采集不出来数据」的根因）：
+   *  1. 只调 gateway 热榜组合接口，完全不用用户填的关键词/排除词/点赞/时间规则，
+   *     采回来的和规则无关，还经常是已入库的重复条目；
+   *  2. 重复条目 upsert 返回 added=0 就被当成「通道未返回作品」降级，
+   *     且 degraded 不退分——收了钱、没数据、前端还报「采集完成」；
+   *  3. 每平台条数被 Math.min(10, ...) 截断，填多少都最多 10 条热榜。
+   *
+   * 新实现：rules 模式按「平台 × 关键词」逐个走 gateway 关键词搜索，
+   * 再按排除词 / 最低点赞 / 发布时间范围过滤、去重、按点赞排序，
+   * 每平台最多入库 per_platform 条；过滤掉多少、为什么，全部计数回给前端。
+   * hot 模式保留热榜组合接口（语义就是抓热榜，不套关键词规则）。
+   * 通道未配置 / 没关键词 / 平台全不支持在扣分前就明确报错，不先扣钱再降级。
+   */
+  collect(workspaceId: string, body: { keywords?: number; platforms?: number; words?: string[]; mode?: string } = {}, ctx: { ip?: string; userId?: string } = {}) {
     const r = this.rules(workspaceId);
-    const words = (body.words?.length ? body.words : r.keywords).slice(0, 8);
-    const q = this.collectQuote(workspaceId, body);
-    this.billing.charge('collection', `关键词采集 ${words.length || 1} 词`, q.credits, '', workspaceId);
+    const mode = body.mode === 'hot' ? 'hot' : 'rules';
+    const channel = this.channelInfo(r);
+    const demo = this.isDemoWorkspace(workspaceId);
+    if (!demo) {
+      if (!channel.configured) throw new BadRequestException(channel.reason);
+      if (!channel.supported_platforms.length) {
+        throw new BadRequestException(`当前采集平台（${r.platforms.map((k) => platformLabel(k as any)).join('、') || '未配置'}）网关均不支持采集，请在工作台设置里把平台改成抖音/小红书/视频号等已支持平台。`);
+      }
+      if (mode === 'rules' && !r.keywords.length) {
+        throw new BadRequestException('还没保存采集关键词：先在「采集规则」里填关键词并点「立即保存采集规则」，再按规则采集。');
+      }
+    }
+    const words = mode === 'hot' ? [] : r.keywords.slice(0, 13);
+    // 采集免费（定版）：不预扣、不退差、不入积分账本；只记用量/网关成本账，
+    // 消耗异常由网关风控报警、后台处罚（限流/IP 禁止/封禁需管理员确认）。
+    const q = { credits: 0, breakdown: [] as Array<{ label: string; credits: number }> };
+    const usageId = this.risk?.recordCollectAttempt(workspaceId, ctx.userId ?? '', ctx.ip ?? '', mode) ?? '';
     const job = this.jobs.enqueue({
       workspaceId,
       type: 'collection',
-      label: '按规则采集',
+      label: mode === 'hot' ? '热点采集' : '按规则采集',
       credits: q.credits,
-      payload: { ...body, rules: r, words },
+      payload: { mode, rules: r, words },
       run: async () => {
-        // 采集任务按当前工作台开放的平台清单过滤（空清单 = 不限制）
-        const allowed = new Set<string>(
-          Array.isArray(r.platforms) && r.platforms.length ? r.platforms : platformsFor('sources').map((p) => p.key),
-        );
-        const allowDouyin = allowed.has('douyin');
-        let failReason = !this.gateway.configured
-          ? '未配置真实采集通道'
-          : !allowDouyin
-            ? '当前规则未开放抖音真实采集通道'
-            : '采集通道未返回作品';
-        if (this.gateway.configured && allowDouyin) {
-          try {
-            // 采集统一走 gateway 的「热榜出词 → 逐词搜 → 去重」组合场景（§5.3）
-            const r2 = await this.gateway.hotContent('douyin', Math.min(10, r.per_platform));
-            const items = toVideoItems(r2.items ?? [], 'hot_board');
-            const live = this.upsertRealSources(workspaceId, items);
-            if (live > 0) {
-              return {
-                added: live,
-                total: this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0,
-                adapter: 'genesis_gateway',
-              };
-            }
-          } catch (e) {
-            failReason = (e as Error).message;
-            this.logger.warn(`选题雷达 gateway 采集失败: ${failReason}`);
-          }
-        }
-        // 离线种子只服务演示工作台；真实账号采不到就如实返回 0 条，不灌演示数据
-        if (this.isDemoWorkspace(workspaceId)) {
+        if (!channel.configured && demo) {
+          const allowed = new Set<string>(r.platforms);
           const added = this.ensureSeed(workspaceId, true, allowed).filter((row: any) => allowed.has(row.platform));
           const total = this.ensureSeed(workspaceId, false, allowed).filter((row: any) => allowed.has(row.platform)).length;
-          return { added: added.length, total, rules: r, words, adapter: 'seed_fixture' };
+          this.risk?.finishCollectAttempt(usageId, { added: added.length, status: 'demo' });
+          return { added: added.length, updated: 0, total, rules: r, words, adapter: 'seed_fixture', mode, free: true, credits: 0 };
         }
+
+        const stats = {
+          fetched: 0, kept: 0, added: 0, updated: 0,
+          filtered_exclude: 0, filtered_min_likes: 0, filtered_days: 0, unknown_time: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0,
+        };
+        const errors: string[] = [];
+        const perPlatform: Record<string, { fetched: number; kept: number; added: number; updated: number }> = {};
+
+        const applyFilters = (items: VideoItem[]) => {
+          const kept: VideoItem[] = [];
+          const seen = new Set<string>();
+          const cut = r.days > 0 ? Date.now() - r.days * 864e5 : 0;
+          for (const v of items) {
+            const key = v.url || v.aweme_id;
+            if (key && seen.has(key)) { stats.duplicates++; continue; }
+            if (key) seen.add(key);
+            const hay = `${v.title ?? ''} ${v.author?.nickname ?? ''} ${(v.hashtags ?? []).join(' ')}`.toLowerCase();
+            if (r.exclude.some((w) => w && hay.includes(w.toLowerCase()))) { stats.filtered_exclude++; continue; }
+            if (r.min_likes > 0 && Number(v.stats?.likes ?? 0) < r.min_likes) { stats.filtered_min_likes++; continue; }
+            if (cut) {
+              const t = v.published_at ? new Date(v.published_at).getTime() : NaN;
+              // 发布时间上游没给：不硬滤（滤光比放行更糟），但计数说清楚
+              if (!Number.isFinite(t)) stats.unknown_time++;
+              else if (t < cut) { stats.filtered_days++; continue; }
+            }
+            kept.push(v);
+          }
+          return kept.sort((a, b) => Number(b.stats?.likes ?? 0) - Number(a.stats?.likes ?? 0));
+        };
+
+        if (mode === 'hot') {
+          for (const platform of channel.supported_platforms) {
+            try {
+              const r2 = await this.gateway.hotContent(platform, r.per_platform, 3, { workspaceId, userId: ctx.userId });
+              if (r2.meta?.cached || r2.meta?.cache_hit) stats.cache_hits++; else stats.gateway_calls++;
+                stats.cost_fen += Math.round(Number(r2.meta?.cost_fen ?? 0)) || 0;
+              const items = toVideoItems(r2.items ?? [], 'hot_board');
+              stats.fetched += items.length;
+              const kept = applyFilters(items).slice(0, r.per_platform);
+              const up = this.upsertRealSources(workspaceId, platform, kept);
+              perPlatform[platform] = { fetched: items.length, kept: kept.length, added: up.added, updated: up.updated };
+              stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated;
+              for (const f of r2.failed ?? []) errors.push(`${platformLabel(platform as any)}：${f?.message ?? f?.code ?? '部分热词采集失败'}`);
+            } catch (e) {
+              errors.push(`${platformLabel(platform as any)}：${(e as Error).message}`);
+            }
+          }
+        } else {
+          // 平台 × 关键词逐个搜；每词多取一些（至少 20）再过滤，
+          // 否则最低点赞/排除词一滤就没了，看起来像「采不到」。
+          const perWord = Math.max(r.per_platform, 20);
+          const tasks: Array<{ platform: string; word: string }> = [];
+          for (const platform of channel.supported_platforms) {
+            for (const word of words) tasks.push({ platform, word });
+          }
+          const byPlatform = new Map<string, VideoItem[]>();
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < tasks.length) {
+              const t = tasks[cursor++];
+              try {
+                const r2 = await this.gateway.search(t.platform, t.word, perWord, { workspaceId, userId: ctx.userId });
+                if (r2.meta?.cached || r2.meta?.cache_hit) stats.cache_hits++; else stats.gateway_calls++;
+                stats.cost_fen += Math.round(Number(r2.meta?.cost_fen ?? 0)) || 0;
+                const items = toVideoItems(r2.items ?? [], 'keyword', { keyword: t.word });
+                stats.fetched += items.length;
+                byPlatform.set(t.platform, [...(byPlatform.get(t.platform) ?? []), ...items]);
+                for (const f of r2.failed ?? []) errors.push(`${platformLabel(t.platform as any)}「${t.word}」：${f?.message ?? f?.code ?? '采集失败'}`);
+              } catch (e) {
+                errors.push(`${platformLabel(t.platform as any)}「${t.word}」：${(e as Error).message}`);
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(4, tasks.length) }, worker));
+          for (const platform of channel.supported_platforms) {
+            const all = byPlatform.get(platform) ?? [];
+            const kept = applyFilters(all).slice(0, r.per_platform);
+            const up = this.upsertRealSources(workspaceId, platform, kept);
+            perPlatform[platform] = { fetched: all.length, kept: kept.length, added: up.added, updated: up.updated };
+            stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated;
+          }
+        }
+
         const total = this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0;
+        const filteredTotal = stats.filtered_exclude + stats.filtered_min_likes + stats.filtered_days;
+        if (stats.added + stats.updated === 0) {
+          // 分清三种「没数据」：通道全挂 / 通道有返回但被规则滤光 / 通道返回 0 条。
+          // 采集免费无退分；partial 仅作降级标记（jobs 层 credits=0 不退分）。
+          const reason = errors.length && stats.fetched === 0
+            ? `采集通道调用失败：${errors.slice(0, 3).join('；')}`
+            : stats.fetched > 0
+              ? `通道返回 ${stats.fetched} 条，但被规则全部过滤（排除词 ${stats.filtered_exclude}、点赞<${r.min_likes} 共 ${stats.filtered_min_likes}、超出近 ${r.days} 天 ${stats.filtered_days}）。可放宽最低点赞/时间范围或删减排除词后重试。`
+              : '采集通道返回 0 条：关键词可能太窄，或该平台供给账号/额度未开通，请换宽一点的关键词或联系管理员检查网关采集供给。';
+          this.logger.warn(`选题采集无入库(${workspaceId}, ${mode}): ${reason}`);
+          this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'degraded' });
+          return {
+            ...stats, total, rules: r, words, mode, adapter: 'genesis_gateway',
+            degraded: true, partial: true, free: true, credits: 0, reason, errors, per_platform: perPlatform, channel,
+          };
+        }
+        // 共享池在网关：cache_hits/gateway_calls 只记运维成本账（collect_usage_log），
+        // 用户侧采集免费，不再预扣后按命中退差。
+        this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'done' });
         return {
-          added: 0, total, rules: r, words,
-          adapter: this.gateway.configured ? 'genesis_gateway' : 'none',
-          degraded: true, reason: failReason,
+          ...stats, total, rules: r, words, mode, adapter: 'genesis_gateway', free: true, credits: 0,
+          // 有入库但部分平台/关键词失败：如实带上，不假装全成功
+          ...(errors.length ? { errors } : {}),
+          ...(filteredTotal ? { filtered_total: filteredTotal } : {}),
+          per_platform: perPlatform, channel,
         };
       },
     });
-    return { job_id: job.id, credits: q.credits, breakdown: q.breakdown, rules: r, words };
+    return { job_id: job.id, credits: 0, breakdown: q.breakdown, free: true, free_note: '采集免费，不扣积分', rules: r, words, mode, channel };
   }
 
   /**
-   * 把 gateway 采集到的真实抖音作品同步到选题雷达素材表。
+   * 把 gateway 采集到的真实作品同步到选题雷达素材表（platform 为 metadream 平台键）。
    * items 是 gateway ContentItem 经 collect/gateway-item.ts 的 toVideoItems 映射后的 VideoItem。
    *
    * 命中已有行时**刷新指标**而不是整行跳过：点赞会涨、粉丝会变，
    * 一直跳过就会拿第一次采集的数字当永久结论，赞粉比和低粉判定全都停在旧值。
    * 只刷新确实回传了的字段（null 不覆盖已有的真值；0 粉丝按「没取到」处理）。
    */
-  private upsertRealSources(workspaceId: string, items: VideoItem[]) {
+  private upsertRealSources(workspaceId: string, platform: string, items: VideoItem[]) {
     let added = 0;
+    let updated = 0;
     for (const v of items) {
-      const url = v.url || (v.aweme_id ? `https://www.douyin.com/video/${v.aweme_id}` : '');
+      const url = v.url || (platform === 'douyin' && v.aweme_id ? `https://www.douyin.com/video/${v.aweme_id}` : '');
       if (!url) continue;
       const likes = v.stats?.likes ?? null;
       const comments = v.stats?.comments ?? null;
@@ -1326,20 +1516,21 @@ export class SourcesService {
           cover, cover, aweme, aweme,
           exists.id,
         );
+        updated++;
         continue;
       }
       const ratio = likes !== null && fans !== null && fans > 0 ? likes / fans : null;
       this.db.run(
         `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        uid(), workspaceId, 'douyin', v.title || '抖音视频', v.author?.nickname || '抖音用户', url,
+        uid(), workspaceId, platform, v.title || `${platformLabel(platform as any)}作品`, v.author?.nickname || `${platformLabel(platform as any)}用户`, url,
         ratio !== null && ratio >= 1 && fans! <= 10000 ? 'hot' : 'work',
         fans, likes, comments, collects, shares, plays,
-        v.fetched_at ?? now(), '', 0, now(), cover, aweme,
+        v.published_at ?? v.fetched_at ?? now(), '', 0, now(), cover, aweme,
       );
       added++;
     }
-    return added;
+    return { added, updated };
   }
 
   private async realRows(workspaceId: string) {

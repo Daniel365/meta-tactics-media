@@ -70,6 +70,80 @@ export class AdminConsoleController {
     return this.console_.grantMembership(this.admin(req), id, body ?? {});
   }
 
+  @RequirePermission('users:write')
+  @Post('users')
+  createUser(@Req() req: any, @Body() body: any) {
+    return this.console_.createUser(this.admin(req), body ?? {});
+  }
+
+  @RequirePermission('users:write')
+  @Put('users/:id')
+  updateUser(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.updateUser(this.admin(req), id, body ?? {});
+  }
+
+  @RequirePermission('users:write')
+  @Post('users/:id/reset-password')
+  resetUserPassword(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.resetUserPassword(this.admin(req), id, body ?? {});
+  }
+
+  @RequirePermission('users:write')
+  @Delete('users/:id')
+  deleteUser(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.deleteUser(this.admin(req), id, body ?? {});
+  }
+
+  @RequirePermission('users:write')
+  @Post('users/:id/delete')
+  deleteUserPost(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.deleteUser(this.admin(req), id, body ?? {});
+  }
+
+  /* ------------------------------ 系统用户 ------------------------------ */
+
+  @RequirePermission('system-users:read')
+  @Get('system-users')
+  listSystemUsers(@Query() query: any) {
+    return this.console_.listSystemUsers(query ?? {});
+  }
+
+  @RequirePermission('system-users:write')
+  @Post('system-users')
+  createSystemUser(@Req() req: any, @Body() body: any) {
+    return this.console_.createSystemUser(this.admin(req), body ?? {});
+  }
+
+  @RequirePermission('system-users:write')
+  @Put('system-users/:id')
+  updateSystemUser(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.updateSystemUser(this.admin(req), id, body ?? {});
+  }
+
+  @RequirePermission('system-users:write')
+  @Post('system-users/:id/reset-password')
+  resetSystemUserPassword(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.resetSystemUserPassword(this.admin(req), id, body ?? {});
+  }
+
+  @RequirePermission('system-users:write')
+  @Post('system-users/:id/status')
+  setSystemUserStatus(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.setSystemUserStatus(this.admin(req), id, body ?? {});
+  }
+
+  @RequirePermission('system-users:write')
+  @Delete('system-users/:id')
+  deleteSystemUser(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.deleteSystemUser(this.admin(req), id, body ?? {});
+  }
+
+  @RequirePermission('system-users:write')
+  @Post('system-users/:id/delete')
+  deleteSystemUserPost(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.deleteSystemUser(this.admin(req), id, body ?? {});
+  }
+
   /* ------------------------------ 商品 / 权益 ------------------------------ */
 
   @RequirePermission('products:read')

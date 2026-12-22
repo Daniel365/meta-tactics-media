@@ -17,6 +17,10 @@ export interface CollectRules {
   low_fans_min_likes: number;
   days: number;
   exclude: string[];
+  /** 采集硬门槛：最低点赞（与 low_fans_min_likes 同步，旧数据只有后者时回落到后者） */
+  min_likes?: number;
+  /** 补充监控要求（自由文本，随规则保存；不作硬过滤） */
+  monitor_note?: string;
 }
 
 export interface WritingRules {
@@ -80,7 +84,7 @@ const AI_MEDIA: WorkspaceTemplate = {
   label: 'AI 自媒体口播',
   summary: '口播稿为主，选题看低粉爆款，成稿后做封面与一稿多吃。',
   hint: '适合做 AI 工具、效率、个人成长类口播账号。',
-  stages: { sources: true, writing: true, production: false, cover: true, repurpose: true, distribute: true, review: true },
+  stages: { sources: true, writing: true, production: true, cover: true, repurpose: true, distribute: true, review: true },
   collect: {
     platforms: ['douyin', 'xiaohongshu', 'wechat'],
     keywords: ['AI 写作', '自媒体', '口播'],
@@ -136,9 +140,9 @@ const XHS_GRAPHIC: WorkspaceTemplate = {
 const WECHAT_LONG: WorkspaceTemplate = {
   key: 'wechat_long',
   label: `${platformLabel('wechat')}长文`,
-  summary: `${platformLabel('wechat')}长文为主，重逻辑与结构，封面只做头图。`,
+  summary: `${platformLabel('wechat')}长文为主，重逻辑与结构，专注长文成稿与分发。`,
   hint: '适合做行业分析、深度观点、品牌内容。',
-  stages: { sources: true, writing: true, production: false, cover: true, repurpose: true, distribute: true, review: true },
+  stages: { sources: true, writing: true, production: false, cover: false, repurpose: true, distribute: true, review: true },
   collect: {
     platforms: ['wechat', 'x'],
     keywords: ['行业观察', '深度长文'],

@@ -16,6 +16,7 @@ export type Platform =
   | 'xiaohongshu'
   | 'wechat_channels'
   | 'wechat_mp'
+  | 'wechat' // 微信公众号（catalog 现行键，wechat_mp 为旧键别名）
   | 'bilibili'
   | 'kuaishou'
   | 'weibo'
@@ -26,6 +27,7 @@ export type Platform =
   | 'tiktok'
   | 'instagram'
   | 'twitter'
+  | 'x' // X（catalog 现行键，twitter 为旧键别名）
   | 'facebook';
 
 /** 采集场景：业务层只需要说「我要什么」，不关心谁去拿 */

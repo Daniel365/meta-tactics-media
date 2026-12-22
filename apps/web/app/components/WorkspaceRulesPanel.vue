@@ -464,7 +464,7 @@ const workspace = useWorkspace();
 const cache = useWorkspaceSettings();
 
 const settings = ref<any>(null);
-const templates = ref<any[]>([]);
+const templates = useWorkspaceTemplates();
 const saving = ref(false);
 const dirty = ref(false);
 let hydrating = false;
@@ -563,7 +563,7 @@ const load = async () => {
   const id = workspace.value?.id;
   if (!id) return;
   try {
-    if (!templates.value.length) templates.value = await api.get('/workspaces/templates');
+    await loadWorkspaceTemplates();
   } catch { /* noop */ }
   try {
     const s = await loadWorkspaceSettings(id, true);
@@ -709,8 +709,8 @@ const applyTemplate = async (key: string) => {
   const id = workspace.value?.id;
   if (!id || settings.value?.template === key) return;
   try {
-    const s = await api.post<any>(`/workspaces/${id}/apply-template`, { template: key });
-    cache.value = { ...cache.value, [id]: s };
+    const s = await applyWorkspaceTemplate(key, id);
+    if (!s) return;
     hydrate(s);
     notify('已按模板重置规则');
   } catch (e: any) {
@@ -727,5 +727,12 @@ watch(
 );
 
 watch(() => workspace.value?.id, load);
+/** 左上角切换器或其它入口按模板重置后，本页立刻跟上同一份缓存；未保存的本地改动会被新模板覆盖 */
+watch(
+  () => cache.value[workspace.value?.id ?? ''],
+  (s) => {
+    if (s && s !== settings.value) hydrate(s);
+  },
+);
 onMounted(load);
 </script>

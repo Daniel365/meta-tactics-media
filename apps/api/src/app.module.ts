@@ -38,6 +38,7 @@ import { DomainEventsModule } from './common/domain-events';
 import { ConfigCenterModule } from './config-center/config-center.module';
 import { AdminModule } from './admin/admin.module';
 import { PaymentModule } from './payment/payment.module';
+import { RiskModule } from './risk/risk.module';
 
 @Module({
   imports: [
@@ -46,6 +47,8 @@ import { PaymentModule } from './payment/payment.module';
     ConfigCenterModule,
     AdminModule,
     PaymentModule,
+    // 风控处罚接收：全局，sources 采集守卫/用量与后台告警页共用
+    RiskModule,
     ContentModule,
     PipelineModule,
     ModelsModule,

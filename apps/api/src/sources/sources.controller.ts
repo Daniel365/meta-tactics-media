@@ -1,10 +1,15 @@
-import { Body, Controller, Get, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { SourcesService } from './sources.service';
+import { CollectRiskGuard } from '../risk/collect-risk.guard';
+import { RiskService } from '../risk/risk.service';
 
 @Controller('workspaces/:id/sources')
 export class SourcesController {
-  constructor(private readonly svc: SourcesService) {}
+  constructor(
+    private readonly svc: SourcesService,
+    private readonly risk: RiskService,
+  ) {}
 
   @Get()
   list(@Param('id') id: string, @Query() q: any) { return this.svc.list(id, q); }
@@ -31,6 +36,16 @@ export class SourcesController {
     res.setHeader('content-length', String(buffer.length));
     res.setHeader('cache-control', 'public, max-age=604800');
     res.end(buffer);
+  }
+
+  /** 已保存的采集规则 + 通道状态：筛选抽屉打开时回显，和按规则采集读同一份 */
+  @Get('collect/rules')
+  collectRules(@Param('id') id: string) { return this.svc.collectRules(id); }
+
+  /** 立即保存采集规则（只改本工作台 collect_rules，不动平台清单） */
+  @Put('collect/rules')
+  saveCollectRules(@Param('id') id: string, @Body() body: any) {
+    return this.svc.saveCollectRules(id, body ?? {});
   }
 
   @Get(':sid')
@@ -85,9 +100,18 @@ export class SourcesController {
   @Post('topics')
   topics(@Param('id') id: string) { return this.svc.topics(id); }
 
+  /** 采集免费报价（恒 0）；IP 黑名单同样拦截采集接口 */
+  @UseGuards(CollectRiskGuard)
   @Post('collect/quote')
   collectQuote(@Param('id') id: string, @Body() body: any) { return this.svc.collectQuote(id, body); }
 
+  /** 发起采集：风控守卫查 IP 黑名单 + 账号/IP 限流；用量记账带 IP/用户归属 */
+  @UseGuards(CollectRiskGuard)
   @Post('collect')
-  collect(@Param('id') id: string, @Body() body: any) { return this.svc.collect(id, body); }
+  collect(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.svc.collect(id, body, {
+      ip: this.risk.clientIp(req),
+      userId: this.risk.userIdForRequest(req, id),
+    });
+  }
 }

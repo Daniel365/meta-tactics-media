@@ -7,7 +7,7 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { CONFIG_SCHEMAS } from '../config-center/config-schemas';
@@ -71,6 +71,30 @@ function paged<T>(items: T[], total: number, p: { page: number; page_size: numbe
 /** LIKE 参数转义，避免用户输入 %/_ 变成通配 */
 function likeParam(q: string) {
   return `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** scrypt 密码摘要：salt:hash(64B hex)，与 admin.service / auth 同格式 */
+function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const hash = scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+/** 密码入参校验（只校验长度，原文永不入审计/响应） */
+function requirePassword(value: unknown): string {
+  const password = String(value ?? '');
+  if (password.length < 6) throw new BadRequestException('密码至少 6 位');
+  return password;
+}
+
+/** 布尔标记入参：接受 true/false、1/0、'1'/'0'/'true'/'false'，未传用 fallback */
+function parseBoolFlag(value: unknown, fallback: boolean): boolean {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (value === true || value === 1 || value === '1' || value === 'true') return true;
+  if (value === false || value === 0 || value === '0' || value === 'false') return false;
+  throw new BadRequestException('布尔字段只能是 true/false 或 1/0');
 }
 
 /* ------------------------------ 看板周期 ------------------------------ */
@@ -482,7 +506,27 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     ) ?? {};
     const payment = this.paymentReadiness();
     const expiring7d = int(members?.expiring_7d);
+    // 风控未处理告警（risk_alerts 由风控模块建表，未就绪时按 0 不拖垮看板）
+    let riskPending = 0;
+    let riskBanSuggest = 0;
+    try {
+      riskPending = int(this.db.get(
+        "SELECT COUNT(*) AS n FROM risk_alerts WHERE status='pending'",
+      )?.n);
+      riskBanSuggest = int(this.db.get(
+        "SELECT COUNT(*) AS n FROM risk_alerts WHERE status='pending' AND level='ban_suggest'",
+      )?.n);
+    } catch { /* 风控表未建：待办不显示假数 */ }
     const todos = [
+      {
+        key: 'risk_alerts', label: '风控告警待处理', count: riskPending,
+        amount_fen: null as number | null,
+        severity: riskBanSuggest > 0 ? 'action' : riskPending > 0 ? 'warn' : 'ok',
+        href: '/risk-alerts?status=pending',
+        detail: riskPending > 0
+          ? `网关风控信号未处理 ${riskPending} 条，其中建议封禁 ${riskBanSuggest} 条（封禁需管理员确认，自动处罚仅限流）`
+          : '无未处理风控告警',
+      },
       {
         key: 'pending_assets', label: '待审核资产', count: pendingAssets,
         amount_fen: null as number | null,
@@ -692,9 +736,14 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       clauses.push("(u.id LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' OR u.name LIKE ? ESCAPE '\\')");
       params.push(likeParam(q), likeParam(q), likeParam(q));
     }
-    if (query.status) {
+    const status = String(query.status ?? '').trim();
+    if (status === 'all') {
+      // 含已删除，不加状态过滤
+    } else if (status) {
       clauses.push("COALESCE(u.status,'active') = ?");
-      params.push(String(query.status));
+      params.push(status);
+    } else {
+      clauses.push("COALESCE(u.status,'active') != 'deleted'");
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const total = this.db.get(`SELECT COUNT(*) AS n FROM users u ${where}`, ...params)?.n ?? 0;
@@ -727,7 +776,8 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       userId,
     );
     return {
-      user: this.presentUser(row),
+      // 详情给管理员完整邮箱供编辑；列表仍打码
+      user: { ...this.presentUser(row), email_full: row.email ?? null },
       balance: {
         credits: row.credits ?? 0,
         frozen_credits: row.frozen_credits ?? 0,
@@ -829,6 +879,412 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     });
     // 手动开通只给会员时长，不自动发商品积分（发分走 credits 调账接口）
     return { ok: true, id: userId, sku, days, member_expires_at: expiresAt, credits_granted: 0 };
+  }
+
+  /* ------------------------- 前台用户 CRUD ------------------------- */
+
+  private presentUserFull(userId: string) {
+    const row = this.requireUser(userId);
+    return { ...this.presentUser(row), email_full: row.email ?? null };
+  }
+
+  private parseUserStatus(value: unknown, fallback: string): string {
+    if (value === undefined || value === null || value === '') return fallback;
+    const status = String(value).trim();
+    if (!['active', 'disabled'].includes(status)) {
+      throw new BadRequestException('status 只能是 active / disabled（删除走删除接口）');
+    }
+    return status;
+  }
+
+  /**
+   * 新建前台用户。users.email 无唯一约束，此处防重复：同邮箱存在未删除
+   * 用户直接拒绝；同邮箱是已删除用户则恢复该行（更新密码/姓名/状态，
+   * 保留原 id 与资产），避免同一邮箱多行。建 balances 行（0 积分）。
+   */
+  createUser(admin: AdminInfo, body: any = {}) {
+    const email = String(body.email ?? '').trim().toLowerCase();
+    if (!EMAIL_RE.test(email)) throw new BadRequestException('请输入有效的邮箱地址');
+    const password = requirePassword(body.password);
+    const name = String(body.name ?? '').trim() || email.split('@')[0];
+    const status = this.parseUserStatus(body.status, 'active');
+    const existing = this.db.get(
+      'SELECT * FROM users WHERE email = ? COLLATE NOCASE ORDER BY created_at DESC LIMIT 1',
+      email,
+    );
+    if (existing && (existing.status ?? 'active') !== 'deleted') {
+      throw new BadRequestException('该邮箱已被使用');
+    }
+    let userId: string;
+    let restored = false;
+    this.db.tx(() => {
+      if (existing) {
+        userId = existing.id;
+        restored = true;
+        this.db.run(
+          'UPDATE users SET email=?, password_hash=?, name=?, status=? WHERE id=?',
+          email, hashPassword(password), name, status, userId,
+        );
+      } else {
+        userId = `u_${randomBytes(10).toString('hex')}`;
+        this.db.run(
+          'INSERT INTO users (id,email,password_hash,name,wechat_openid,status,created_at) VALUES (?,?,?,?,?,?,?)',
+          userId, email, hashPassword(password), name, null, status, now(),
+        );
+      }
+      if (!this.db.get('SELECT user_id FROM balances WHERE user_id=?', userId)) {
+        this.db.run('INSERT INTO balances (user_id,credits) VALUES (?,0)', userId);
+      }
+      // 后台建号同步建个人工作台，与前台邮箱注册一致，否则新用户登录无工作台
+      if (!this.db.get('SELECT id FROM workspaces WHERE owner_id=? LIMIT 1', userId)) {
+        const wid = `w_${randomBytes(12).toString('hex')}`;
+        const ts = now();
+        this.db.run(
+          'INSERT INTO workspaces (id,name,track,theme,owner_id,created_at) VALUES (?,?,?,?,?,?)',
+          wid, `${name} 的工作台`, 'AI自媒体', 'plum', userId, ts,
+        );
+        this.db.run(
+          'INSERT INTO members (id,workspace_id,user_id,role) VALUES (?,?,?,?)',
+          `m_${randomBytes(10).toString('hex')}`, wid, userId, 'owner',
+        );
+        this.db.run('INSERT INTO profiles (workspace_id) VALUES (?)', wid);
+        this.db.run('INSERT INTO editorial_profiles (workspace_id) VALUES (?)', wid);
+        this.db.run(
+          'INSERT INTO workspace_settings (workspace_id,template,updated_at) VALUES (?,?,?)',
+          wid, 'ai_media', ts,
+        );
+      }
+    });
+    this.audit(admin, 'users:create', userId!, {
+      email: maskEmail(email), name, status, restored,
+    });
+    return { ok: true, id: userId!, restored, user: this.presentUserFull(userId!) };
+  }
+
+  updateUser(admin: AdminInfo, userId: string, body: any = {}) {
+    const row = this.requireUser(userId);
+    const fields: Record<string, unknown> = {};
+    const changes: Record<string, unknown> = {};
+    if (body.email !== undefined) {
+      const email = String(body.email ?? '').trim().toLowerCase();
+      if (!EMAIL_RE.test(email)) throw new BadRequestException('请输入有效的邮箱地址');
+      const clash = this.db.get(
+        'SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id != ? LIMIT 1',
+        email, userId,
+      );
+      if (clash) throw new BadRequestException('该邮箱已被使用');
+      fields.email = email;
+      changes.email = { from: maskEmail(row.email), to: maskEmail(email) };
+    }
+    if (body.name !== undefined) {
+      const name = String(body.name ?? '').trim() || null;
+      fields.name = name;
+      changes.name = { from: row.name ?? null, to: name };
+    }
+    if (body.status !== undefined) {
+      const status = this.parseUserStatus(body.status, row.status ?? 'active');
+      fields.status = status;
+      changes.status = { from: row.status ?? 'active', to: status };
+    }
+    const keys = Object.keys(fields);
+    if (keys.length) {
+      this.db.run(
+        `UPDATE users SET ${keys.map((k) => `${k}=?`).join(',')} WHERE id=?`,
+        ...keys.map((k) => fields[k]), userId,
+      );
+    }
+    this.audit(admin, 'users:update', userId, changes);
+    return { ok: true, id: userId, user: this.presentUserFull(userId) };
+  }
+
+  resetUserPassword(admin: AdminInfo, userId: string, body: any = {}) {
+    this.requireUser(userId);
+    const password = requirePassword(body.password);
+    this.db.run('UPDATE users SET password_hash=? WHERE id=?', hashPassword(password), userId);
+    // 审计只记动作与原因，永不记密码
+    this.audit(admin, 'users:reset_password', userId, { reason: body.reason ?? '' });
+    return { ok: true, id: userId };
+  }
+
+  /** 软删前台用户：status='deleted'，数据保留；恢复走 status/update 改回 active */
+  deleteUser(admin: AdminInfo, userId: string, body: any = {}) {
+    const row = this.requireUser(userId);
+    const from = row.status ?? 'active';
+    if (from !== 'deleted') {
+      this.db.run("UPDATE users SET status='deleted' WHERE id=?", userId);
+    }
+    this.audit(admin, 'users:delete', userId, { from, reason: body.reason ?? '' });
+    return { ok: true, id: userId, status: 'deleted' };
+  }
+
+  /* ------------------------------ 系统用户 ------------------------------ */
+
+  private presentSystemUser(row: any) {
+    return {
+      id: row.id,
+      username: row.username,
+      role_code: row.role_code,
+      role_name: row.role_name ?? null,
+      status: row.status ?? 'active',
+      must_change_password: row.must_change_password === 1 || row.must_change_password === true,
+      last_login_at: row.last_login_at ?? null,
+      created_at: row.created_at ?? null,
+    };
+  }
+
+  private systemUserRow(userId: string) {
+    return this.db.get(
+      `SELECT au.*, r.name AS role_name
+       FROM admin_users au LEFT JOIN admin_roles r ON r.code = au.role_code
+       WHERE au.id = ?`,
+      userId,
+    );
+  }
+
+  private requireSystemUser(userId: string) {
+    const row = this.systemUserRow(userId);
+    if (!row) throw new NotFoundException('系统用户不存在');
+    return row;
+  }
+
+  private requireRole(roleCode: unknown): string {
+    const code = String(roleCode ?? '').trim();
+    if (!code) throw new BadRequestException('role_code 必填');
+    if (!this.db.get('SELECT code FROM admin_roles WHERE code=?', code)) {
+      throw new BadRequestException(`角色不存在：${code}`);
+    }
+    return code;
+  }
+
+  private parseSystemUsername(value: unknown): string {
+    const username = String(value ?? '').trim();
+    if (!username || username.length > 64 || /\s/.test(username)) {
+      throw new BadRequestException('用户名不能为空、不能含空格、最多 64 位');
+    }
+    return username;
+  }
+
+  /**
+   * 系统用户安全护栏：不能禁用/删除/降级自己；不能禁用/删除/降级
+   * 最后一个 active super_admin（避免后台无人能进）。
+   * action: disable | delete | downgrade
+   */
+  private guardSystemUser(admin: AdminInfo, row: any, action: 'disable' | 'delete' | 'downgrade') {
+    const label = action === 'disable' ? '禁用' : action === 'delete' ? '删除' : '降级';
+    if (row.id === admin.id) {
+      throw new BadRequestException(`不能${label}自己的账号`);
+    }
+    if (row.role_code === 'super_admin' && (row.status ?? 'active') === 'active') {
+      const n = this.db.get(
+        "SELECT COUNT(*) AS n FROM admin_users WHERE role_code='super_admin' AND COALESCE(status,'active')='active'",
+      )?.n ?? 0;
+      if (n <= 1) {
+        throw new BadRequestException(`不能${label}最后一个超级管理员`);
+      }
+    }
+  }
+
+  listSystemUsers(query: any = {}) {
+    const p = pageParams(query);
+    const clauses: string[] = [];
+    const params: any[] = [];
+    const q = String(query.q ?? '').trim();
+    if (q) {
+      clauses.push("(au.id LIKE ? ESCAPE '\\' OR au.username LIKE ? ESCAPE '\\')");
+      params.push(likeParam(q), likeParam(q));
+    }
+    const status = String(query.status ?? '').trim();
+    if (status === 'all') {
+      // 含已删除
+    } else if (status) {
+      clauses.push("COALESCE(au.status,'active') = ?");
+      params.push(status);
+    } else {
+      clauses.push("COALESCE(au.status,'active') != 'deleted'");
+    }
+    const roleCode = String(query.role_code ?? '').trim();
+    if (roleCode) {
+      clauses.push('au.role_code = ?');
+      params.push(roleCode);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const total = this.db.get(`SELECT COUNT(*) AS n FROM admin_users au ${where}`, ...params)?.n ?? 0;
+    const rows = this.db.all(
+      `SELECT au.*, r.name AS role_name
+       FROM admin_users au LEFT JOIN admin_roles r ON r.code = au.role_code
+       ${where} ORDER BY au.created_at DESC LIMIT ? OFFSET ?`,
+      ...params, p.page_size, p.offset,
+    );
+    const roles = this.db.all(
+      `SELECT code, name, description FROM admin_roles
+       ORDER BY CASE code WHEN 'super_admin' THEN 0 WHEN 'operator' THEN 1 WHEN 'finance' THEN 2 ELSE 3 END, code`,
+    ).map((r) => ({ code: r.code, name: r.name, description: r.description ?? '' }));
+    return { ...paged(rows.map((r) => this.presentSystemUser(r)), total, p), roles };
+  }
+
+  /**
+   * 新建系统用户。admin_users.username 有唯一约束：同名未删除拒绝；
+   * 同名已删除则恢复该行（更新密码/角色/状态，清旧会话）。
+   * must_change_password 未传默认 1（管理员代建，首次登录改密）。
+   */
+  createSystemUser(admin: AdminInfo, body: any = {}) {
+    const username = this.parseSystemUsername(body.username);
+    const password = requirePassword(body.password);
+    const roleCode = this.requireRole(body.role_code);
+    const status = this.parseUserStatus(body.status, 'active');
+    const mustChange = parseBoolFlag(body.must_change_password, true) ? 1 : 0;
+    const existing = this.db.get(
+      'SELECT * FROM admin_users WHERE username = ? COLLATE NOCASE LIMIT 1',
+      username,
+    );
+    if (existing && (existing.status ?? 'active') !== 'deleted') {
+      throw new BadRequestException('该用户名已被使用');
+    }
+    let userId: string;
+    let restored = false;
+    this.db.tx(() => {
+      if (existing) {
+        userId = existing.id;
+        restored = true;
+        this.db.run(
+          `UPDATE admin_users
+           SET username=?, password_hash=?, role_code=?, status=?, must_change_password=?, last_login_at=NULL
+           WHERE id=?`,
+          username, hashPassword(password), roleCode, status, mustChange, userId,
+        );
+        this.db.run('DELETE FROM admin_sessions WHERE admin_id=?', userId);
+      } else {
+        userId = randomUUID();
+        this.db.run(
+          `INSERT INTO admin_users (id,username,password_hash,role_code,status,must_change_password,last_login_at,created_at)
+           VALUES (?,?,?,?,?,?,?,?)`,
+          userId, username, hashPassword(password), roleCode, status, mustChange, null, now(),
+        );
+      }
+    });
+    this.audit(admin, 'system_users:create', userId!, {
+      username, role_code: roleCode, status, must_change_password: mustChange === 1, restored,
+    });
+    return {
+      ok: true, id: userId!, restored,
+      user: this.presentSystemUser(this.requireSystemUser(userId!)),
+    };
+  }
+
+  updateSystemUser(admin: AdminInfo, userId: string, body: any = {}) {
+    const row = this.requireSystemUser(userId);
+    const fields: Record<string, unknown> = {};
+    const changes: Record<string, unknown> = {};
+    if (body.username !== undefined) {
+      const username = this.parseSystemUsername(body.username);
+      const clash = this.db.get(
+        'SELECT id FROM admin_users WHERE username = ? COLLATE NOCASE AND id != ? LIMIT 1',
+        username, userId,
+      );
+      if (clash) throw new BadRequestException('该用户名已被使用');
+      fields.username = username;
+      changes.username = { from: row.username, to: username };
+    }
+    if (body.role_code !== undefined) {
+      const roleCode = this.requireRole(body.role_code);
+      if (roleCode !== row.role_code) {
+        // 降级自己 / 降级最后一个超管拦截（自己改自己角色一律拦截）
+        if (userId === admin.id) throw new BadRequestException('不能修改自己的角色');
+        if (row.role_code === 'super_admin' && roleCode !== 'super_admin') {
+          this.guardSystemUser(admin, row, 'downgrade');
+        }
+      }
+      fields.role_code = roleCode;
+      changes.role_code = { from: row.role_code, to: roleCode };
+    }
+    if (body.status !== undefined) {
+      const status = this.parseUserStatus(body.status, row.status ?? 'active');
+      if (status === 'disabled' && (row.status ?? 'active') !== 'disabled') {
+        this.guardSystemUser(admin, row, 'disable');
+      }
+      fields.status = status;
+      changes.status = { from: row.status ?? 'active', to: status };
+    }
+    if (body.must_change_password !== undefined) {
+      const mustChange = parseBoolFlag(body.must_change_password, false) ? 1 : 0;
+      fields.must_change_password = mustChange;
+      changes.must_change_password = {
+        from: row.must_change_password === 1, to: mustChange === 1,
+      };
+    }
+    const keys = Object.keys(fields);
+    if (keys.length) {
+      this.db.tx(() => {
+        this.db.run(
+          `UPDATE admin_users SET ${keys.map((k) => `${k}=?`).join(',')} WHERE id=?`,
+          ...keys.map((k) => fields[k]), userId,
+        );
+        // 禁用即踢会话，避免重新启用后旧会话复活
+        if (fields.status === 'disabled') {
+          this.db.run('DELETE FROM admin_sessions WHERE admin_id=?', userId);
+        }
+      });
+    }
+    this.audit(admin, 'system_users:update', userId, changes);
+    return { ok: true, id: userId, user: this.presentSystemUser(this.requireSystemUser(userId)) };
+  }
+
+  resetSystemUserPassword(admin: AdminInfo, userId: string, body: any = {}) {
+    this.requireSystemUser(userId);
+    const password = requirePassword(body.password);
+    const mustChange = parseBoolFlag(body.must_change_password, true) ? 1 : 0;
+    this.db.tx(() => {
+      this.db.run(
+        'UPDATE admin_users SET password_hash=?, must_change_password=? WHERE id=?',
+        hashPassword(password), mustChange, userId,
+      );
+      // 重置后踢掉目标旧会话（重置自己时保留当前登录，避免自踢）
+      if (userId !== admin.id) {
+        this.db.run('DELETE FROM admin_sessions WHERE admin_id=?', userId);
+      }
+    });
+    this.audit(admin, 'system_users:reset_password', userId, {
+      must_change_password: mustChange === 1, reason: body.reason ?? '',
+    });
+    return { ok: true, id: userId, must_change_password: mustChange === 1 };
+  }
+
+  setSystemUserStatus(admin: AdminInfo, userId: string, body: any = {}) {
+    const row = this.requireSystemUser(userId);
+    const status = String(body.status ?? '').trim();
+    if (!['active', 'disabled'].includes(status)) {
+      throw new BadRequestException('status 只能是 active / disabled');
+    }
+    if (status === 'disabled' && (row.status ?? 'active') !== 'disabled') {
+      this.guardSystemUser(admin, row, 'disable');
+    }
+    this.db.tx(() => {
+      this.db.run('UPDATE admin_users SET status=? WHERE id=?', status, userId);
+      if (status === 'disabled') {
+        this.db.run('DELETE FROM admin_sessions WHERE admin_id=?', userId);
+      }
+    });
+    this.audit(admin, 'system_users:status', userId, {
+      from: row.status ?? 'active', to: status, reason: body.reason ?? '',
+    });
+    return { ok: true, id: userId, status };
+  }
+
+  /** 软删系统用户：status='deleted' 并清全部会话 */
+  deleteSystemUser(admin: AdminInfo, userId: string, body: any = {}) {
+    const row = this.requireSystemUser(userId);
+    const from = row.status ?? 'active';
+    if (from !== 'deleted') {
+      this.guardSystemUser(admin, row, 'delete');
+      this.db.tx(() => {
+        this.db.run("UPDATE admin_users SET status='deleted' WHERE id=?", userId);
+        this.db.run('DELETE FROM admin_sessions WHERE admin_id=?', userId);
+      });
+    }
+    this.audit(admin, 'system_users:delete', userId, {
+      username: row.username, from, reason: body.reason ?? '',
+    });
+    return { ok: true, id: userId, status: 'deleted' };
   }
 
   /* ------------------------------ 商品 ------------------------------ */
@@ -1268,13 +1724,37 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
 
   /* ------------------------------ 订单 / 流水 ------------------------------ */
 
+  /**
+   * 订单商品映射：建单快照 snapshot_json 优先（事后改套餐不影响存量订单展示），
+   * 快照缺失时 fallback 到 products 表 join 的当前商品信息（product_* 别名列），
+   * 再缺失时按 source 推断 kind、sku 充当名称。info_source 标明信息来源供后台核对。
+   */
   private presentOrder(o: any) {
+    const snapshot = parseJson(o.snapshot_json, {}) as Record<string, any>;
+    const hasSnapshot = Boolean(snapshot.label ?? snapshot.name ?? snapshot.kind);
+    const productKind =
+      snapshot.kind ??
+      o.product_kind_current ??
+      (o.source === 'membership' ? 'membership' : o.source === 'credits_topup' ? 'credits' : null);
+    const product = {
+      sku: snapshot.sku ?? o.sku ?? null,
+      name: snapshot.label ?? snapshot.name ?? o.product_label ?? o.sku ?? null,
+      kind: productKind,
+      credits: snapshot.credits ?? o.credits ?? o.product_credits ?? null,
+      days: snapshot.days ?? o.product_days ?? null,
+      amount_fen: snapshot.amount_fen ?? o.product_amount_fen ?? o.amount_fen ?? null,
+      description: o.product_description ?? '',
+      info_source: hasSnapshot ? 'snapshot' : o.product_label ? 'product' : 'sku',
+    };
     return {
       id: o.id,
       order_no: o.order_no ?? o.id,
       user_id: o.user_id,
       user_email: o.user_email !== undefined ? maskEmail(o.user_email) : undefined,
       sku: o.sku,
+      product,
+      product_name: product.name,
+      product_kind: product.kind,
       source: o.source ?? null,
       type: o.type ?? 'normal',
       amount_fen: o.amount_fen,
@@ -1287,7 +1767,13 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       channel: o.channel ?? null,
       channel_trade_no: o.channel_trade_no ?? null,
       inviter_id: o.inviter_id ?? null,
-      snapshot: parseJson(o.snapshot_json, {}),
+      inviter_email: o.inviter_email !== undefined ? maskEmail(o.inviter_email) : undefined,
+      fulfillment_status: o.fulfilled_at
+        ? 'fulfilled'
+        : ['paid', 'refunding', 'partial_refunded', 'refunded'].includes(o.status)
+          ? 'pending_fulfillment'
+          : 'unfulfilled',
+      snapshot,
       created_at: o.created_at,
       paid_at: o.paid_at ?? null,
       closed_at: o.closed_at ?? null,
@@ -1295,6 +1781,17 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       fulfilled_at: o.fulfilled_at ?? null,
     };
   }
+
+  /** 订单列表/详情共用 join：用户、邀请人、products 当前商品（快照缺失时 fallback） */
+  private static ORDER_FROM =
+    'FROM orders o LEFT JOIN users u ON u.id = o.user_id ' +
+    'LEFT JOIN users inv ON inv.id = o.inviter_id ' +
+    'LEFT JOIN products p ON p.sku = o.sku';
+  private static ORDER_SELECT =
+    'o.*, u.email AS user_email, inv.email AS inviter_email, ' +
+    'p.label AS product_label, p.kind AS product_kind_current, ' +
+    'p.credits AS product_credits, p.days AS product_days, ' +
+    'p.amount_fen AS product_amount_fen, p.description AS product_description';
 
   listOrders(query: any = {}) {
     const p = pageParams(query);
@@ -1311,15 +1808,15 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     const q = String(query.q ?? '').trim();
     if (q) {
       clauses.push(
-        "(o.id LIKE ? ESCAPE '\\' OR o.order_no LIKE ? ESCAPE '\\' OR o.user_id LIKE ? ESCAPE '\\' OR o.sku LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')",
+        "(o.id LIKE ? ESCAPE '\\' OR o.order_no LIKE ? ESCAPE '\\' OR o.user_id LIKE ? ESCAPE '\\' OR o.sku LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' OR p.label LIKE ? ESCAPE '\\')",
       );
-      params.push(likeParam(q), likeParam(q), likeParam(q), likeParam(q), likeParam(q));
+      params.push(likeParam(q), likeParam(q), likeParam(q), likeParam(q), likeParam(q), likeParam(q));
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const from = 'FROM orders o LEFT JOIN users u ON u.id = o.user_id';
+    const from = AdminConsoleService.ORDER_FROM;
     const total = this.db.get(`SELECT COUNT(*) AS n ${from} ${where}`, ...params)?.n ?? 0;
     const rows = this.db.all(
-      `SELECT o.*, u.email AS user_email ${from} ${where}
+      `SELECT ${AdminConsoleService.ORDER_SELECT} ${from} ${where}
        ORDER BY o.created_at DESC LIMIT ? OFFSET ?`,
       ...params, p.page_size, p.offset,
     );
@@ -1328,8 +1825,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
 
   orderDetail(id: string) {
     const row = this.db.get(
-      `SELECT o.*, u.email AS user_email FROM orders o
-       LEFT JOIN users u ON u.id = o.user_id
+      `SELECT ${AdminConsoleService.ORDER_SELECT} ${AdminConsoleService.ORDER_FROM}
        WHERE o.id=? OR o.order_no=?`,
       id, id,
     );
@@ -1404,8 +1900,9 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
        ORDER BY l.created_at DESC LIMIT ? OFFSET ?`,
       ...params, p.page_size, p.offset,
     ).map((r) => ({ ...r, user_email: maskEmail(r.user_email) }));
+    // 类型筛选计数：全量按 kind 聚合（不受当前筛选影响），前端与 LEDGER_KIND_OPTIONS 合并展示
     const kinds = this.db.all(
-      'SELECT kind, COUNT(*) AS n FROM ledger GROUP BY kind ORDER BY n DESC',
+      'SELECT kind, COUNT(*) AS n, COALESCE(SUM(delta),0) AS delta_sum FROM ledger GROUP BY kind ORDER BY n DESC',
     );
     return { ...paged(rows, total, p), kinds };
   }

@@ -62,6 +62,9 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
     duration: typeof m?.duration_s === 'number' ? m.duration_s : null,
     hashtags: Array.isArray(c.topics) ? c.topics.map((t: any) => String(t.name ?? '')).filter(Boolean) : [],
     status: 'new',
+    // 发布时间原样透传（可为 null）：丢掉它，采集的「近 N 天」过滤就无从判断，
+    // 入库还会拿抓取时间冒充发布时间，旧作看起来像新作。
+    published_at: c.published_at ? String(c.published_at) : null,
     fetched_at: String(c.fetched_at ?? new Date().toISOString()),
     ...extra,
   };

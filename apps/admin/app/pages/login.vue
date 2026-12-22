@@ -63,7 +63,7 @@ async function submit() {
           <p v-if="error" class="rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive">{{ error }}</p>
           <Button type="submit" class="w-full" :disabled="busy">{{ busy ? '登录中…' : '登录后台' }}</Button>
           <p class="text-center text-[12px] leading-relaxed text-muted-foreground">
-            首次部署的种子管理员为 admin，初始密码登录后将强制修改。
+            首次部署尚未初始化时，本机打开将自动进入管理员初始化引导。
           </p>
         </form>
       </CardContent>

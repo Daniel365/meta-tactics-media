@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { request, requestJson } from '../common/net';
 import { ConfigService } from '../system/config.service';
+import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { toGatewayPlatform } from './gateway-platform';
 
 /**
@@ -18,10 +19,19 @@ import { toGatewayPlatform } from './gateway-platform';
  * 那套体系，等于只用了一半，而且两套鉴权模型（metadream 的 workspace
  * 与 gateway 的 account/workspace）会搅在一起。
  */
+/** 采集调用方标识：透传给网关做风控归属，避免共用 internal key/IP 限流误伤全站 */
+export interface GatewayCollectCtx {
+  workspaceId?: string;
+  userId?: string;
+}
+
 @Injectable()
 export class GatewayProxyService {
   private readonly logger = new Logger(GatewayProxyService.name);
-  constructor(@Optional() private readonly config?: ConfigService) {}
+  constructor(
+    @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly dynamicConfig?: DynamicConfigService,
+  ) {}
 
   /**
    * 配置读取：ConfigService 优先，但它返回空字符串时不能短路回退。
@@ -39,10 +49,16 @@ export class GatewayProxyService {
   }
 
   private get base() {
-    return this.cfg('GATEWAY_URL', 'http://127.0.0.1:3101/api').replace(/\/$/, '');
+    // 配置中心 gateway.base_url 是现行口径（目录同步/风控同源）；旧 GATEWAY_URL 仅作回退。
+    // 两套配置曾分叉：internal key 只填了配置中心，采集读旧 GATEWAY_KEY 导致 API Key 无效。
+    const fromCenter = this.dynamicConfig?.getString('gateway.base_url')?.trim();
+    if (fromCenter) return fromCenter.replace(/\/$/, '');
+    return this.cfg('GATEWAY_URL', 'http://127.0.0.1:3301/api').replace(/\/$/, '');
   }
 
   private get key() {
+    const fromCenter = this.dynamicConfig?.getString('gateway.api_key')?.trim();
+    if (fromCenter) return fromCenter;
     return this.cfg('GATEWAY_KEY', '');
   }
 
@@ -126,9 +142,9 @@ export class GatewayProxyService {
   }
 
   /** 作品详情（可选端点 /v1/collect/detail，§4）；未上线时会抛错，调用方负责降级 */
-  async detail(platform: string, contentId: string) {
+  async detail(platform: string, contentId: string, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/detail', { platform: p, content_id: contentId });
+    const r = await this.post('/v1/collect/detail', { platform: p, content_id: contentId }, ctx);
     return r?.detail ?? r?.item ?? r ?? null;
   }
 
@@ -144,22 +160,51 @@ export class GatewayProxyService {
     }
   }
 
-  private async post(path: string, payload: any) {
-    const { data } = await requestJson(`${this.base}${path}`, {
+  /**
+   * POST /v1/collect/*：必须透传 X-Workspace-Id / X-User-Id（网关风控契约），
+   * 否则网关只能按共用 internal key / 出口 IP 限流，会误伤全站。
+   * 429 RATE_LIMITED（detail.risk_code=COLLECT_RISK_THROTTLED）转成明确中文提示，
+   * 采集免费、不扣费；错误对象带 status/code/risk_code 供上层识别。
+   */
+  private async post(path: string, payload: any, ctx: GatewayCollectCtx = {}) {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      'X-API-KEY': this.key,
+    };
+    if (ctx.workspaceId) headers['X-Workspace-Id'] = String(ctx.workspaceId);
+    if (ctx.userId) headers['X-User-Id'] = String(ctx.userId);
+    const res = await request(`${this.base}${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'X-API-KEY': this.key },
+      headers,
       body: JSON.stringify(payload),
       timeoutMs: 60_000,
     });
-    // gateway 的错误是 { error: { code, message } }，透出 message 便于排查
-    if (data?.error) throw new Error(`gateway: ${data.error.message ?? data.error.code}`);
+    const text = await res.text();
+    let data: any;
+    try { data = JSON.parse(text || '{}'); } catch { data = { raw: text.slice(0, 400) }; }
+    if (!res.ok || data?.error) {
+      const errObj = data?.error ?? {};
+      const code = String(errObj.code ?? data?.code ?? '');
+      const detail = errObj.detail ?? data?.detail ?? {};
+      const riskCode = String(detail?.risk_code ?? errObj.risk_code ?? data?.risk_code ?? '');
+      const throttled = res.status === 429 || code === 'RATE_LIMITED' || riskCode === 'COLLECT_RISK_THROTTLED';
+      const message = throttled
+        ? '采集被风控限流（429 RATE_LIMITED / COLLECT_RISK_THROTTLED）：采集频率过高，请稍后再试。采集免费，本次不扣费。'
+        : `gateway: ${errObj.message ?? data?.message ?? code ?? `HTTP ${res.status}`}`;
+      const err: any = new Error(message);
+      err.status = res.status;
+      err.code = code || undefined;
+      err.risk_code = riskCode || undefined;
+      err.detail = detail;
+      throw err;
+    }
     return data;
   }
 
   /** 关键词搜索作品。返回归一化后的 ContentItem 数组（见 gateway 的 contracts）。 */
-  async search(platform: string, keyword: string, max: number) {
+  async search(platform: string, keyword: string, max: number, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/search', { platform: p, keyword, max });
+    const r = await this.post('/v1/collect/search', { platform: p, keyword, max }, ctx);
     return { items: r?.items ?? [], failed: r?.failed ?? [], meta: r?.meta };
   }
 
@@ -170,9 +215,9 @@ export class GatewayProxyService {
    * 这条组合接口在 gateway 侧完成「出词 → 逐词搜 → 去重」，
    * 对 metadream 来说语义与原来的 fetchHotBoard 一致。
    */
-  async hotContent(platform: string, max: number, words = 3) {
+  async hotContent(platform: string, max: number, words = 3, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/hot-content', { platform: p, max, words });
+    const r = await this.post('/v1/collect/hot-content', { platform: p, max, words }, ctx);
     return {
       items: r?.items ?? [],
       failed: r?.failed ?? [],
@@ -182,15 +227,15 @@ export class GatewayProxyService {
   }
 
   /** 单条链接解析。 */
-  async url(link: string) {
-    const r = await this.post('/v1/collect/url', { url: link });
+  async url(link: string, ctx: GatewayCollectCtx = {}) {
+    const r = await this.post('/v1/collect/url', { url: link }, ctx);
     return { items: r?.items ?? [], meta: r?.meta };
   }
 
   /** 账号主页。gateway 返回的是判别联合里的 profile 分支。 */
-  async profile(platform: string, id: string) {
+  async profile(platform: string, id: string, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/profile', { platform: p, id });
+    const r = await this.post('/v1/collect/profile', { platform: p, id }, ctx);
     return r?.profile ?? null;
   }
 
@@ -206,9 +251,9 @@ export class GatewayProxyService {
    * paging.unstable_order 为真时列表顺序不稳定，翻页可能重复或漏，
    * 调用方要按 id 自行去重——这里把标记原样透出，不假装是干净分页。
    */
-  async works(platform: string, id: string, max: number, offset = 0) {
+  async works(platform: string, id: string, max: number, offset = 0, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/works', { platform: p, id, max, offset });
+    const r = await this.post('/v1/collect/works', { platform: p, id, max, offset }, ctx);
     return {
       items: r?.items ?? [],
       failed: r?.failed ?? [],
@@ -218,13 +263,13 @@ export class GatewayProxyService {
   }
 
   /** 作品评论。cursor 是上游的不透明续页令牌，第一页不传。 */
-  async comments(platform: string, contentId: string, cursor?: string) {
+  async comments(platform: string, contentId: string, cursor?: string, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
     const r = await this.post('/v1/collect/comments', {
       platform: p,
       content_id: contentId,
       ...(cursor ? { cursor } : {}),
-    });
+    }, ctx);
     return { comments: r?.comments ?? [], cursor: r?.cursor ?? null, meta: r?.meta };
   }
 
@@ -236,9 +281,9 @@ export class GatewayProxyService {
    * 取决于上游收录（实测同一个榜单里有 1 条、3 条、202 条三种）。
    * 条数少通常不是接口坏了，别据此判断通道故障。
    */
-  async hotWorks(platform: string, max: number, words = 3) {
+  async hotWorks(platform: string, max: number, words = 3, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/hot-works-combo', { platform: p, max, words });
+    const r = await this.post('/v1/collect/hot-works-combo', { platform: p, max, words }, ctx);
     return {
       items: r?.items ?? [],
       failed: r?.failed ?? [],

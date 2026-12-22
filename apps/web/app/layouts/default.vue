@@ -137,6 +137,7 @@ const STAGE_MAP: Record<string, string> = {
   '/publish': '复盘',
   '/tasks': '任务与成果',
   '/billing': '会员与积分',
+  '/orders': '我的订单',
   '/referral': '邀请奖励',
   '/settings': '工作台设置',
   '/help': '帮助与产品手册',

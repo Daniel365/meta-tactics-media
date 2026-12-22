@@ -143,6 +143,10 @@ export function usePricingCart(opts: PricingCartOptions) {
     serverQuote.value?.list_credits ?? null);
   const discountCredits = computed(() => serverQuote.value?.discount_credits ?? 0);
   const quotaOffset = computed(() => serverQuote.value?.quota_offset ?? 0);
+  /** 单次封顶（后端权威）：capped 时 line_items 含 cap 负数行 */
+  const capped = computed(() => !!serverQuote.value?.capped);
+  const capCredits = computed(() => serverQuote.value?.cap_credits ?? 0);
+  const capOffset = computed(() => serverQuote.value?.cap_offset ?? 0);
   const freeLines = computed(() => lines.value.filter((l) => l.credits === 0));
   const itemCount = computed(() => visibleItems.value.length);
   /** 前端估算与后端权威不一致（以后端为准，UI 可提示价格已校准） */
@@ -176,7 +180,7 @@ export function usePricingCart(opts: PricingCartOptions) {
   return {
     register, unregister, sync, refresh, schedule,
     items: visibleItems, lines, estimateLines, estimateTotal,
-    total, listTotal, discountCredits, quotaOffset, freeLines,
+    total, listTotal, discountCredits, quotaOffset, capped, capCredits, capOffset, freeLines,
     itemCount, mismatch, serverQuote, loading, error,
   };
 }

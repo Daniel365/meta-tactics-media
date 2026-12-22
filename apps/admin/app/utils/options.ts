@@ -62,6 +62,25 @@ export const SCENE_KIND_ASSET_KINDS: Record<string, string[]> = {
   digital_human: ['digital_human'],
 }
 
+/**
+ * 商品类型：后端 products.kind 只接受 membership / credits；
+ * addon 为历史兼容值，仅列表/Tabs 展示，表单 Select 只取前两项。
+ */
+export const PRODUCT_TYPE_OPTIONS: OptionItem[] = [
+  { label: '会员套餐', value: 'membership', tone: 'default' },
+  { label: '积分充值包', value: 'credits', tone: 'success' },
+  { label: '增值包', value: 'addon', tone: 'secondary' },
+]
+
+/** 权益模板类型：后端 BENEFIT_TYPES（benefit_templates.type） */
+export const BENEFIT_TYPE_OPTIONS: OptionItem[] = [
+  { label: '折扣/固定价', value: 'discount', tone: 'warning' },
+  { label: '赠送积分', value: 'credits_grant', tone: 'success' },
+  { label: '排队优先级', value: 'priority', tone: 'maintenance' },
+  { label: '免费额度', value: 'quota', tone: 'secondary' },
+  { label: '全库供给', value: 'feature_access', tone: 'default' },
+]
+
 /** 网关目录同步状态 */
 export const SYNC_STATUS_OPTIONS: OptionItem[] = [
   { label: '已同步', value: 'synced', tone: 'success' },
@@ -87,4 +106,128 @@ export const VOICE_SOURCE_OPTIONS: OptionItem[] = [
 export const VOICE_ENABLED_OPTIONS: OptionItem[] = [
   { label: '已启用', value: '1', tone: 'success' },
   { label: '已停用', value: '0', tone: 'secondary' },
+]
+
+/**
+ * 订单状态：后端 OrderStatus 状态机
+ * pending -> paid -> refunding -> refunded/partial_refunded；pending -> closed/failed。
+ */
+export const ORDER_STATUS_OPTIONS: OptionItem[] = [
+  { label: '待支付', value: 'pending', tone: 'warning' },
+  { label: '已支付', value: 'paid', tone: 'success' },
+  { label: '退款中', value: 'refunding', tone: 'warning' },
+  { label: '部分退款', value: 'partial_refunded', tone: 'secondary' },
+  { label: '已退款', value: 'refunded', tone: 'secondary' },
+  { label: '已关闭', value: 'closed', tone: 'secondary' },
+  { label: '支付失败', value: 'failed', tone: 'destructive' },
+]
+
+/**
+ * 订单来源（orders.source）：后端建单实际写 membership / credits_topup；
+ * redeem / admin_grant / activity 为表注释预留的兑换/后台赠送/活动来源。
+ */
+export const ORDER_SOURCE_OPTIONS: OptionItem[] = [
+  { label: '会员购买', value: 'membership', tone: 'default' },
+  { label: '积分充值', value: 'credits_topup', tone: 'success' },
+  { label: '兑换码', value: 'redeem', tone: 'secondary' },
+  { label: '后台赠送', value: 'admin_grant', tone: 'warning' },
+  { label: '活动赠送', value: 'activity', tone: 'maintenance' },
+]
+
+/** 订单类型（orders.type）：后端实际写 normal；manual/gift 为表注释预留的补录单/赠送单 */
+export const ORDER_TYPE_OPTIONS: OptionItem[] = [
+  { label: '正常订单', value: 'normal', tone: 'outline' },
+  { label: '补录订单', value: 'manual', tone: 'warning' },
+  { label: '赠送订单', value: 'gift', tone: 'secondary' },
+]
+
+/**
+ * 支付渠道（orders.channel）：后端适配器实际写 wechat / alipay / mock；
+ * balance / redeem 为历史兼容展示值。
+ */
+export const ORDER_CHANNEL_OPTIONS: OptionItem[] = [
+  { label: '微信支付', value: 'wechat', tone: 'success' },
+  { label: '支付宝', value: 'alipay', tone: 'maintenance' },
+  { label: '模拟支付', value: 'mock', tone: 'warning' },
+  { label: '余额', value: 'balance', tone: 'secondary' },
+  { label: '兑换码', value: 'redeem', tone: 'secondary' },
+]
+
+/** 履约状态：后端 presentOrder 按 fulfilled_at + 订单状态派生 fulfillment_status */
+export const ORDER_FULFILLMENT_OPTIONS: OptionItem[] = [
+  { label: '已履约', value: 'fulfilled', tone: 'success' },
+  { label: '待履约', value: 'pending_fulfillment', tone: 'warning' },
+  { label: '未履约', value: 'unfulfilled', tone: 'secondary' },
+]
+
+/**
+ * 积分账本类型（ledger.kind）：后端实际写入值全枚举——
+ * 入账：topup（积分包到账）/ membership（会员套餐到账）/ coupon_redeem（兑换码）/
+ * invite_bonus（邀请奖励，含种子学员福利）/ admin_adjust（后台调账，可正可负）；
+ * 消费：writing / writing_variants / rewrite_variants / video_cover / digital_human /
+ * collection / transcription / ai_review / analysis / knowledge_analysis /
+ * topic_daily / image（charge 的 kind，与 feature_prices feature_key 对齐）；
+ * 退回：refund（任务失败退分 + 订单退款回收积分，共用同一 kind，靠 delta 正负区分）。
+ * purchase/grant/consume/adjust/redeem/expire/bonus 为历史兼容值，仅展示映射。
+ */
+export const LEDGER_KIND_OPTIONS: OptionItem[] = [
+  { label: '积分充值到账', value: 'topup', tone: 'success' },
+  { label: '会员购买到账', value: 'membership', tone: 'default' },
+  { label: '兑换码到账', value: 'coupon_redeem', tone: 'success' },
+  { label: '邀请奖励', value: 'invite_bonus', tone: 'success' },
+  { label: '后台调整', value: 'admin_adjust', tone: 'warning' },
+  { label: '退分/退款回收', value: 'refund', tone: 'secondary' },
+  { label: '写稿消费', value: 'writing', tone: 'outline' },
+  { label: '三版口播消费', value: 'writing_variants', tone: 'outline' },
+  { label: '封面生图消费', value: 'video_cover', tone: 'outline' },
+  { label: '数字人成片消费', value: 'digital_human', tone: 'outline' },
+  { label: '采集（历史消费，现免费）', value: 'collection', tone: 'outline' },
+  { label: '转写消费', value: 'transcription', tone: 'outline' },
+  { label: 'AI 复盘消费', value: 'ai_review', tone: 'outline' },
+  { label: '爆款拆解消费', value: 'analysis', tone: 'outline' },
+  { label: '知识库分析消费', value: 'knowledge_analysis', tone: 'outline' },
+  { label: '今日选题消费', value: 'topic_daily', tone: 'outline' },
+  { label: '长文配图消费', value: 'image', tone: 'outline' },
+  { label: '三版口播消费', value: 'rewrite_variants', tone: 'outline' },
+  { label: '购买到账', value: 'purchase', tone: 'success' },
+  { label: '系统发放', value: 'grant', tone: 'success' },
+  { label: '功能消费', value: 'consume', tone: 'outline' },
+  { label: '管理员调账', value: 'adjust', tone: 'warning' },
+  { label: '兑换码', value: 'redeem', tone: 'success' },
+  { label: '到期清零', value: 'expire', tone: 'destructive' },
+  { label: '活动奖励', value: 'bonus', tone: 'success' },
+]
+
+/** 风控告警等级（risk_alerts.level）：throttle 自动限流，ban_suggest 只告警待确认 */
+export const RISK_LEVEL_OPTIONS: OptionItem[] = [
+  { label: '提醒', value: 'warn', tone: 'warning' },
+  { label: '建议限流（已自动限流）', value: 'throttle', tone: 'maintenance' },
+  { label: '建议封禁（待确认）', value: 'ban_suggest', tone: 'destructive' },
+]
+
+/** 风控告警状态（risk_alerts.status） */
+export const RISK_ALERT_STATUS_OPTIONS: OptionItem[] = [
+  { label: '待处理', value: 'pending', tone: 'warning' },
+  { label: '已处理', value: 'handled', tone: 'success' },
+  { label: '已忽略', value: 'ignored', tone: 'secondary' },
+]
+
+/** 风控处罚类型（risk_punishments.type） */
+export const RISK_PUNISHMENT_TYPE_OPTIONS: OptionItem[] = [
+  { label: '封禁账号', value: 'ban_account', tone: 'destructive' },
+  { label: 'IP 禁止采集', value: 'ip_blacklist', tone: 'destructive' },
+  { label: '账号限流', value: 'throttle_account', tone: 'warning' },
+  { label: 'IP 限流', value: 'throttle_ip', tone: 'warning' },
+]
+
+/** 风控处罚状态（risk_punishments.status） */
+export const RISK_PUNISHMENT_STATUS_OPTIONS: OptionItem[] = [
+  { label: '生效中', value: 'active', tone: 'destructive' },
+  { label: '已解除', value: 'lifted', tone: 'secondary' },
+]
+
+/** 风控信号来源（risk_alerts.source） */
+export const RISK_SOURCE_OPTIONS: OptionItem[] = [
+  { label: '网关拉取', value: 'pull', tone: 'outline' },
+  { label: 'Webhook 推送', value: 'webhook', tone: 'outline' },
 ]

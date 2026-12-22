@@ -136,7 +136,7 @@ export const SEED_FEATURE_PRICES: Record<string, [number, number]> = {
   transcription: [PRICES.transcription, PRICES.transcription],
   analysis: [PRICES.analysis, PRICES.analysis],
   knowledge_analysis: [PRICES.knowledge_analysis, PRICES.knowledge_analysis],
-  collection: [PRICES.collection, PRICES.collection],
+  collection: [0, 0],
   topic_daily: [0, 0],
   image: [PRICES.image, PRICES.image],
 };
@@ -528,6 +528,18 @@ export const ADDON_LABELS: Record<string, string> = {
   priority_queue: '优先队列',
 };
 
+/**
+ * 行项目标签前缀只拼一次：feature_prices.label 种子/后台维护值可能自带
+ * 「增值 · 」（如存量库的「增值 · 字幕」），技能名也可能自带「技能 · 」，
+ * 拼行标签前先剥掉已有前缀（可重复），避免「增值 · 增值 · 字幕」。
+ */
+export function stripLabelPrefix(label: string, prefix: string): string {
+  let out = String(label ?? '').trim();
+  const p = `${prefix} · `;
+  while (out.startsWith(p)) out = out.slice(p.length).trim();
+  return out || String(label ?? '').trim();
+}
+
 export interface QuoteSnapshot {
   feature_key: string;
   unit_price: number | null;
@@ -546,6 +558,10 @@ export interface QuoteSnapshot {
   list_credits: number;
   discount_credits: number;
   quota_offset: number;
+  /** 单次封顶值（credits.single_charge_cap，0=不封顶）与封顶抵扣额 */
+  cap_credits: number;
+  cap_offset: number;
+  capped: boolean;
   quoted_at: string;
 }
 
@@ -562,7 +578,22 @@ export interface DynamicQuote extends Quote {
   list_credits: number;
   discount_credits: number;
   quota_offset: number;
+  cap_credits: number;
+  cap_offset: number;
+  capped: boolean;
   snapshot: QuoteSnapshot;
+}
+
+/** 单次封顶（积分）：读配置中心 credits.single_charge_cap，默认 50，0/负数=不封顶。后端权威，前端传值不采信。 */
+export function singleChargeCap(db: DbLike): number {
+  try {
+    const row = db.get("SELECT value FROM system_configs WHERE key='credits.single_charge_cap'");
+    if (!row) return 50;
+    const n = Number(row.value);
+    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 50;
+  } catch {
+    return 50;
+  }
 }
 
 const KIND_FEATURE: Record<string, string> = {
@@ -622,7 +653,7 @@ export function quoteForUser(
   const memberTag = info.is_member ? '（会员价）' : '';
   switch (kind) {
     case 'rewrite': case 'original': case 'continuation': case 'writing':
-      breakdown = [{ label: `${info.is_member ? '会员写稿' : '单篇写稿'}${memberTag}`, credits: unit }];
+      breakdown = [{ label: `单篇写稿${memberTag}`, credits: unit }];
       break;
     case 'rewrite_variants':
       breakdown = [{ label: '三版口播', credits: unit }];
@@ -649,12 +680,11 @@ export function quoteForUser(
       breakdown = [{ label: `知识库分析 × ${count} 条`, credits: clamp(count * unit, min, max) }];
       break;
     }
-    case 'collection': {
-      const kw = Math.max(1, num(params.keywords, 1));
-      const pf = Math.max(1, num(params.platforms, 1));
-      breakdown = [{ label: `采集 ${kw} 词 × ${pf} 平台`, credits: kw * pf * unit }];
+    case 'collection':
+      // 采集免费（定版硬规则）：不读扣分表、不进购物车收费行；
+      // 后台扣分表 collection 行同步置 0，这里再兜底防改表后误收费
+      breakdown = [];
       break;
-    }
     case 'video_cover':
       breakdown = [{ label: '封面生图 × 1', credits: unit }];
       break;
@@ -727,7 +757,7 @@ export function quoteForUser(
       note = `基础价 +${pct}%`;
     }
     lineItems.push({
-      type: 'skill', key: `skill:${sid}`, label: `技能 · ${name}`,
+      type: 'skill', key: `skill:${sid}`, label: `技能 · ${stripLabelPrefix(name, '技能')}`,
       unit_price: sp.effective_price, quantity: mode === 'per_unit' ? qty : 1,
       unit: '次', credits: creditsLine, mode, note,
     });
@@ -747,7 +777,7 @@ export function quoteForUser(
       if (r?.label) label = String(r.label);
     } catch { /* ignore */ }
     lineItems.push({
-      type: 'addon', key: `addon:${a.key}`, label: `增值 · ${label}`,
+      type: 'addon', key: `addon:${a.key}`, label: `增值 · ${stripLabelPrefix(label, '增值')}`,
       unit_price: ap.effective_price, quantity: perUnit ? qty : 1,
       unit: String(ap.formula?.unit ?? '次'), credits: creditsLine,
       mode: perUnit ? 'per_unit' : 'fixed', note: creditsLine > 0 ? undefined : '免费',
@@ -796,6 +826,20 @@ export function quoteForUser(
     });
     credits = scaled;
   }
+  // 单次封顶（结算最后一步）：超封顶时 cap 行负数抵扣到封顶价；
+  // BYOK 整车免费（credits=0）与每日免费不受影响；0=不封顶
+  const capCredits = singleChargeCap(db);
+  let capOffset = 0;
+  if (capCredits > 0 && credits > capCredits) {
+    capOffset = credits - capCredits;
+    lineItems.push({
+      type: 'cap', key: 'single_charge_cap', label: `单次封顶 ${capCredits} 积分`,
+      unit_price: null, quantity: 1, unit: '', credits: -capOffset,
+      note: `已封顶，原价 ${credits} 积分`,
+    });
+    credits = capCredits;
+  }
+  const capped = capOffset > 0;
   // breakdown 兼容投影：非展示行逐行相加 = 总价
   breakdown = lineItems
     .filter((l) => !l.display_only)
@@ -819,6 +863,9 @@ export function quoteForUser(
     list_credits: listCredits,
     discount_credits: discountCredits,
     quota_offset: quotaOffset,
+    cap_credits: capCredits,
+    cap_offset: capOffset,
+    capped,
     quoted_at: now(),
   };
   return {
@@ -837,6 +884,9 @@ export function quoteForUser(
     list_credits: listCredits,
     discount_credits: discountCredits,
     quota_offset: quotaOffset,
+    cap_credits: capCredits,
+    cap_offset: capOffset,
+    capped,
     snapshot,
   };
 }

@@ -45,41 +45,85 @@
         </div>
       </section>
 
-      <!-- 采集触点（可折叠） -->
-      <CollapsibleModule title="采集触点" description="采集关键词、每平台条数与采集动作" :default-collapsed="true">
-        <div class="grid gap-2">
+      <!--
+        采集规则：与已保存规则一致（打开抽屉回显服务端保存值）。
+        两步分开：先「立即保存采集规则」落库，再「按规则采集」按保存值采集；
+        有未保存修改时采集按钮禁用，避免采的和看到的不是一套。
+      -->
+      <CollapsibleModule title="采集规则" description="关键词、排除词、时间、最低点赞与补充监控要求">
+        <div class="grid gap-2.5" data-testid="collect-rules">
+          <p v-if="channel && channel.configured === false" class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-700" data-testid="collect-channel-warning">
+            采集通道未配置，保存规则后也采不到数据。{{ channel.reason }}
+          </p>
+          <p v-else-if="channel?.reason" class="rounded-lg bg-secondary/50 px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+            {{ channel.reason }}
+          </p>
+          <p class="text-[11px] leading-relaxed text-muted-foreground">
+            采集平台（工作台设置）：{{ platformText || '未配置' }}。每平台最多入库下方条数，按点赞从高到低取。
+          </p>
+          <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
+            采集关键词（逗号分隔，{{ keywordCount }} 个）
+            <textarea
+              v-model="draft.keywords"
+              data-testid="collect-keywords"
+              rows="2"
+              class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-[12.5px] text-foreground"
+              placeholder="例如：AI写作, 自媒体, 口播"
+            />
+          </label>
+          <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
+            排除词（逗号分隔，标题/作者/话题命中即剔除）
+            <Input v-model="draft.exclude" data-testid="collect-exclude" class="h-8 bg-card text-[12.5px]" placeholder="例如：直播, 带货" />
+          </label>
           <div class="flex flex-wrap items-end gap-2">
-            <label class="min-w-[150px] flex-1 text-[10.5px] font-medium text-muted-foreground">
-              采集关键词（逗号分隔）
-              <Input
-                :model-value="filters.keywords"
-                data-testid="collect-keywords"
-                class="mt-1 h-8 bg-card text-[12.5px]"
-                placeholder="逗号分隔采集关键词"
-                @update:model-value="setField('keywords', String($event))"
-              />
+            <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
+              发布时间
+              <select v-model.number="draft.days" data-testid="collect-days" class="h-8 rounded-md border border-border bg-card px-2 text-[12.5px] text-foreground">
+                <option :value="1">近 1 天</option>
+                <option :value="3">近 3 天</option>
+                <option :value="7">近 7 天</option>
+                <option :value="14">近 14 天</option>
+                <option :value="30">近 30 天</option>
+                <option :value="0">不限时间</option>
+              </select>
             </label>
-            <label class="w-20 text-[10.5px] font-medium text-muted-foreground">
+            <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
+              最低点赞
+              <Input v-model.number="draft.min_likes" type="number" min="0" step="100" data-testid="collect-min-likes" class="h-8 w-24 bg-card text-[12.5px]" />
+            </label>
+            <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
               每平台条数
-              <Input
-                :model-value="String(filters.limit)"
-                type="number"
-                min="1"
-                max="50"
-                data-testid="collect-limit"
-                class="mt-1 h-8 bg-card text-[12.5px]"
-                @update:model-value="setField('limit', Math.max(1, Math.min(50, Number($event) || 1)))"
-              />
+              <Input v-model.number="draft.per_platform" type="number" min="1" max="50" data-testid="collect-limit" class="h-8 w-20 bg-card text-[12.5px]" />
             </label>
           </div>
+          <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
+            补充监控要求
+            <textarea
+              v-model="draft.monitor_note"
+              data-testid="collect-monitor-note"
+              rows="2"
+              maxlength="500"
+              class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-[12.5px] text-foreground"
+              placeholder="例如：优先低粉高赞的口播号，避开纯资讯搬运"
+            />
+            <span class="text-[10.5px] font-normal leading-relaxed text-muted-foreground/80">随规则保存，供后续监控与复盘参考；硬过滤只按上面的关键词/排除词/时间/点赞执行。</span>
+          </label>
+          <p v-if="dirty" class="text-[11.5px] text-amber-600" data-testid="collect-dirty">有未保存的修改，先保存再采集。</p>
+          <p v-else-if="rules" class="text-[11.5px] text-muted-foreground">当前显示的是已保存规则，按规则采集将按这套规则执行。</p>
           <div class="flex flex-wrap items-center gap-1.5">
-            <Button size="sm" variant="ghost" class="h-8 border border-border text-[12px]" :disabled="collecting" data-testid="collect-hot" @click="emit('collect', 'hot')">
-              <Zap class="mr-1 h-3 w-3" />热点采集
+            <Button size="sm" variant="outline" class="h-8 text-[12px]" :disabled="saving || collecting" data-testid="collect-save-rules" @click="emitSave">
+              {{ saving ? '保存中…' : '立即保存采集规则' }}
             </Button>
-            <Button size="sm" variant="dark" class="h-8 text-[12px]" :disabled="collecting" data-testid="collect-rules" @click="emit('collect', 'rules')">
+            <Button size="sm" variant="dark" class="h-8 text-[12px]" :disabled="collecting || saving || dirty" data-testid="collect-rules-run" @click="emit('collect', 'rules')">
               {{ collecting ? '采集中…' : '按规则采集' }}
             </Button>
+            <Button size="sm" variant="ghost" class="h-8 border border-border text-[12px]" :disabled="collecting || saving" data-testid="collect-hot" @click="emit('collect', 'hot')">
+              <Zap class="mr-1 h-3 w-3" />热点采集
+            </Button>
           </div>
+          <p v-if="collectStatus" class="rounded-lg bg-secondary/50 px-2.5 py-2 text-[11.5px] leading-relaxed" :class="collectStatus.kind === 'error' ? 'text-destructive' : 'text-muted-foreground'" data-testid="collect-status" aria-live="polite">
+            {{ collectStatus.text }}
+          </p>
         </div>
       </CollapsibleModule>
 
@@ -101,6 +145,15 @@ import type { SourcesChip, SourcesFilterState } from '~/composables/useSourcesFi
 
 type FacetKey = 'topic' | 'source' | 'kind';
 
+interface CollectRulesDraft {
+  keywords: string[];
+  exclude: string[];
+  days: number;
+  min_likes: number;
+  per_platform: number;
+  monitor_note: string;
+}
+
 const props = defineProps<{
   open: boolean;
   filters: SourcesFilterState;
@@ -109,6 +162,11 @@ const props = defineProps<{
   countByPlatform: (key: string) => number;
   countByTaxonomy: (groupKey: FacetKey, itemKey: string) => number;
   collecting?: boolean;
+  saving?: boolean;
+  /** 服务端已保存规则（collect/quote 或 collect/rules 返回）；抽屉回显以它为准 */
+  rules?: any;
+  channel?: any;
+  collectStatus?: { kind: 'info' | 'error' | 'success'; text: string } | null;
 }>();
 
 const emit = defineEmits<{
@@ -117,10 +175,53 @@ const emit = defineEmits<{
   'remove': [chip: SourcesChip];
   'reset': [];
   'collect': [mode: 'rules' | 'hot'];
+  'save-rules': [rules: CollectRulesDraft];
 }>();
 
-/** 采集触点的两个输入框仍写共享 filters（控件主体在 SourcesFilterControls 里） */
-const setField = <K extends keyof SourcesFilterState>(field: K, value: SourcesFilterState[K]) => {
-  emit('update:filters', { ...props.filters, [field]: value });
+const splitWords = (v: string) => v.split(/[,，\n]/).map((x) => x.trim()).filter(Boolean);
+const draft = reactive({
+  keywords: '',
+  exclude: '',
+  days: 7,
+  min_likes: 1000,
+  per_platform: 10,
+  monitor_note: '',
+});
+
+/** 把已保存规则回填进草稿；只在打开抽屉或服务端规则变化且无未保存修改时调用 */
+const applySaved = () => {
+  const r = props.rules;
+  if (!r) return;
+  draft.keywords = (r.keywords ?? []).join(', ');
+  draft.exclude = (r.exclude ?? []).join(', ');
+  draft.days = Number(r.days ?? 7);
+  draft.min_likes = Number(r.min_likes ?? r.low_fans_min_likes ?? 1000);
+  draft.per_platform = Number(r.per_platform ?? 10);
+  draft.monitor_note = String(r.monitor_note ?? '');
 };
+applySaved();
+watch(() => props.open, (open) => { if (open) applySaved(); });
+watch(() => props.rules, () => { if (!dirty.value) applySaved(); });
+
+const keywordCount = computed(() => splitWords(draft.keywords).length);
+const platformText = computed(() => (props.rules?.platforms ?? []).join('、'));
+const dirty = computed(() => {
+  const r = props.rules;
+  if (!r) return true;
+  return splitWords(draft.keywords).join(',') !== (r.keywords ?? []).join(',')
+    || splitWords(draft.exclude).join(',') !== (r.exclude ?? []).join(',')
+    || Number(draft.days) !== Number(r.days ?? 7)
+    || Number(draft.min_likes) !== Number(r.min_likes ?? r.low_fans_min_likes ?? 1000)
+    || Number(draft.per_platform) !== Number(r.per_platform ?? 10)
+    || draft.monitor_note.trim() !== String(r.monitor_note ?? '').trim();
+});
+
+const emitSave = () => emit('save-rules', {
+  keywords: splitWords(draft.keywords),
+  exclude: splitWords(draft.exclude),
+  days: Number(draft.days) || 0,
+  min_likes: Math.max(0, Number(draft.min_likes) || 0),
+  per_platform: Math.max(1, Math.min(50, Number(draft.per_platform) || 10)),
+  monitor_note: draft.monitor_note.trim(),
+});
 </script>

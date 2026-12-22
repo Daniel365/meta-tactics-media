@@ -8,9 +8,10 @@
     - trigger：只读触发按钮（顶栏入口），点击 emit('activate') 打开全局弹窗；
     - 默认：受控输入框，v-model + 回车 emit('submit')，有值时显示清除按钮。
 
-    语音（可选）：voice=true 时在框内右侧显示一个默认关闭的语音开关；
-    点开后才渲染 VoiceInput 麦克风，长按说话把转写文本写回 v-model。
-    默认 voice=false，其余搜索框（素材库/来源抽屉）不提供语音入口。
+    可选能力都由调用方"打开"才出现，不打开就完全不渲染（像清空按钮那样按需出现）：
+    - 清空：modelValue 有值时才显示 X，一键清空；
+    - 语音：voice=true 时才渲染 VoiceInput 麦克风，点按说话把转写文本写回 v-model。
+    默认 voice=false，框内没有任何麦克风/静音图标；仅全局搜索弹窗传 voice。
   -->
   <button
     v-if="trigger"
@@ -65,46 +66,22 @@
       <X class="h-3.5 w-3.5" />
     </button>
 
-    <!-- 语音入口：默认关闭，点 MicOff 开启后才挂载 VoiceInput；关闭弹窗时随组件卸载自动复位 -->
-    <template v-if="voice && !trigger">
-      <button
-        v-if="!voiceOn"
-        type="button"
-        class="grid h-6 w-6 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        aria-label="开启语音输入"
-        title="开启语音输入"
-        data-testid="search-voice-toggle-on"
-        @click="voiceOn = true"
-      >
-        <MicOff class="h-3.5 w-3.5" />
-      </button>
-      <template v-else>
-        <VoiceInput
-          v-model="modelValueProxy"
-          test-id="input-voice-btn"
-          trigger="tap-toggle"
-          insert-mode="replace"
-          anchor="input"
-          aria-label="语音搜索"
-        />
-        <button
-          type="button"
-          class="grid h-6 w-6 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-          aria-label="关闭语音输入"
-          title="关闭语音输入"
-          data-testid="search-voice-toggle-off"
-          @click="voiceOn = false"
-        >
-          <MicOff class="h-3.5 w-3.5" />
-        </button>
-      </template>
-    </template>
+    <!-- 语音入口：voice=true（调用方打开功能）才渲染麦克风；默认不渲染，无任何静音图标 -->
+    <VoiceInput
+      v-if="voice && !trigger"
+      v-model="modelValueProxy"
+      test-id="input-voice-btn"
+      trigger="tap-toggle"
+      insert-mode="replace"
+      anchor="input"
+      aria-label="语音搜索"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useAttrs, useTemplateRef } from 'vue';
-import { MicOff, Search, X } from 'lucide-vue-next';
+import { Search, X } from 'lucide-vue-next';
 import VoiceInput from '~/components/ui/VoiceInput.vue';
 import { cn } from '~/lib/utils';
 
@@ -119,8 +96,8 @@ const props = withDefaults(
     autofocus?: boolean;
     trigger?: boolean;
     shortcut?: string;
-    /** 是否在框内提供语音入口（默认关闭，点开关后才启用 VoiceInput） */
-    voice?: boolean;
+     /** 是否渲染语音按钮（默认 false；打开才渲染麦克风，关闭则框内无任何语音图标） */
+     voice?: boolean;
   }>(),
   { modelValue: '', size: 'md', trigger: false },
 );
@@ -132,7 +109,6 @@ const emit = defineEmits<{
 
 const attrs = useAttrs();
 const inputEl = useTemplateRef<HTMLInputElement>('inputEl');
-const voiceOn = ref(false);
 
 /** VoiceInput v-model 代理：转写文本整段写回外部 modelValue */
 const modelValueProxy = computed({

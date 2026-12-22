@@ -18,9 +18,11 @@ export const TO_GATEWAY: Partial<Record<Platform, string>> = {
   zhihu: 'zhihu',
 
   // 别名：同一个东西两边叫法不同
-  wechat_mp: 'gongzhonghao',        // 微信公众号
+  wechat_mp: 'gongzhonghao',        // 微信公众号（旧键）
+  wechat: 'gongzhonghao',           // 微信公众号（catalog 现行键，templates 里写的就是它）
   wechat_channels: 'shipinhao',     // 视频号
-  twitter: 'x',                     // X（原 Twitter）
+  twitter: 'x',                     // X（旧键）
+  x: 'x',                           // X（catalog 现行键）
 
   // youtube 之前这里写着「gateway 暂不支持」——那句话已经过时了。
   // gateway 侧 youtube 接了 search / url / comments，但能不能跑起来还取决于

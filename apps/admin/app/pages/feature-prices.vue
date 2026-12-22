@@ -15,6 +15,7 @@ const loading = ref(true)
 const error = ref('')
 const items = ref<Row[]>([])
 const skills = ref<any[]>([])
+const capConfigItems = ref<any[]>([])
 
 const baseItems = computed(() => items.value.filter((f) => !String(f.key).startsWith('skill:') && !String(f.key).startsWith('addon:')))
 const addonItems = computed(() => items.value.filter((f) => String(f.key).startsWith('addon:')))
@@ -43,6 +44,12 @@ async function load() {
       const data = await api.get('/skill-center', { silent: true })
       skills.value = data?.skills ?? []
     } catch { skills.value = [] }
+    try {
+      const data = await api.get('/configs', { silent: true })
+      capConfigItems.value = (data?.groups ?? [])
+        .flatMap((g: any) => g.items ?? [])
+        .filter((i: any) => i.key === 'credits.single_charge_cap')
+    } catch { capConfigItems.value = [] }
   } catch (e: any) {
     error.value = e?.status === 403 ? '无权限查看功能定价' : (e?.message ?? '加载失败')
   } finally {
@@ -151,6 +158,13 @@ async function submitEdit() {
             </TableRow>
           </TableBody>
         </Table>
+      </CardContent>
+    </Card>
+
+    <Card v-if="capConfigItems.length">
+      <CardContent class="grid gap-3 pt-4">
+        <p class="text-sm font-medium">单次封顶 <span class="text-[12px] font-normal text-muted-foreground">购物车总价超过封顶时 cap 行抵扣到封顶价，后端权威重算；0 = 不封顶（默认 50）</span></p>
+        <ConfigEditor :items="capConfigItems" @saved="load" />
       </CardContent>
     </Card>
 

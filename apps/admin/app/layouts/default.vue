@@ -2,7 +2,7 @@
 import {
   Blocks, BookOpen, BookOpenText, Boxes, ChevronDown, Circle, Cpu, CreditCard, Gift, HardDrive, KeyRound, LayoutDashboard, ListTodo,
   LogOut, Megaphone, Menu, Mic, Package, PanelLeftClose, PanelLeftOpen, Receipt,
-  ScrollText, Search, Settings2, Share2, ShieldAlert, ShieldCheck, Sparkles, Tags, Ticket, Users, Wrench, X,
+  ScrollText, Search, Settings2, Share2, ShieldAlert, ShieldCheck, Sparkles, Tags, Ticket, UserCog, Users, Wrench, X,
 } from 'lucide-vue-next'
 import { navContext, navFromMenus, navFromPermissions } from '~/utils/nav'
 import { toPaged } from '~/utils/format'
@@ -13,7 +13,7 @@ const api = useAdminApi()
 const { confirm } = useConfirm()
 
 const ICONS: Record<string, any> = {
-  LayoutDashboard, Users, Package, Gift, Tags, Receipt, BookOpen, Share2,
+  LayoutDashboard, Users, UserCog, Package, Gift, Tags, Receipt, BookOpen, Share2,
   CreditCard, Ticket, Megaphone, Boxes, ShieldCheck, Settings2, ScrollText, Circle,
   Cpu, Sparkles, Wrench, Blocks, ListTodo, Mic, ShieldAlert, BookOpenText, HardDrive,
 }
@@ -50,6 +50,7 @@ watch(mobileOpen, (open) => {
 /* ---- 待办徽标：只接真实计数，拿不到就不显示（不假装） ----
  * /user-assets ← GET /user-assets?status=pending&page=1&page_size=1 的 total（待审核资产）
  * /referral    ← GET /referral/settlements 中 status∈pending/draft/created 的批次数（待审核结算）
+ * /risk-alerts ← GET /risk/alerts?status=pending&page=1&page_size=1 的 total（未处理风控告警）
  * 仅当该页在当前角色菜单里才请求；失败/无权限静默隐藏。 */
 interface TodoBadge { count: number; label: string }
 const badges = ref<Record<string, TodoBadge>>({})
@@ -73,6 +74,15 @@ async function fetchBadges() {
         const n = items.filter((s: any) => ['pending', 'draft', 'created'].includes(String(s.status))).length
         if (n > 0) next['/referral'] = { count: n, label: `${n} 个结算批次待审核` }
       } catch { /* 同上 */ }
+    })())
+  }
+  if (paths.has('/risk-alerts')) {
+    jobs.push((async () => {
+      try {
+        const data = await api.get('/risk/alerts?status=pending&page=1&page_size=1', { silent: true })
+        const total = toPaged(data, 1, 1).total
+        if (total > 0) next['/risk-alerts'] = { count: total, label: `${total} 条风控告警待处理` }
+      } catch { /* 无权限/接口未上线：不显示 */ }
     })())
   }
   await Promise.all(jobs)

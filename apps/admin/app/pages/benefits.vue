@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Plus, RefreshCw } from 'lucide-vue-next'
-import { fmtDate, num, pick, shortId, toPaged } from '~/utils/format'
+import { boolLabel, fmtDate, isTruthy, pick, shortId, toPaged } from '~/utils/format'
+import { BENEFIT_TYPE_OPTIONS } from '~/utils/options'
 import type { Row } from '~/types/admin'
 
 /**
@@ -20,7 +21,9 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    items.value = toPaged(await api.get('/benefits', { silent: true })).items
+    // GET /benefits 返回 { types, templates, bindings }，模板在 templates 里
+    const data = await api.get('/benefits', { silent: true })
+    items.value = Array.isArray(data?.templates) ? data.templates : toPaged(data).items
   } catch (e: any) {
     error.value = e?.status === 403 ? '无权限查看权益模板' : (e?.message ?? '加载失败')
   } finally {
@@ -33,37 +36,63 @@ async function load() {
 }
 onMounted(load)
 
+/* 状态呈现：enabled + latest_version → 已停用 / 已发布 / 未发布 */
+const isEnabled = (b: Row) => isTruthy(pick(b, ['enabled'], true))
+const latestVersion = (b: Row): number | null => {
+  const v = b.latest_version?.version ?? pick(b, ['current_version', 'version'], null)
+  return v === null || v === undefined || v === '' ? null : Number(v)
+}
+function benefitStatus(b: Row): { label: string, variant: 'success' | 'warning' | 'secondary' } {
+  if (!isEnabled(b)) return { label: '已停用', variant: 'secondary' }
+  return latestVersion(b) ? { label: '已发布', variant: 'success' } : { label: '未发布', variant: 'warning' }
+}
+const boundSkus = (b: Row): string[] =>
+  Array.isArray(b.bound_product_skus) ? b.bound_product_skus.map(String) : []
+
 /* 新建 / 编辑 */
 const formOpen = ref(false)
 const editingId = ref<string | null>(null)
 const busy = ref(false)
-const form = reactive({ name: '', code: '', description: '', content: '{\n  "discount_rate": 0.5,\n  "grant_credits": 0\n}' })
+const form = reactive({ name: '', code: '', type: 'discount', description: '', enabled: true, content: '{\n  "discount_rate": 0.5,\n  "grant_credits": 0\n}' })
 function openCreate() {
   editingId.value = null
-  Object.assign(form, { name: '', code: '', description: '', content: '{\n  "discount_rate": 0.5,\n  "grant_credits": 0\n}' })
+  Object.assign(form, { name: '', code: '', type: 'discount', description: '', enabled: true, content: '{\n  "discount_rate": 0.5,\n  "grant_credits": 0\n}' })
   formOpen.value = true
 }
 function openEdit(row: Row) {
   editingId.value = String(row.id)
-  const content = pick(row, ['content', 'config', 'rules', 'payload'], {})
+  // 后端模板配置字段是 config（对象），优先回填它
+  const content = pick(row, ['config', 'content', 'rules', 'payload'], {})
   Object.assign(form, {
     name: String(pick(row, ['name', 'label', 'title'])),
     code: String(pick(row, ['code', 'key'])),
+    type: String(pick(row, ['type'], 'discount')),
     description: String(pick(row, ['description', 'desc'])),
+    enabled: isEnabled(row),
     content: typeof content === 'string' ? content : JSON.stringify(content, null, 2),
   })
   formOpen.value = true
 }
 async function submitForm() {
   if (!form.name.trim()) { toast.error('模板名称必填'); return }
-  let content: unknown
+  if (!editingId.value && !form.code.trim()) { toast.error('新建模板编码必填（小写字母开头）'); return }
+  let config: unknown
   try {
-    content = JSON.parse(form.content || '{}')
+    config = JSON.parse(form.content || '{}')
   } catch {
-    toast.error('权益内容不是合法 JSON')
+    toast.error('权益配置不是合法 JSON')
     return
   }
-  const payload = { name: form.name.trim(), code: form.code.trim() || undefined, description: form.description.trim(), content }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) { toast.error('权益配置必须是 JSON 对象'); return }
+  const payload: Row = {
+    name: form.name.trim(),
+    type: form.type,
+    description: form.description.trim(),
+    enabled: form.enabled,
+    config,
+  }
+  // code 是稳定标识，后端不允许改名：仅新建时提交
+  if (!editingId.value) payload.code = form.code.trim()
   const ok = await confirm({
     title: editingId.value ? '保存权益模板？' : '新建权益模板？',
     desc: '保存只更新草稿内容，需点击「发布」才生成新版本并对后续发放生效。',
@@ -76,7 +105,7 @@ async function submitForm() {
     else await api.post('/benefits', payload)
     toast.success('模板已保存（草稿）')
     formOpen.value = false
-    load()
+    await load()
   } finally {
     busy.value = false
   }
@@ -91,7 +120,7 @@ async function publish(row: Row) {
   if (!ok) return
   const res = await api.post(`/benefits/${encodeURIComponent(row.id)}/publish`, {})
   toast.success('已发布', res?.version ? `新版本 v${res.version}` : undefined)
-  load()
+  await load()
 }
 
 /* 版本历史 / 回滚 */
@@ -126,7 +155,7 @@ async function rollback(v: Row) {
   await api.post(`/benefits/${encodeURIComponent(versionsTarget.value.id)}/rollback`, { version, reason })
   toast.success(`已回滚到 v${version} 内容`)
   versionsOpen.value = false
-  load()
+  await load()
 }
 
 /* 绑定矩阵（简化版）：行=权益模板，列=商品，勾选即绑定 */
@@ -142,6 +171,11 @@ async function toggleMatrix(benefit: Row, product: Row) {
   try {
     await api.put(`/products/${encodeURIComponent(product.sku)}/benefits`, { benefit_ids: next })
     product.benefit_ids = next
+    // 同步模板行的 bound_product_skus，让「绑定商品数」即时更新
+    const bound = boundSkus(benefit)
+    benefit.bound_product_skus = next.includes(String(benefit.id))
+      ? [...new Set([...bound, String(product.sku)])]
+      : bound.filter((sku) => sku !== String(product.sku))
     toast.success('绑定已更新', `${product.sku} ↔ ${pick(benefit, ['name', 'id'])}`)
   } finally {
     matrixBusy.value = ''
@@ -164,7 +198,7 @@ async function toggleMatrix(benefit: Row, product: Row) {
         <Table v-if="!loading && !error && items.length">
           <TableHeader>
             <TableRow>
-              <TableHead>模板</TableHead><TableHead>编码</TableHead><TableHead>状态</TableHead>
+              <TableHead>模板</TableHead><TableHead>编码</TableHead><TableHead>类型</TableHead><TableHead>状态</TableHead>
               <TableHead>当前版本</TableHead><TableHead>绑定商品数</TableHead><TableHead>更新时间</TableHead>
               <TableHead class="text-right">操作</TableHead>
             </TableRow>
@@ -176,9 +210,16 @@ async function toggleMatrix(benefit: Row, product: Row) {
                 <p class="max-w-64 truncate text-[12px] text-muted-foreground">{{ pick(b, ['description', 'desc'], shortId(b.id, 16)) }}</p>
               </TableCell>
               <TableCell class="font-mono text-[12px]">{{ pick(b, ['code', 'key'], '—') }}</TableCell>
-              <TableCell><StatusBadge :value="b.status ?? 'draft'" /></TableCell>
-              <TableCell>{{ pick(b, ['current_version', 'version'], '—') ? `v${pick(b, ['current_version', 'version'])}` : '未发布' }}</TableCell>
-              <TableCell>{{ num(pick(b, ['product_count', 'bound_products'])) }}</TableCell>
+              <TableCell><OptionLabel :options="BENEFIT_TYPE_OPTIONS" :value="b.type" badge /></TableCell>
+              <TableCell><Badge :variant="benefitStatus(b).variant">{{ benefitStatus(b).label }}</Badge></TableCell>
+              <TableCell>
+                <template v-if="latestVersion(b)">
+                  v{{ latestVersion(b) }}
+                  <span v-if="b.latest_version?.published_at" class="block text-[11px] text-muted-foreground">{{ fmtDate(b.latest_version.published_at) }}</span>
+                </template>
+                <span v-else class="text-muted-foreground">未发布</span>
+              </TableCell>
+              <TableCell :title="boundSkus(b).join('、') || undefined">{{ boundSkus(b).length }}</TableCell>
               <TableCell class="text-muted-foreground">{{ fmtDate(b.updated_at ?? b.created_at) }}</TableCell>
               <TableCell>
                 <div class="flex justify-end gap-1">
@@ -204,7 +245,7 @@ async function toggleMatrix(benefit: Row, product: Row) {
             <TableRow>
               <TableHead>权益模板 \ 商品</TableHead>
               <TableHead v-for="p in products" :key="String(p.sku)" class="text-center">
-                {{ pick(p, ['name', 'label'], String(p.sku)) }}
+                {{ pick(p, ['label', 'name'], String(p.sku)) }}
                 <span class="block font-mono text-[10px] font-normal">{{ p.sku }}</span>
               </TableHead>
             </TableRow>
@@ -216,7 +257,7 @@ async function toggleMatrix(benefit: Row, product: Row) {
                 <Checkbox
                   :model-value="isBound(b, p)"
                   :disabled="matrixBusy === `${b.id}:${p.sku}`"
-                  :aria-label="`${pick(b, ['name', 'label'], String(b.id))} 绑定到 ${pick(p, ['name', 'label'], String(p.sku))}`"
+                  :aria-label="`${pick(b, ['name', 'label'], String(b.id))} 绑定到 ${pick(p, ['label', 'name'], String(p.sku))}`"
                   @update:model-value="toggleMatrix(b, p)"
                 />
               </TableCell>
@@ -234,8 +275,16 @@ async function toggleMatrix(benefit: Row, product: Row) {
             <Input v-model="form.name" placeholder="如 会员五折写稿" />
           </div>
           <div class="grid gap-2">
-            <Label>编码（可选）</Label>
-            <Input v-model="form.code" placeholder="如 member_discount" />
+            <Label required>编码{{ editingId ? '（不可改）' : '' }}</Label>
+            <Input v-model="form.code" :disabled="!!editingId" placeholder="如 member_discount" />
+          </div>
+          <div class="grid gap-2">
+            <Label>类型</Label>
+            <Select v-model="form.type" :options="BENEFIT_TYPE_OPTIONS" />
+          </div>
+          <div class="flex items-center gap-2 pt-6">
+            <Switch v-model="form.enabled" />
+            <span class="text-sm">启用（{{ boolLabel(form.enabled) }}）</span>
           </div>
         </div>
         <div class="grid gap-2">
@@ -243,7 +292,7 @@ async function toggleMatrix(benefit: Row, product: Row) {
           <Input v-model="form.description" placeholder="权益说明" />
         </div>
         <div class="grid gap-2">
-          <Label required>权益内容（JSON）</Label>
+          <Label required>权益配置 config（JSON）</Label>
           <Textarea v-model="form.content" :rows="8" class="font-mono text-[12.5px]" />
           <p class="text-[12px] text-muted-foreground">字段以实际权益引擎为准，如 discount_rate（折扣）、grant_credits（发放积分）等。</p>
         </div>
@@ -265,7 +314,7 @@ async function toggleMatrix(benefit: Row, product: Row) {
           <TableRow v-for="v in versions" :key="String(v.id ?? v.version)">
             <TableCell class="font-medium">v{{ pick(v, ['version', 'id']) }}</TableCell>
             <TableCell>{{ pick(v, ['published_by', 'created_by', 'updated_by'], '—') }}</TableCell>
-            <TableCell class="text-muted-foreground">{{ fmtDate(v.created_at ?? v.published_at) }}</TableCell>
+            <TableCell class="text-muted-foreground">{{ fmtDate(v.published_at ?? v.created_at) }}</TableCell>
             <TableCell class="max-w-48 truncate text-muted-foreground">{{ pick(v, ['reason', 'note', 'remark'], '—') }}</TableCell>
             <TableCell class="text-right">
               <Button variant="ghost" size="sm" @click="rollback(v)">回滚到此版</Button>

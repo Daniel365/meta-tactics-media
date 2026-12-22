@@ -11,7 +11,7 @@ import { StorageService, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '../storage/stor
 import { PRICES, MEMBER_PRICE, MEMBER_DIGITAL_HUMAN_PRICE, isMember } from '../common/pricing';
 import {
   EntitlementError, consumeQuota, evaluateBenefitsCore, quoteForUser,
-  redeemCouponCore, refundQuota,
+  parseJsonSafe, redeemCouponCore, refundQuota,
 } from '../common/entitlements';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { ReferralService } from '../referral/referral.service';
@@ -21,6 +21,16 @@ import { randomUUID, randomBytes } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
+const DEFAULT_CREDIT_PERKS = [
+  '积分长期有效，不过期',
+  '可与会员权益叠加使用',
+  '平台原因失败自动退回积分',
+];
+const DEFAULT_DISPLAY_RULES = [
+  '会员写稿 2 积分/篇，非会员 4 积分/篇',
+  '公众号深度长文正文 2 积分/篇，配图按张计费',
+  '实际动态配图张数计费，平台原因失败自动退分',
+];
 
 export type OrderStatus =
   | 'pending'
@@ -135,6 +145,8 @@ export class BillingService implements OnModuleInit {
     const member = bal.member_sku
       ? { sku: bal.member_sku, label: memberProduct?.label ?? bal.member_sku, expires_at: bal.member_expires_at, active: memberActive }
       : null;
+    const creditPerks = this.configStringArray('billing.credit_perks', DEFAULT_CREDIT_PERKS);
+    const displayRules = this.configStringArray('billing.display_rules', DEFAULT_DISPLAY_RULES);
     const products = this.db
       .all('SELECT * FROM products WHERE enabled = 1 ORDER BY sort_order')
       .map((p) => ({
@@ -148,6 +160,10 @@ export class BillingService implements OnModuleInit {
         sort_order: p.sort_order,
         badge: p.badge,
         highlight: !!p.highlight,
+        benefits: this.productBenefits(p.sku),
+        description: p.description || '',
+        original_amount: p.original_amount_fen || null,
+        credit_perks: p.kind === 'credits' ? creditPerks : [],
       }));
     const ledger = this.ledger(userId, undefined, workspaceId).slice(0, 50);
     const channels = this.payment?.availableChannels() ?? (this.mockPaymentEnabled() ? [{ channel: 'mock', label: '开发模拟支付（开发模式）' }] : []);
@@ -173,6 +189,8 @@ export class BillingService implements OnModuleInit {
         digital_human: benefits.prices.digital_human?.member_price ?? MEMBER_DIGITAL_HUMAN_PRICE,
       },
       feature_prices: benefits.prices,
+      feature_price_rows: this.featurePriceRows(),
+      display_rules: displayRules,
       feature_access: benefits.feature_access,
       quotas: benefits.quotas,
       daily_quota: benefits.daily_quota,
@@ -198,6 +216,139 @@ export class BillingService implements OnModuleInit {
   }
 
   /* ---------------- 权益 / 额度 / 兑换码 ---------------- */
+
+  /** 商品权益展示：product_benefits JOIN benefit_templates，按绑定顺序生成中文文案 */
+  private productBenefits(productSku: string): Array<{
+    code: string;
+    name: string;
+    type: string;
+    value_kind: string;
+    display_text: string;
+    sort_order: number;
+  }> {
+    try {
+      const rows = this.db.all<any>(
+        `SELECT t.code, t.name, t.type, t.value_kind, t.config_json, pb.sort_order
+         FROM product_benefits pb
+         JOIN benefit_templates t ON t.id = pb.benefit_id
+         WHERE pb.product_sku = ? AND t.enabled = 1
+         ORDER BY pb.sort_order, t.sort_order`,
+        productSku,
+      );
+      if (!rows?.length) return [];
+      const featurePrices = this.displayFeaturePrices();
+      return rows.map((row) => ({
+        code: row.code,
+        name: row.name,
+        type: row.type,
+        value_kind: row.value_kind,
+        display_text: this.benefitDisplayText(
+          row.name,
+          row.type,
+          row.value_kind,
+          parseJsonSafe<Record<string, any>>(row.config_json, {}),
+          featurePrices,
+        ),
+        sort_order: row.sort_order ?? 0,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** 展示用 feature_prices 标签与单位（与权益求值互不干扰） */
+  private displayFeaturePrices(): Record<string, { label: string; unit: string }> {
+    const out: Record<string, { label: string; unit: string }> = {};
+    try {
+      for (const row of this.db.all<any>('SELECT feature_key, label, unit FROM feature_prices WHERE enabled = 1')) {
+        out[row.feature_key] = { label: row.label ?? row.feature_key, unit: row.unit ?? '' };
+      }
+    } catch { /* 表未就绪时按原值兜底 */ }
+    return out;
+  }
+
+  /** 计费标准表格用：扣分表全量行（含标签/单位/排序/是否展示），后台改价即时生效 */
+  private featurePriceRows(): Array<{
+    feature_key: string;
+    label: string;
+    base_price: number;
+    member_price: number;
+    unit: string;
+    show_in_table: boolean;
+    sort_order: number;
+    enabled: boolean;
+  }> {
+    try {
+      const rows = this.db.all<any>('SELECT * FROM feature_prices ORDER BY sort_order, feature_key');
+      return (rows ?? []).map((r) => ({
+        feature_key: r.feature_key,
+        label: r.label ?? r.feature_key,
+        base_price: r.base_price ?? 0,
+        member_price: r.member_price ?? r.base_price ?? 0,
+        unit: r.unit ?? '次',
+        show_in_table: r.show_in_table !== 0,
+        sort_order: r.sort_order ?? 0,
+        enabled: r.enabled !== 0,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** 权益 config → 人读文案；未知类型回落到模板名 */
+  private benefitDisplayText(
+    name: string,
+    type: string,
+    value_kind: string,
+    config: Record<string, any>,
+    featurePrices: Record<string, { label?: string; unit?: string }>,
+  ): string {
+    void type;
+    const cfg = config ?? {};
+    switch (value_kind) {
+      case 'fixed_price': {
+        const key = String(cfg.feature_key ?? '');
+        const price = Number(cfg.price ?? 0);
+        const label = featurePrices[key]?.label || key || name;
+        const unit = featurePrices[key]?.unit ?? '';
+        return `${label} ${Number.isFinite(price) ? price : 0} 积分${unit ? `/${unit}` : ''}`;
+      }
+      case 'level':
+        return `优先排队（等级 ${cfg.level ?? 1}）`;
+      case 'full_library': {
+        const key = String(cfg.feature_key ?? '');
+        const labels: Record<string, string> = {
+          digital_human: '数字人',
+          voice: '音色',
+          custom_assets: '自加数字人/音色资产',
+        };
+        return `${labels[key] || key || name}全库可用`;
+      }
+      case 'monthly_quota': {
+        const key = String(cfg.quota_key ?? '');
+        const quotaLabels: Record<string, string> = {
+          digital_human_minutes: '数字人生成',
+          tts_chars: 'TTS 字数',
+        };
+        const unitLabels: Record<string, string> = { minutes: '分钟', chars: '字' };
+        const unit = String(cfg.unit ?? '');
+        return `${quotaLabels[key] || key || name} 每月 ${cfg.monthly_limit ?? 0} ${unitLabels[unit] || unit}`.trim();
+      }
+      default:
+        return name;
+    }
+  }
+
+  /** 读 JSON string[] 动态配置；未配置或配置异常时回落默认值 */
+  private configStringArray(key: string, fallback: string[]): string[] {
+    try {
+      const value = this.config?.get(key);
+      if (Array.isArray(value)) {
+        return value.filter((v): v is string => typeof v === 'string');
+      }
+    } catch { /* 配置未就绪用默认 */ }
+    return [...fallback];
+  }
 
   private configNumber(key: string, fallback: number): number {
     try {

@@ -62,3 +62,11 @@ export interface ConfigGroup {
   label: string
   items: ConfigItem[]
 }
+
+/** 管理员初始化状态（GET /api/admin/setup/status，仅本机可查） */
+export interface AdminSetupStatus {
+  initialized: boolean
+  needs_setup: boolean
+  reason: 'no_admin' | 'seed_default_password' | 'initialized'
+  local_only: true
+}

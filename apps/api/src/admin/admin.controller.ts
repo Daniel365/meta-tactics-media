@@ -27,6 +27,29 @@ export class AdminController {
     private readonly config: DynamicConfigService,
   ) {}
 
+  /**
+   * 初始化状态（未登录可查，但 service 内限本机 loopback + 本机 Host/Origin，
+   * 远程返回 403，不泄露是否未初始化）。登录页据此自动引导到 /setup。
+   */
+  @AdminPublic()
+  @Get('setup/status')
+  setupStatus(@Req() req: any) {
+    return this.adminService.setupStatus(req);
+  }
+
+  /**
+   * 初始化首个超级管理员：仅未初始化 + 本机开放，完成后锁定（重复 409），
+   * 限频与审计在 service 内。成功后不发会话，前端跳登录页用新密码登录。
+   */
+  @AdminPublic()
+  @Post('setup')
+  initializeAdmin(
+    @Req() req: any,
+    @Body() body: { username?: string; password?: string; confirm_password?: string; confirmPassword?: string },
+  ) {
+    return this.adminService.initializeAdmin(req, body ?? {});
+  }
+
   /** 管理员登录：写 httpOnly cookie admin_sid */
   @AdminPublic()
   @Post('auth/login')

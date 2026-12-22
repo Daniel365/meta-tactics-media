@@ -1,4 +1,4 @@
-import type { AdminInfo, AdminMenu, MeResponse } from '~/types/admin'
+import type { AdminInfo, AdminMenu, AdminSetupStatus, MeResponse } from '~/types/admin'
 import { hasPermission } from '~/utils/nav'
 
 /**
@@ -10,6 +10,8 @@ export function useAuth() {
   const permissions = useState<string[]>('admin-permissions', () => [])
   const menus = useState<AdminMenu[]>('admin-menus', () => [])
   const loaded = useState<boolean>('admin-auth-loaded', () => false)
+  const setupStatus = useState<AdminSetupStatus | null>('admin-setup-status', () => null)
+  const setupCheckedAt = useState<number>('admin-setup-checked-at', () => 0)
   const api = useAdminApi()
 
   const isLoggedIn = computed(() => !!admin.value)
@@ -30,6 +32,35 @@ export function useAuth() {
       loaded.value = true
     }
     return !!admin.value
+  }
+
+  /**
+   * 查初始化状态（仅本机可查，远程/后端未起时返回 null 且不阻断登录页）。
+   * 10 秒内复用缓存，避免中间件与页面重复请求；初始化完成后 force 刷新。
+   */
+  async function fetchSetupStatus(force = false): Promise<AdminSetupStatus | null> {
+    if (!force && setupStatus.value && Date.now() - setupCheckedAt.value < 10_000) {
+      return setupStatus.value
+    }
+    try {
+      setupStatus.value = await api.get<AdminSetupStatus>('/setup/status', { silent: true, noRedirectOn401: true })
+    } catch {
+      setupStatus.value = null
+    }
+    setupCheckedAt.value = Date.now()
+    return setupStatus.value
+  }
+
+  /** 提交初始化（成功后 setup 锁定，不自动登录，跳登录页验证新密码） */
+  async function initializeAdmin(username: string, password: string) {
+    const data = await api.post<{ ok: boolean; initialized: boolean; username: string; next: string }>(
+      '/setup',
+      { username, password, confirm_password: password },
+      { silent: true, noRedirectOn401: true },
+    )
+    setupStatus.value = { initialized: true, needs_setup: false, reason: 'initialized', local_only: true }
+    setupCheckedAt.value = Date.now()
+    return data
   }
 
   async function login(username: string, password: string) {
@@ -69,5 +100,5 @@ export function useAuth() {
     return hasPermission(permissions.value, wanted)
   }
 
-  return { admin, permissions, menus, loaded, isLoggedIn, mustChangePassword, fetchMe, login, logout, changePassword, can }
+  return { admin, permissions, menus, loaded, isLoggedIn, mustChangePassword, fetchMe, setupStatus, fetchSetupStatus, initializeAdmin, login, logout, changePassword, can }
 }

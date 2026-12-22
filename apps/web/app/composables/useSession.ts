@@ -7,6 +7,9 @@ export const useToast = () => useState<{ id: number; text: string }[]>('toast', 
 /** 当前工作台的完整规则（阶段开关 + 五组规则），按 id 缓存 */
 export const useWorkspaceSettings = () => useState<Record<string, any>>('workspace-settings', () => ({}));
 
+/** 工作台模板（身份卡 + 阶段开关 + 规则默认值），切换器、规则设置、新建向导共用 */
+export const useWorkspaceTemplates = () => useState<any[]>('workspace-templates', () => []);
+
 export const notify = (text: string) => {
   const list = useToast();
   const id = Date.now() + Math.random();
@@ -132,6 +135,38 @@ export const saveWorkspaceSettings = async (patch: Record<string, any>, id?: str
   const api = useApi();
   const data = await api.put<any>(`/workspaces/${wsid}/settings`, patch);
   cache.value = { ...cache.value, [wsid]: data };
+  return data;
+};
+
+/** 模板清单只拉一次；各个入口读同一份 state，避免列表与选中态各说各话 */
+export const loadWorkspaceTemplates = async (force = false) => {
+  const templates = useWorkspaceTemplates();
+  if (!force && templates.value.length) return templates.value;
+  const api = useApi();
+  templates.value = await api.get<any[]>('/workspaces/templates');
+  return templates.value;
+};
+
+/**
+ * 按模板重置某套工作台的阶段与规则。
+ * 后端是唯一重置来源；成功后同时更新规则缓存与列表/当前工作台的模板标识，
+ * 顶栏阶段条、设置页高亮和切换器里的选中态都跟随同一份结果。
+ */
+export const applyWorkspaceTemplate = async (key: string, id?: string) => {
+  const workspace = useWorkspace();
+  const workspaces = useWorkspaces();
+  const cache = useWorkspaceSettings();
+  const wsid = id ?? workspace.value?.id;
+  if (!wsid) return null;
+  const api = useApi();
+  const data = await api.post<any>(`/workspaces/${wsid}/apply-template`, { template: key });
+  cache.value = { ...cache.value, [wsid]: data };
+  workspaces.value = workspaces.value.map((w) =>
+    w.id === wsid ? { ...w, template: data.template, template_label: data.template_label, stages: data.stages } : w,
+  );
+  if (workspace.value?.id === wsid) {
+    workspace.value = { ...workspace.value, template: data.template, template_label: data.template_label, stages: data.stages };
+  }
   return data;
 };
 
