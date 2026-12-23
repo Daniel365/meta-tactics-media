@@ -10,6 +10,7 @@ import { ContentRepository } from '../content/content.repository';
 import { ComplianceService } from '../compliance/compliance.service';
 import { RepurposeService } from '../repurpose/repurpose.service';
 import { ReviewService } from '../review/review.service';
+import { runtimeConfigNumber, runtimeConfigString } from '../config-center/runtime-config';
 import {
   CONTENT_KIND_LABELS, PUBLISH_PLATFORMS, PUBLISH_PLATFORM_MAP, hasCompliance, hasReview, mpPlatformFor,
   platformsForKind, type PublishContentKind,
@@ -235,15 +236,20 @@ export class PublishService implements OnModuleInit {
     }
   }
 
-  /** 签名密钥：优先环境变量，否则生成一次并落库（重启不失效，已发出的链接不会立刻作废） */
+  /** 签名密钥：优先配置中心（DB > env PUBLISH_MEDIA_SECRET 回落），否则生成一次并落库（重启不失效） */
   private loadMediaSecret(): string {
-    const fromEnv = String(process.env.PUBLISH_MEDIA_SECRET ?? '').trim();
-    if (fromEnv) return fromEnv;
+    const fromConfig = runtimeConfigString('publish.media_secret').trim();
+    if (fromConfig) return fromConfig;
     const row = this.db.get<{ value: string }>('SELECT value FROM publish_meta WHERE key = ?', 'media_secret');
     if (row?.value) return row.value;
     const secret = randomBytes(32).toString('hex');
     this.db.run('INSERT OR REPLACE INTO publish_meta (key, value) VALUES (?, ?)', 'media_secret', secret);
     return secret;
+  }
+
+  /** 当前生效密钥现读：后台改 publish.media_secret 后新签链接立即用新密钥（旧链接随之失效） */
+  private currentMediaSecret(): string {
+    return runtimeConfigString('publish.media_secret').trim() || this.mediaSecret;
   }
 
   /* ------------------------------------------------------------------ meta */
@@ -787,7 +793,7 @@ export class PublishService implements OnModuleInit {
   private resolveOrigin(origin?: string): string {
     const o = String(origin ?? '').trim().replace(/\/+$/, '');
     if (/^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/i.test(o)) return o;
-    return `http://localhost:${process.env.MD_WEB_PORT ?? 3100}`;
+    return `http://localhost:${runtimeConfigNumber('site.web_port', 3100)}`;
   }
 
   createJob(workspaceId: string, userId: string | undefined, origin: string | undefined, body: any) {
@@ -1067,7 +1073,7 @@ export class PublishService implements OnModuleInit {
   signMedia(workspaceId: string, name: string, dir: MediaDir = 'production'): string {
     const payload = { ws: workspaceId, dir, name, exp: Date.now() + MEDIA_TTL_MIN * 60_000 };
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const sig = createHmac('sha256', this.mediaSecret).update(body).digest('base64url');
+    const sig = createHmac('sha256', this.currentMediaSecret()).update(body).digest('base64url');
     return `${body}.${sig}`;
   }
 
@@ -1077,7 +1083,7 @@ export class PublishService implements OnModuleInit {
     if (idx <= 0 || idx === raw.length - 1) throw new NotFoundException('媒体链接无效');
     const body = raw.slice(0, idx);
     const sig = raw.slice(idx + 1);
-    const expect = createHmac('sha256', this.mediaSecret).update(body).digest('base64url');
+    const expect = createHmac('sha256', this.currentMediaSecret()).update(body).digest('base64url');
     const a = Buffer.from(sig);
     const b = Buffer.from(expect);
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw new NotFoundException('媒体链接无效');

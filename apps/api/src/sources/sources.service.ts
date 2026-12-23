@@ -9,6 +9,7 @@ import { quote } from '../common/pricing';
 import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
 import { request, requestJson } from '../common/net';
 import { transcribePython } from '../common/python-runtime';
+import { runtimeConfigString } from '../config-center/runtime-config';
 import { SourceAnalysisService, isRealTranscript } from './source-analysis.service';
 import { resolveWebArticle } from './web-article.resolver';
 import { VideoIntelService } from '../video-intel/video-intel.service';
@@ -929,7 +930,7 @@ export class SourcesService {
           throw new Error('本地语音转写失败，请检查 python/faster-whisper 与视频直链');
         }
         this.db.run('UPDATE sources SET fulltext=? WHERE id=?', result.fulltext, id);
-        return { source_id: id, chars: result.fulltext.length, fulltext: result.fulltext, duration: result.duration, segments: result.segments, engine: 'faster-whisper', model: process.env.TRANSCRIBE_MODEL || 'small' };
+        return { source_id: id, chars: result.fulltext.length, fulltext: result.fulltext, duration: result.duration, segments: result.segments, engine: 'faster-whisper', model: runtimeConfigString('transcribe.model', 'small') };
       },
     });
     return { job_id: job.id, credits: q.credits, breakdown: q.breakdown };

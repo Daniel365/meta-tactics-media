@@ -1,7 +1,8 @@
 /**
- * 双鉴权密钥加载：从环境变量读取，支持 kid 轮换。
- * 每次调用都重新读取 process.env，因此天然支持运行时轮换。
+ * 双鉴权密钥加载：配置中心（DB，加密落库）> env 回落，支持 kid 轮换。
+ * 每次调用都现读，因此后台轮换后立即生效。
  */
+import { runtimeConfigString } from '../config-center/runtime-config';
 
 /** BACKEND_API_KEY 对应的固定 kid，与 Python 侧约定一致。 */
 export const PRIMARY_BACKEND_KID = 'primary';
@@ -28,16 +29,16 @@ function parseKidSecrets(raw: string | undefined): Map<string, string> {
 
 /** 所有服务级密钥：kid -> secret。BACKEND_API_KEY 作为 primary 覆盖同名项。 */
 export function loadBackendKeys(): Map<string, string> {
-  const map = parseKidSecrets(process.env.BACKEND_API_KEYS);
-  const primary = (process.env.BACKEND_API_KEY ?? '').trim();
+  const map = parseKidSecrets(runtimeConfigString('security.backend_api_keys'));
+  const primary = runtimeConfigString('security.backend_api_key').trim();
   if (primary) map.set(PRIMARY_BACKEND_KID, primary);
   return map;
 }
 
 /** 所有用户票据密钥（无 kid，验票时逐个尝试）。主密钥排在最前，去重保序。 */
 export function loadTicketSecrets(): string[] {
-  const map = parseKidSecrets(process.env.SERVICE_USER_TICKET_SECRETS);
-  const primary = (process.env.SERVICE_USER_TICKET_SECRET ?? '').trim();
+  const map = parseKidSecrets(runtimeConfigString('security.ticket_secrets'));
+  const primary = runtimeConfigString('security.ticket_secret').trim();
   const out: string[] = [];
   if (primary) out.push(primary);
   for (const secret of map.values()) {
@@ -48,7 +49,7 @@ export function loadTicketSecrets(): string[] {
 
 /** 当前签发用的服务级主密钥；未配置单独主密钥时退化为列表中第一个。 */
 export function getPrimaryBackendKey(): string {
-  const primary = (process.env.BACKEND_API_KEY ?? '').trim();
+  const primary = runtimeConfigString('security.backend_api_key').trim();
   if (primary) return primary;
   const it = loadBackendKeys().values().next();
   return it.done ? '' : it.value;
@@ -56,7 +57,7 @@ export function getPrimaryBackendKey(): string {
 
 /** 当前签发用的票据主密钥；未配置单独主密钥时退化为列表中第一个。 */
 export function getPrimaryTicketSecret(): string {
-  const primary = (process.env.SERVICE_USER_TICKET_SECRET ?? '').trim();
+  const primary = runtimeConfigString('security.ticket_secret').trim();
   if (primary) return primary;
   return loadTicketSecrets()[0] ?? '';
 }

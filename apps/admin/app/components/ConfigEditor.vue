@@ -122,10 +122,14 @@ async function rollback(v: Row) {
         <p class="text-sm font-medium">
           {{ item.label }}<span v-if="item.required" class="ml-0.5 text-destructive">*</span>
           <Badge v-if="item.secret" variant="warning" class="ml-2">敏感 · 只写</Badge>
-          <Badge v-if="item.configured" variant="success" class="ml-1.5">已配置</Badge>
+          <Badge v-if="item.source === 'db'" variant="success" class="ml-1.5">页面覆盖</Badge>
+          <Badge v-else-if="item.source === 'env'" variant="secondary" class="ml-1.5">环境变量{{ item.env_name ? ` ${item.env_name}` : '' }}</Badge>
           <Badge v-else variant="outline" class="ml-1.5">默认值</Badge>
+          <Badge v-if="item.restart_required" variant="warning" class="ml-1.5">改后需重启</Badge>
         </p>
-        <p class="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">{{ item.key }}</p>
+        <p class="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
+          {{ item.key }}<span v-if="item.env_name" class="text-muted-foreground/70"> · env {{ item.env_name }} 回落</span>
+        </p>
         <p v-if="item.desc" class="mt-1 text-[12px] leading-relaxed text-muted-foreground">{{ item.desc }}</p>
         <p v-if="item.updated_at" class="mt-1 text-[11px] text-muted-foreground">
           v{{ item.version ?? 0 }} · {{ item.updated_by ?? '' }} · {{ fmtDate(item.updated_at) }}

@@ -13,6 +13,7 @@ import {
   type BridgeAgentStatus,
 } from './local-engines';
 import { assertAllowedUrl } from '../skills/skill.service';
+import { runtimeConfigString } from '../config-center/runtime-config';
 
 export interface PluginSlot {
   section: 'flow' | 'studio' | 'resources';
@@ -198,21 +199,24 @@ const normalizeOptions = (options?: Array<string | PluginSettingOption>): Plugin
 export class PluginService implements OnModuleInit {
   private readonly logger = new Logger(PluginService.name);
   private readonly manifests = new Map<string, PluginManifest>();
-  private readonly dir: string;
   /** 最近事件（内存环形缓冲，最多 60 条；重启即清空，前端需容忍空态） */
   private readonly recent: PluginEvent[] = [];
   private readonly maxEvents = 60;
 
-  constructor(private readonly db: StorageService) {
+  constructor(private readonly db: StorageService) {}
+
+  /** 插件目录现算：配置中心 system.plugins_dir（env PLUGINS_DIR 回落）优先，改后重新扫描生效 */
+  private get dir(): string {
+    const configured = runtimeConfigString('system.plugins_dir').trim();
     const candidates = [
-      process.env.PLUGINS_DIR,
+      configured || undefined,
       path.resolve(process.cwd(), 'plugins'),
       path.resolve(process.cwd(), '../plugins'),
       path.resolve(process.cwd(), '../../plugins'),
       path.resolve(__dirname, '../../../../plugins'),
       path.resolve(__dirname, '../../../plugins'),
     ].filter(Boolean) as string[];
-    this.dir = candidates.find((p) => fs.existsSync(p)) ?? candidates[0];
+    return candidates.find((p) => fs.existsSync(p)) ?? candidates[0];
   }
 
   onModuleInit() {
@@ -699,7 +703,7 @@ export class PluginService implements OnModuleInit {
   }
 
   /**
-   * 市场目录：优先拉 PLUGIN_REGISTRY_URL（白名单校验），失败回退到本地 plugins/registry.json。
+   * 市场目录：优先拉配置中心 system.plugin_registry_url（env PLUGIN_REGISTRY_URL 回落，白名单校验），失败回退到本地 plugins/registry.json。
    * 与本地已安装解耦——市场条目来自 registry，安装状态来自 manifests。
    */
   async marketSearch(q?: string, tag?: string) {
@@ -707,7 +711,7 @@ export class PluginService implements OnModuleInit {
     let source = 'local';
     let error = '';
 
-    const remote = (process.env.PLUGIN_REGISTRY_URL ?? '').trim();
+    const remote = runtimeConfigString('system.plugin_registry_url').trim();
     if (remote) {
       try {
         const raw = await this.fetchText(remote);

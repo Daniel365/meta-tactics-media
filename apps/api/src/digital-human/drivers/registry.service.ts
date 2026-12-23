@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import type { DigitalHumanDriver, DriverAvailability } from './driver.interface';
+import { runtimeConfigString } from '../../config-center/runtime-config';
 
 /**
  * 驱动注册表。
@@ -21,7 +22,7 @@ export class DriverRegistry {
 
   /** 与 production.service.ts 取 PYTHON_BIN 的规则保持一致 */
   private pythonBin(): string {
-    return process.env.PYTHON_BIN || '/usr/bin/python3';
+    return runtimeConfigString('system.python_bin', '/usr/bin/python3');
   }
 
   private scriptPath(): string {
@@ -76,12 +77,12 @@ export class DriverRegistry {
         label: '即梦 / 火山数字人（云）',
         summary: '单图 + 音频 → 口播视频，1 元/秒，480P，并发 1。需要火山账号并开通「数字人快速模式」。',
         available: () => {
-          const ak = String(process.env.JIMENG_ACCESS_KEY ?? '').trim();
-          const sk = String(process.env.JIMENG_SECRET_KEY ?? '').trim();
+          const ak = runtimeConfigString('digital_human.jimeng_access_key').trim();
+          const sk = runtimeConfigString('digital_human.jimeng_secret_key').trim();
           if (!ak || !sk) {
             return {
               ok: false,
-              reason: '缺少 JIMENG_ACCESS_KEY / JIMENG_SECRET_KEY。在系统配置里填入火山 OpenAPI 密钥并开通数字人能力后再选。',
+              reason: '缺少即梦密钥。在后台配置中心「数字人驱动」填入火山 OpenAPI 密钥并开通数字人能力后再选。',
             };
           }
           return { ok: false, reason: '凭据已配置，但签名与任务轮询尚未实现（当前阶段只落了接口）。' };
@@ -93,11 +94,11 @@ export class DriverRegistry {
         label: 'MuseTalk 自托管（GPU）',
         summary: '腾讯 MIT 许可的唇形驱动，中文实测好，V100 上 30fps+。需要独立部署的 GPU 推理服务。',
         available: () => {
-          const endpoint = String(process.env.MUSETALK_ENDPOINT ?? '').trim();
+          const endpoint = runtimeConfigString('digital_human.musetalk_endpoint').trim();
           if (!endpoint) {
             return {
               ok: false,
-              reason: '缺少 MUSETALK_ENDPOINT。需要先部署带 NVIDIA GPU 的 MuseTalk 推理服务。',
+              reason: '缺少 MuseTalk 服务地址（配置中心「数字人驱动」）。需要先部署带 NVIDIA GPU 的 MuseTalk 推理服务。',
             };
           }
           return { ok: false, reason: 'endpoint 已配置，但调用尚未实现（当前阶段只落了接口）。' };

@@ -1,4 +1,5 @@
 import { request } from '../common/net';
+import { runtimeConfigString } from '../config-center/runtime-config';
 
 /**
  * 链接解析（去水印取原片）。
@@ -430,7 +431,7 @@ async function resolveDouyin(url: string, awemeId: string): Promise<ResolvedMedi
 /** yt-dlp 兜底：装了才走。只取元数据，不下载。 */
 async function resolveWithYtDlp(url: string, platform: ResolvePlatform): Promise<ResolvedMedia> {
   const { execFile } = await import('node:child_process');
-  const bin = process.env.YTDLP_BIN || 'yt-dlp';
+  const bin = runtimeConfigString('system.ytdlp_bin', 'yt-dlp');
   const json: string = await new Promise((resolve, reject) => {
     execFile(bin, ['-J', '--no-warnings', '--no-playlist', '--socket-timeout', '20', url], { timeout: 90_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error(`${strip(stderr).split('\n').filter(Boolean).pop() || err.message}`));

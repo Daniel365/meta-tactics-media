@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
+import { runtimeConfigString } from '../config-center/runtime-config';
 import {
   GithubRepoItem,
   GithubSearchResult,
@@ -519,8 +520,9 @@ export class SkillService implements OnModuleInit {
       accept: 'application/vnd.github+json',
       'user-agent': 'metadream-skill-market',
     };
-    // 有 GITHUB_TOKEN 就用；没有就走匿名限额（10 req/min），不阻塞。
-    if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+    // 配置中心 skill.github_token（env GITHUB_TOKEN 回落）有就用；没有走匿名限额，不阻塞。
+    const githubToken = runtimeConfigString('skill.github_token').trim();
+    if (githubToken) headers.authorization = `Bearer ${githubToken}`;
 
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), GITHUB_TIMEOUT_MS);

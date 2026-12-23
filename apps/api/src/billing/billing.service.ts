@@ -78,7 +78,7 @@ export class BillingService implements OnModuleInit {
 
   /* ---------------- 账户 ---------------- */
 
-  balance(userId: string = DEMO_USER_ID) {
+  balance(userId: string = '') {
     return (
       this.db.get('SELECT * FROM balances WHERE user_id = ?', userId) ?? {
         user_id: userId,
@@ -102,9 +102,27 @@ export class BillingService implements OnModuleInit {
     return isMember({ sku: bal.member_sku, expires_at: bal.member_expires_at });
   }
 
-  /** 工作台 owner（内部扣分归属）；演示工作台归演示账号 */
+  /** 开发演示回落开关（与 AuthService.devDemoFallback 同口径，默认关） */
+  private devDemoFallback(): boolean {
+    try {
+      // DB（配置中心）> env DEV_DEMO_FALLBACK 回落 > 默认关，见 config-schemas
+      return this.config?.getBool('security.dev_demo_fallback')
+        ?? (process.env.DEV_DEMO_FALLBACK === '1' || process.env.DEV_DEMO_FALLBACK === 'true');
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 工作台 owner（内部扣分归属）。
+   * 收紧（2026-12-23）：解析不到 owner 不再回落演示账号——空 workspace / 演示工作台
+   * 仅在开发演示开关开启时归演示账号，否则返回 ''，由 charge/refund 明确报错不扣费，
+   * 避免真实用户的扣分/退款静默记到演示账号头上。
+   */
   ownerOfWorkspace(workspaceId?: string): string {
-    if (!workspaceId || workspaceId === DEMO_WORKSPACE_ID) return DEMO_USER_ID;
+    if (!workspaceId || workspaceId === DEMO_WORKSPACE_ID) {
+      return this.devDemoFallback() ? DEMO_USER_ID : '';
+    }
     const row =
       this.db.get(
         "SELECT user_id FROM members WHERE workspace_id=? AND role='owner' ORDER BY rowid LIMIT 1",
@@ -115,13 +133,27 @@ export class BillingService implements OnModuleInit {
 
   balanceForWorkspace(workspaceId?: string) {
     const owner = this.ownerOfWorkspace(workspaceId);
-    return this.balance(owner || DEMO_USER_ID);
+    // 解析不到 owner 回零余额视图，不冒充演示账号余额
+    return owner
+      ? this.balance(owner)
+      : { user_id: '', credits: 0, member_sku: null, member_expires_at: null };
+  }
+
+  /** charge/refund 共用：owner 解析不到明确报错，绝不回落演示账号扣/退分 */
+  private requireOwner(userId: string | undefined, workspaceId: string): string {
+    const owner = userId || this.ownerOfWorkspace(workspaceId);
+    if (!owner) {
+      throw new BadRequestException(
+        '无法解析工作台 owner（workspace 不存在或无 owner），未扣费；请确认 workspace_id 或先登录',
+      );
+    }
+    return owner;
   }
 
   mockPaymentEnabled(): boolean {
-    if (process.env.PAYMENT_MOCK === '1') return true;
     try {
-      return this.config?.getBool('payment.mock_enabled') ?? false;
+      // DB（配置中心）> env PAYMENT_MOCK 回落 > 默认关
+      return this.config?.getBool('payment.mock_enabled') ?? process.env.PAYMENT_MOCK === '1';
     } catch {
       return false;
     }
@@ -876,13 +908,13 @@ export class BillingService implements OnModuleInit {
     } catch { return false; }
   }
 
-  charge(kind: string, label: string, credits: number, reference = '', workspaceId = DEMO_WORKSPACE_ID, userId?: string, snapshot?: unknown) {
-    const owner = userId || this.ownerOfWorkspace(workspaceId) || DEMO_USER_ID;
+  charge(kind: string, label: string, credits: number, reference = '', workspaceId = '', userId?: string, snapshot?: unknown) {
+    if (credits <= 0 && !snapshot) return 0;
+    const owner = this.requireOwner(userId, workspaceId);
     // 幂等：带 reference 的扣费重放不重复扣（reference 由服务端任务 id 或幂等键构成）
     if (reference && credits > 0 && this.alreadyCharged(reference, workspaceId)) {
       return this.balance(owner).credits;
     }
-    if (credits <= 0 && !snapshot) return this.balance(owner).credits;
     this.ensureBalance(owner);
     let next = 0;
     this.db.tx(() => {
@@ -916,9 +948,9 @@ export class BillingService implements OnModuleInit {
     return next;
   }
 
-  refund(kind: string, label: string, credits: number, reference = '', workspaceId = DEMO_WORKSPACE_ID, userId?: string) {
-    const owner = userId || this.ownerOfWorkspace(workspaceId) || DEMO_USER_ID;
-    if (credits <= 0) return this.balance(owner).credits;
+  refund(kind: string, label: string, credits: number, reference = '', workspaceId = '', userId?: string) {
+    if (credits <= 0) return 0;
+    const owner = this.requireOwner(userId, workspaceId);
     this.ensureBalance(owner);
     let next = 0;
     this.db.tx(() => {

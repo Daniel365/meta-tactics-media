@@ -13,6 +13,7 @@ import { ModelRegistry } from '../models/registry.service';
 import { parseKinds } from '../common/catalog/model-kinds';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { BillingService } from '../billing/billing.service';
+import { runtimeConfigNumber, runtimeConfigString } from '../config-center/runtime-config';
 import {
   assetAccess, assertPriceUnchanged, estimateDigitalMinutes, estimateTtsChars, quoteForUser, resolveTier,
 } from '../common/entitlements';
@@ -695,7 +696,7 @@ export class ProductionService implements OnModuleInit {
         title,
       }, null, 2), 'utf8');
       const script = path.resolve(__dirname, '../../scripts/jianying_draft_export.py');
-      const python = process.env.PYTHON_BIN || '/usr/bin/python3';
+      const python = runtimeConfigString('system.python_bin', '/usr/bin/python3');
       const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
         const child = spawn(python, [script, specFile], {
           cwd: path.resolve(__dirname, '../..'),
@@ -890,7 +891,7 @@ export class ProductionService implements OnModuleInit {
       status: 'running', progress: 3, stage: 'voice', stage_label: STAGE_LABEL.voice,
     });
     const script = path.resolve(__dirname, '../../scripts/production_render.py');
-    const python = process.env.PYTHON_BIN || '/usr/bin/python3';
+    const python = runtimeConfigString('system.python_bin', '/usr/bin/python3');
     const child = spawn(python, [script, specFile], {
       cwd: path.resolve(__dirname, '../..'),
       env: { ...process.env },
@@ -1002,7 +1003,7 @@ export class ProductionService implements OnModuleInit {
         system: '你是视频字幕编辑，只做断句，不改写原文。' + this.ai.skillSystem('production', picked),
         prompt,
         temperature: 0.2,
-        timeoutMs: Number(process.env.AI_PRODUCTION_SEGMENT_TIMEOUT || 90_000),
+        timeoutMs: runtimeConfigNumber('model.production_segment_timeout_ms', 90_000),
       });
       const text = String(res.text ?? '').trim();
       const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { resolve } from 'node:path';
 import { transcribePython } from './python-runtime';
+import { runtimeConfigBool } from '../config-center/runtime-config';
 
 export interface StreamOpResult {
   ok: boolean;
@@ -90,7 +91,7 @@ export class StreamTranscribeService implements OnModuleInit, OnModuleDestroy {
       const s = d.toString();
       // worker 启动时会打印「ready / unavailable」一行：这条必须无条件转出，
       // 否则模型缺失时用户只会感到「语音慢」，完全看不出是流式 ASR 没起来。
-      if (/stream-worker/.test(s) || process.env.TRANSCRIBE_DEBUG === '1') {
+      if (/stream-worker/.test(s) || runtimeConfigBool('transcribe.debug')) {
         process.stderr.write(`[stream-asr] ${s}`);
       }
     });

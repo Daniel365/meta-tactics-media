@@ -36,6 +36,7 @@ import {
   type ParsedRule,
 } from './ip-allowlist';
 import { checkScope, parseScopeMap, type ScopeGrant } from './scope';
+import { runtimeConfigString } from '../config-center/runtime-config';
 
 export {
   computeSignature,
@@ -128,7 +129,7 @@ export class SecurityService {
     const { headers, method, path, body, req, platform, scene, windowSeconds } = opts;
 
     // ① IP 白名单
-    const allowRules = parseAllowlist(process.env.INTERNAL_IP_ALLOWLIST);
+    const allowRules = parseAllowlist(runtimeConfigString('security.internal_ip_allowlist') || undefined);
     const ip = clientIpOf(req ?? { headers });
     const ipCheck = checkAllowlist(ip, allowRules);
     if (!ipCheck.allowed) {
@@ -148,7 +149,7 @@ export class SecurityService {
 
     // ④ scope 权限
     if (platform && scene) {
-      const scopeMap: Map<string, ScopeGrant[]> = parseScopeMap(process.env.INTERNAL_SCOPE_MAP);
+      const scopeMap: Map<string, ScopeGrant[]> = parseScopeMap(runtimeConfigString('security.internal_scope_map') || undefined);
       const scopeCheck = checkScope(kid, platform, scene, scopeMap);
       if (!scopeCheck.allowed) {
         return { ok: false, reason: scopeCheck.reason, statusCode: 403 };

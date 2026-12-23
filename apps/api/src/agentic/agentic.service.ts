@@ -6,6 +6,7 @@ import { openAITools, parseToolArguments, ToolValidationError, TOOL_NAMES } from
 import { SagaCoordinator, StepResult } from './saga.coordinator';
 import { HarnessClient } from './harness.client';
 import { TtsService } from '../tts/tts.service';
+import { runtimeConfigNumber } from '../config-center/runtime-config';
 import {
   DEFAULT_RATIO, MODELS, PLATFORMS, SCENE_CONFIG, normalizePlatform, normalizeRatio, platformsFor, ratiosFor,
   type ModelKey, type PlatformKey, type RatioKey, type ResolutionKey,
@@ -531,7 +532,7 @@ export class AgenticService {
       // 超时不能太短：本地桥接/云端通道一次 JSON 规划实测 2.5–3.7s，
       // 6s 会把略慢一次的调用直接判死，用户看到的就是固定兜底话术。
       // 用环境变量可调，默认 20s；超过这个时长才认为通道真的挂了。
-      const budget = Number(process.env.AGENT_MODEL_TIMEOUT_MS || 20_000);
+      const budget = runtimeConfigNumber('agent.model_timeout_ms', 20_000);
       text = await Promise.race([
         // modelKey 非空 = 用户在下拉里显式选的模型，直接覆盖 'agentic' 路由。
         this.ai.chat(prompt, protocol, 'agentic', [], options.workspaceId ?? '', options.modelKey),

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { signRequest, signUserTicket } from '../security';
 import { TraceService } from '../trace';
+import { runtimeConfigBool, runtimeConfigString } from '../config-center/runtime-config';
 
 /**
  * Python AI Agent（FastAPI）无状态决策客户端。
@@ -40,20 +41,24 @@ const TICKET_TTL = 120;
 @Injectable()
 export class HarnessClient {
   private readonly logger = new Logger(HarnessClient.name);
-  private readonly base: string;
-  private readonly prefix: string;
-  private readonly apiKey: string;
-  private readonly ticketSecret: string;
-  private readonly enabled: boolean;
+  constructor(private readonly trace: TraceService) {}
 
-  constructor(private readonly trace: TraceService) {
-    this.base = (process.env.AI_AGENT_BASE_URL ?? DEFAULT_PY_BASE).replace(/\/$/, '');
-    this.prefix = (process.env.AI_AGENT_API_PREFIX ?? DEFAULT_PY_PREFIX).replace(/\/$/, '') || DEFAULT_PY_PREFIX;
-    this.apiKey = (process.env.BACKEND_API_KEY ?? '').trim();
-    this.ticketSecret = (process.env.SERVICE_USER_TICKET_SECRET ?? '').trim();
-    const flag = (process.env.AI_AGENT_HARNESS_ENABLED ?? '').toLowerCase();
-    // 显式开关或显式给 base 才启用；默认关，避免没起 Python 时 Copilot 卡 6s。
-    this.enabled = flag === '1' || flag === 'true' || !!process.env.AI_AGENT_BASE_URL;
+  // 配置中心现读（DB > env 回落 > 默认），后台改完热生效，不再构造期冻结
+  private get base(): string {
+    return runtimeConfigString('agent.base_url', DEFAULT_PY_BASE).replace(/\/$/, '');
+  }
+  private get prefix(): string {
+    return runtimeConfigString('agent.api_prefix', DEFAULT_PY_PREFIX).replace(/\/$/, '') || DEFAULT_PY_PREFIX;
+  }
+  private get apiKey(): string {
+    return runtimeConfigString('security.backend_api_key').trim();
+  }
+  private get ticketSecret(): string {
+    return runtimeConfigString('security.ticket_secret').trim();
+  }
+  private get enabled(): boolean {
+    // 显式开关或 env 显式给 base 才启用；默认关，避免没起 Python 时 Copilot 卡 6s。
+    return runtimeConfigBool('agent.harness_enabled') || !!process.env.AI_AGENT_BASE_URL;
   }
 
   get isEnabled(): boolean {

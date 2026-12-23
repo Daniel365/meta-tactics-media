@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { CONFIG_GROUPS, CONFIG_ITEMS, CONFIG_MAP, type ConfigItem } from './config.registry';
+import { decryptValue, encryptValue } from '../config-center/dynamic-config.service';
 
 const now = () => new Date().toISOString();
 
@@ -62,13 +63,27 @@ export class ConfigService implements OnModuleInit {
     try { return !!this.db?.db; } catch { return false; }
   }
 
+  /** 敏感项落库加密（与配置中心同一主密钥/格式）；存量明文行兼容直读，下次保存自动加密 */
+  private storedPlain(item: ConfigItem | undefined, raw: string): string {
+    if (!item?.secret || !raw.startsWith('enc:v1:')) return raw;
+    try {
+      return decryptValue(raw);
+    } catch (e) {
+      this.logger.error(`敏感配置 ${item.key} 解密失败，回落 env/默认值: ${(e as Error).message}`);
+      return '';
+    }
+  }
+
   /** 读单值：DB 优先，其次 env，最后默认值 */
   get(key: string, fallbackOverride?: string): string {
     // 构造期（db 未就绪）直接走 env，不能抛错——否则整个应用起不来
     if (this.dbReady) {
       this.ensureTable();
       const row = this.db.db.prepare('SELECT value FROM system_settings WHERE key=?').get(key) as { value: string } | undefined;
-      if (row) return row.value;
+      if (row) {
+        const plain = this.storedPlain(CONFIG_MAP.get(key), row.value);
+        if (plain !== '' || !CONFIG_MAP.get(key)?.secret) return plain;
+      }
     }
     const fromEnv = process.env[key];
     if (fromEnv !== undefined && fromEnv !== '') return fromEnv;
@@ -125,6 +140,7 @@ export class ConfigService implements OnModuleInit {
       options: item.options ?? null,
       secret: !!item.secret,
       restart_required: !!item.restartRequired,
+      bootstrap: !!item.bootstrap,
       configured: !!value.trim(),
       source,
       /** 敏感项永远只回掩码；明文只在「显示」时单独请求 */
@@ -177,6 +193,7 @@ export class ConfigService implements OnModuleInit {
   set(key: string, value: string) {
     const item = CONFIG_MAP.get(key);
     if (!item) throw new Error(`未知配置项：${key}`);
+    if (item.bootstrap) throw new Error(`${item.label} 是引导项，只能在 .env 修改后重启`);
     if (item.type === 'number' && value !== '') {
       const n = Number(value);
       if (!Number.isFinite(n) || n <= 0) throw new Error(`${item.label} 必须是正数`);
@@ -189,10 +206,18 @@ export class ConfigService implements OnModuleInit {
       this.invalidate();
       return { key, value: '', source: this.sourceOf(key) };
     }
+    let stored = v;
+    if (item.secret && v !== '') {
+      if (process.env.CONFIG_MASTER_KEY) {
+        stored = encryptValue(v);
+      } else {
+        this.logger.warn('CONFIG_MASTER_KEY 未配置，敏感配置将以明文落库（仅限开发环境，生产必须配置主密钥）');
+      }
+    }
     this.db.db.prepare(
       `INSERT INTO system_settings (key,value,is_secret,updated_at) VALUES (?,?,?,?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-    ).run(key, v, item.secret ? 1 : 0, now());
+    ).run(key, stored, item.secret ? 1 : 0, now());
     this.invalidate();
     return { key, value: item.secret ? this.mask(v) : v, source: 'db' as const };
   }

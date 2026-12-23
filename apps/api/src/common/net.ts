@@ -10,9 +10,11 @@ import * as https from 'node:https';
  * 封面 404、「视频暂时无法播放」、上游采集 500——但 curl / 浏览器都正常。
  * 这里用 node:https 直连并默认不校验证书（仅本机开发工具），媒体与采集才不会被代理拦死。
  *
- * 需要严格校验时在 apps/api/.env 里写 MD_TLS_VERIFY=1。
+ * 需要严格校验时在后台配置中心开启 system.tls_verify（或 env MD_TLS_VERIFY=1 回落）。
  */
-const verifyTls = () => process.env.MD_TLS_VERIFY === '1';
+import { runtimeConfigBool } from '../config-center/runtime-config';
+
+const verifyTls = () => runtimeConfigBool('system.tls_verify');
 
 export interface NetResponse {
   status: number;

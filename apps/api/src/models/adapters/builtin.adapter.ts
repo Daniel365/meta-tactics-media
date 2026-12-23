@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigService } from '../../system/config.service';
+import { runtimeConfigNumber, runtimeConfigString } from '../../config-center/runtime-config';
 import type { ChatRequest, ChatResult, ModelAdapter } from './adapter.interface';
 import { openAiChat } from './adapter.interface';
 import type { DiscoveredModel, LlmModelRow, ProbeResult } from '../models.entity';
@@ -49,9 +50,9 @@ export class BuiltinAdapter implements ModelAdapter {
       base: this.cfg('OPENAI_BASE_URL'),
       key: this.cfg('OPENAI_API_KEY'),
       model: this.cfg('OPENAI_MODEL', 'doubao-seed-2-1-pro-260915'),
-      localAgent: this.cfg('AI_LOCAL_AGENT'),
-      codexBin: this.cfg('AI_CODEX_BIN', 'codex'),
-      codexTimeout: Number(this.cfg('AI_CODEX_TIMEOUT', '90000')) || 90_000,
+      localAgent: runtimeConfigString('model.local_agent'),
+      codexBin: runtimeConfigString('model.codex_bin', 'codex'),
+      codexTimeout: runtimeConfigNumber('model.codex_timeout_ms', 90_000),
     };
   }
 

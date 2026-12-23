@@ -2,11 +2,13 @@ import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/c
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
 import {
+  BOOTSTRAP_ENV_ITEMS,
   CONFIG_COMPONENT_LABELS,
   CONFIG_SCHEMAS,
   CONFIG_SCHEMA_MAP,
   type ConfigSchemaItem,
 } from './config-schemas';
+import { registerRuntimeConfigProvider } from './runtime-config';
 
 const now = () => new Date().toISOString();
 
@@ -102,7 +104,10 @@ export class DynamicConfigService implements OnModuleInit {
   private tableReady = false;
   private warnedPlaintextSecret = false;
 
-  constructor(private readonly db: StorageService) {}
+  constructor(private readonly db: StorageService) {
+    // 纯函数模块（security/net 等）经 runtime-config 桥现读本服务，热生效
+    registerRuntimeConfigProvider(this);
+  }
 
   onModuleInit() {
     if (!this.dbReady) {
@@ -206,21 +211,35 @@ export class DynamicConfigService implements OnModuleInit {
   }
 
   /**
-   * 读一项生效值：DB 有行按 schema 类型解析（敏感项解密），
-   * 未配置或 db 未就绪返回 schema 默认值，构造期调用不抛错。
+   * env 回落值：schema.env 对应的环境变量（非空才算），按 schema 类型解析。
+   * 无 env 映射 / 未设置 / 解析失败返回 undefined，调用方再落默认值。
+   */
+  private envValue(schema: ConfigSchemaItem): unknown {
+    if (!schema.env) return undefined;
+    const raw = process.env[schema.env];
+    if (raw === undefined || raw === '') return undefined;
+    const parsed = this.parseStored(schema, raw);
+    // parseStored 解析失败回落默认值，与「env 未设置」无法区分时以默认值为准即可
+    return parsed;
+  }
+
+  /**
+   * 读一项生效值，优先级：DB（后台配置中心）> env 回落（schema.env）> 默认值。
+   * DB 行存在但为空串视为未配置（后台清空即回落 env）；db 未就绪（构造期）
+   * 走 env > 默认值，不抛错。
    */
   get(key: string): any {
     const schema = this.schemaOf(key);
-    if (!this.dbReady) return schema.defaultValue;
+    if (!this.dbReady) return this.envValue(schema) ?? schema.defaultValue;
     if (this.cache.has(key)) return this.cache.get(key);
     this.ensureTables();
     const row = this.db.get<ConfigRow>('SELECT * FROM system_configs WHERE key = ?', key);
     let value: unknown;
-    if (!row) {
-      value = schema.defaultValue;
-    } else {
+    if (row && (row.value ?? '') !== '') {
       const plain = this.rowPlainText(schema, row);
-      value = plain === null ? schema.defaultValue : this.parseStored(schema, plain);
+      value = plain === null ? (this.envValue(schema) ?? schema.defaultValue) : this.parseStored(schema, plain);
+    } else {
+      value = this.envValue(schema) ?? schema.defaultValue;
     }
     this.cache.set(key, value);
     return value;
@@ -375,8 +394,12 @@ export class DynamicConfigService implements OnModuleInit {
         });
       }
       const row = rows.get(schema.key);
-      const plain = row ? this.rowPlainText(schema, row) : null;
-      const effective = plain === null ? schema.defaultValue : this.parseStored(schema, plain);
+      const plain = row && (row.value ?? '') !== '' ? this.rowPlainText(schema, row) : null;
+      const fromEnv = plain === null ? this.envValue(schema) : undefined;
+      const effective = plain !== null
+        ? this.parseStored(schema, plain)
+        : (fromEnv ?? schema.defaultValue);
+      const source = plain !== null ? ('db' as const) : fromEnv !== undefined ? ('env' as const) : ('default' as const);
       groups.get(schema.component)!.items.push({
         key: schema.key,
         component: schema.component,
@@ -388,15 +411,27 @@ export class DynamicConfigService implements OnModuleInit {
         /** 敏感项永远只回掩码 */
         value: schema.secret ? maskValue(String(effective ?? '')) : effective,
         defaultValue: schema.secret ? maskValue(String(schema.defaultValue ?? '')) : schema.defaultValue,
-        configured: !!row && (row.value ?? '') !== '',
-        source: row ? ('db' as const) : ('default' as const),
+        configured: source !== 'default',
+        source,
+        /** env 回落变量名（来源为 env 时后台明示，保存后 DB 覆盖） */
+        env_name: schema.env ?? null,
+        restart_required: !!schema.restartRequired,
         encrypted: row ? row.encrypted === 1 : false,
         version: row?.version ?? 0,
         updated_by: row?.updated_by ?? null,
         updated_at: row?.updated_at ?? null,
       });
     }
-    return { groups: [...groups.values()] };
+    return {
+      groups: [...groups.values()],
+      /** 引导项只读明示：是否已配置，不回值、不可在后台编辑（只能改 .env 后重启） */
+      bootstrap: BOOTSTRAP_ENV_ITEMS.map((item) => ({
+        ...item,
+        configured: !!(process.env[item.key] ?? '').trim(),
+        source: 'env' as const,
+        editable: false,
+      })),
+    };
   }
 
   /** 某项的变更历史（新→旧）。敏感项落库即掩码，这里再兜底脱敏一次 */

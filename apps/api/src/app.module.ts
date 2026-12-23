@@ -39,6 +39,7 @@ import { ConfigCenterModule } from './config-center/config-center.module';
 import { AdminModule } from './admin/admin.module';
 import { PaymentModule } from './payment/payment.module';
 import { RiskModule } from './risk/risk.module';
+import { UserAssetsModule } from './user-assets/user-assets.module';
 
 @Module({
   imports: [
@@ -81,6 +82,7 @@ import { RiskModule } from './risk/risk.module';
     ResourcesModule,
     SkillModule,
     ComplianceModule,
+    UserAssetsModule,
     AgenticModule,
     TraceModule,
     McpModule,

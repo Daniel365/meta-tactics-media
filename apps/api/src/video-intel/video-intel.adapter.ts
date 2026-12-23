@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Injectable, Logger } from '@nestjs/common';
+import { runtimeConfigString } from '../config-center/runtime-config';
 
 export type VideoSource = 'hot_board' | 'keyword' | 'account' | 'url';
 
@@ -90,8 +91,9 @@ export class SeedFixtureAdapter implements CollectorAdapter {
 
   private load() {
     if (this.cache) return this.cache;
-    const file = process.env.VIDEO_INTEL_SEED
-      ? path.resolve(process.env.VIDEO_INTEL_SEED)
+    const seedPath = runtimeConfigString('collect.video_intel_seed_path').trim();
+    const file = seedPath
+      ? path.resolve(seedPath)
       : path.resolve(__dirname, '../../data/video-intel-seed.json');
     if (!fs.existsSync(file)) {
       this.logger.warn(`种子文件不存在: ${file}`);

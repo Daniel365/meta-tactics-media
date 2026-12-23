@@ -1,7 +1,7 @@
 /**
  * 系统配置项元数据。
  *
- * 每一项都对应一个环境变量：页面里改过的值存 DB（system_settings），
+ * 每一项都对应一个环境变量：页面里改过的值存 DB（system_settings，敏感项加密），
  * 没改过的项仍从 process.env 现算。这样 `.env` 继续作为部署默认值，
  * 页面只是「覆盖层」，不会在 DB 里留一份和 env 不一致的副本。
  */
@@ -19,6 +19,8 @@ export interface ConfigItem {
   secret?: boolean;
   /** 改了必须重启才生效的项（启动期读取，页面只展示） */
   restartRequired?: boolean;
+  /** 引导项：只能放 .env，页面只读明示、禁止保存（set 拒绝） */
+  bootstrap?: boolean;
   /** 枚举型：给下拉选项 */
   options?: Array<{ value: string; label: string }>;
   type?: 'text' | 'number' | 'switch';
@@ -28,9 +30,8 @@ export const CONFIG_GROUPS: Array<{ key: ConfigGroup; label: string; desc: strin
   { key: 'model', label: '文本模型', desc: '写稿、拆解、建档与复盘分析使用的模型网关。' },
   { key: 'collect', label: '采集服务', desc: '统一采集层的通道与预算。按「场景 × 平台」自动选通道，付费通道受日预算约束。' },
   { key: 'schedule', label: '自动采集', desc: '赛道地图数据的定时抓取周期与开关。' },
-  { key: 'transcribe', label: '转写服务', desc: '离线转写（faster-whisper）的 Python 解释器与模型档位。进程启动期读取，改动需重启。' },
   { key: 'publish', label: '发布', desc: '一键发布配合的指纹浏览器（AdsPower / 比特浏览器 / MoreLogin）本地 API 与凭据，修改后即时生效。' },
-  { key: 'system', label: '系统', desc: '数据库、插件目录、外部可执行文件等启动期配置，改动需重启。' },
+  { key: 'system', label: '系统', desc: '引导项只读明示；其余运行时配置在配置中心动态分组维护。' },
 ];
 
 export const CONFIG_ITEMS: ConfigItem[] = [
@@ -40,18 +41,6 @@ export const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: 'OPENAI_MODEL', group: 'model', label: '默认模型', desc: '未在模型中心单独指定时使用',
     fallback: 'doubao-seed-2-1-pro-260915',
-  },
-  {
-    key: 'AI_LOCAL_AGENT', group: 'model', label: '本机 Agent', desc: '填 none 关闭；留空表示使用云端模型',
-    fallback: '', options: [{ value: '', label: '使用云端模型' }, { value: 'none', label: '关闭' }],
-  },
-  {
-    key: 'AI_CODEX_BIN', group: 'model', label: 'Codex 可执行文件', desc: '本机 Agent（codex CLI）的路径或命令名',
-    fallback: 'codex',
-  },
-  {
-    key: 'AI_CODEX_TIMEOUT', group: 'model', label: 'Codex 超时（毫秒）', desc: '本机 Agent 单次调用的最长等待，超时即放弃本次调用',
-    fallback: '90000', type: 'number',
   },
 
   // ── 发布 ──────────────────────────────────────────────────
@@ -122,10 +111,6 @@ export const CONFIG_ITEMS: ConfigItem[] = [
     key: 'APIFY_COMMENTS_ACTOR_ID', group: 'collect', label: '热评 Actor（已迁往 genesis-gateway，不再生效）',
     desc: '抖音评论采集 Actor；已迁往 genesis-gateway，不再生效', fallback: 'atomus~douyin-scraper',
   },
-  {
-    key: 'VIDEO_INTEL_AUTO_FETCH', group: 'collect', label: '启动时自动采集', desc: 'on = 服务启动后自动抓一轮样本；默认关闭，避免每次重启都烧额度',
-    fallback: 'off', type: 'switch',
-  },
 
   // ── 自动采集 ──────────────────────────────────────────────
   {
@@ -150,46 +135,12 @@ export const CONFIG_ITEMS: ConfigItem[] = [
     fallback: '',
   },
 
-  // ── 转写服务 ──────────────────────────────────────────────
-  // 这些项由 TranscribeService / StreamTranscribeService 在**构造时**读取（字段初始化），
-  // 因此改动只对下次进程启动生效——统一标 restartRequired，页面不承诺热生效。
-  {
-    key: 'TRANSCRIBE_PYTHON', group: 'transcribe', label: 'Python 解释器', desc: '跑 faster-whisper 的解释器路径或命令名',
-    fallback: 'python3', restartRequired: true,
-  },
-  {
-    key: 'TRANSCRIBE_TIMEOUT', group: 'transcribe', label: '单次超时（毫秒）', desc: '一段音频转写的最长等待',
-    fallback: '60000', type: 'number', restartRequired: true,
-  },
-  {
-    key: 'TRANSCRIBE_WORKER', group: 'transcribe', label: '常驻 worker',
-    desc: 'on = 进程内常驻 worker（模型只加载一次）；off = 每次 spawn 一次性脚本，便于对比与排查',
-    fallback: 'on', type: 'switch', restartRequired: true,
-  },
-  {
-    key: 'TRANSCRIBE_MODEL', group: 'transcribe', label: '模型档位', desc: 'faster-whisper 模型大小，越大越准也越慢',
-    fallback: 'small', restartRequired: true,
-    options: [
-      { value: 'tiny', label: 'tiny' },
-      { value: 'base', label: 'base' },
-      { value: 'small', label: 'small' },
-      { value: 'medium', label: 'medium' },
-      { value: 'large-v3', label: 'large-v3' },
-    ],
-  },
+  // 转写 / Codex / Python / yt-dlp / 插件目录等运行时项已迁入动态配置中心
+  // （config-center/config-schemas.ts，env 回落），此处不再重复维护。
 
   // ── 系统 ──────────────────────────────────────────────────
   {
-    key: 'DATABASE_PATH', group: 'system', label: '数据库路径', desc: 'SQLite 文件位置', restartRequired: true,
-  },
-  { key: 'PLUGINS_DIR', group: 'system', label: '插件目录', desc: '插件扫描根目录', restartRequired: true },
-  {
-    key: 'YTDLP_BIN', group: 'system', label: 'yt-dlp 路径', desc: '链接解析下载器；填命令名则走 PATH',
-    fallback: 'yt-dlp', restartRequired: true,
-  },
-  {
-    key: 'PYTHON_BIN', group: 'system', label: 'Python 路径（剪辑）', desc: '成片/剪辑链路调用的解释器，与转写服务分开配置',
-    fallback: '/usr/bin/python3', restartRequired: true,
+    key: 'DATABASE_PATH', group: 'system', label: '数据库路径（引导项）', desc: 'SQLite 文件位置；打开数据库前就需要，只能在 .env 修改后重启，页面只读', restartRequired: true, bootstrap: true,
   },
 ];
 

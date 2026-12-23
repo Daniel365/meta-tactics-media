@@ -25,6 +25,14 @@ export interface ConfigSchemaItem {
   secret?: boolean;
   /** 业务上必填（元数据，供后台标星与完整性检查；set() 不因空串拒绝，以便清空回落） */
   required?: boolean;
+  /**
+   * 对应的旧环境变量名（env 回落兼容）：DB 未配置（无行或空串）时读
+   * process.env[env]，来源标 env；后台保存后 DB 覆盖 env，清空回落 env。
+   * 运行时配置统一在此维护，.env 只留引导项与这些回落默认值。
+   */
+  env?: string;
+  /** 改了需重启进程才生效（构造期/启动期读取）；后台明示，不承诺热生效 */
+  restartRequired?: boolean;
 }
 
 /** 组件中文名，供后台分组标题；未登记的组件回落显示 component 本身 */
@@ -41,6 +49,14 @@ export const CONFIG_COMPONENT_LABELS: Record<string, string> = {
   security: '安全',
   gateway: 'meta-tactics-gateway 网关',
   risk: '风控处罚',
+  model: '文本模型运行时',
+  agent: 'AI Agent 运行时',
+  collect: '采集运行时',
+  transcribe: '转写服务',
+  publish: '发布运行时',
+  digital_human: '数字人驱动',
+  skill: '技能运行时',
+  system: '系统运行时',
 };
 
 export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
@@ -67,7 +83,7 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   // ---- 支付通用 ----
   { key: 'payment.order_timeout_minutes', component: 'payment', label: '订单超时（分钟）', desc: '未支付订单自动关闭的时长', type: 'number', defaultValue: 30 },
   { key: 'payment.refund_requires_review', component: 'payment', label: '退款需审核', desc: '开启后退款申请需管理员审核才执行', type: 'boolean', defaultValue: true },
-  { key: 'payment.mock_enabled', component: 'payment', label: '模拟支付', desc: '开发模拟支付开关：开启后下单可走假支付直接成功，生产必须关闭', type: 'boolean', defaultValue: false },
+  { key: 'payment.mock_enabled', component: 'payment', label: '模拟支付', desc: '开发模拟支付开关：开启后下单可走假支付直接成功，生产必须关闭（env PAYMENT_MOCK=1 回落）', type: 'boolean', defaultValue: false, env: 'PAYMENT_MOCK' },
 
   // ---- 邀请分佣 ----
   { key: 'referral.first_rate', component: 'referral', label: '首单分佣比例', desc: '被邀请人首单实付金额的分佣比例（0~1）', type: 'number', defaultValue: 0.2 },
@@ -105,13 +121,13 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'feature.byok_enabled', component: 'feature', label: 'BYOK 自带 Key 开关', desc: '关闭后禁止新建/切换为 BYOK（自带 API Key）模型，存量 BYOK 模型不受影响；后台永不展示用户 Key 明文，用量聚合见系统运维 BYOK 区段', type: 'boolean', defaultValue: true },
 
   // ---- 安全 ----
-  { key: 'security.dev_demo_fallback', component: 'security', label: '开发演示回落', desc: '开发演示回落开关：开启后未登录回落演示账号，生产必须关闭', type: 'boolean', defaultValue: false },
+  { key: 'security.dev_demo_fallback', component: 'security', label: '开发演示回落', desc: '开发演示回落开关：开启后未登录回落演示账号，生产必须关闭（env DEV_DEMO_FALLBACK=1 回落）', type: 'boolean', defaultValue: false, env: 'DEV_DEMO_FALLBACK' },
   { key: 'security.admin_session_hours', component: 'security', label: '管理员会话时长（小时）', desc: '管理员登录会话有效期，AdminService 建会话时读取', type: 'number', defaultValue: 12 },
   { key: 'security.coupon_redeem_max_attempts', component: 'security', label: '兑换码限频（次/10分钟）', desc: '单用户 10 分钟内兑换码尝试上限，防刷码', type: 'number', defaultValue: 10 },
 
   // ---- meta-tactics-gateway 网关（模型/音色/数字人资产目录同步） ----
-  { key: 'gateway.base_url', component: 'gateway', label: '网关地址', desc: 'meta-tactics-gateway API 根地址（如 http://127.0.0.1:3101/api，与 gateway-proxy 的 GATEWAY_URL 同口径），同步拼接 /v1/models、/v1/voices、/v1/digital-humans、/v1/cost/internal；不写死在代码里', type: 'string', defaultValue: '' },
-  { key: 'gateway.api_key', component: 'gateway', label: '网关密钥', desc: 'meta-tactics-gateway 鉴权密钥，请求以 X-API-KEY（现有 gateway-proxy 方式）+ Authorization: Bearer 携带；加密落库、后台只回掩码', type: 'string', defaultValue: '', secret: true },
+  { key: 'gateway.base_url', component: 'gateway', label: '网关地址', desc: 'meta-tactics-gateway API 根地址（如 http://127.0.0.1:3101/api，与 gateway-proxy 的 GATEWAY_URL 同口径），同步拼接 /v1/models、/v1/voices、/v1/digital-humans、/v1/cost/internal；不写死在代码里', type: 'string', defaultValue: '', env: 'GATEWAY_URL' },
+  { key: 'gateway.api_key', component: 'gateway', label: '网关密钥', desc: 'meta-tactics-gateway 鉴权密钥，请求以 X-API-KEY（现有 gateway-proxy 方式）+ Authorization: Bearer 携带；加密落库、后台只回掩码', type: 'string', defaultValue: '', secret: true, env: 'GATEWAY_KEY' },
   { key: 'gateway.sync_enabled', component: 'gateway', label: '资产定时同步', desc: '开启后按 gateway.sync_interval_minutes 定时增量同步网关目录（ETag 304 不更新）；默认关闭、仅后台手动同步', type: 'boolean', defaultValue: false },
   { key: 'gateway.sync_interval_minutes', component: 'gateway', label: '资产同步间隔（分钟）', desc: '定时同步开启时的间隔（分钟），默认 5；0 = 不自动同步', type: 'number', defaultValue: 5 },
 
@@ -124,8 +140,62 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'risk.throttle_limit_per_hour', component: 'risk', label: '限流额度（次/小时）', desc: '自动/手动限流默认额度：账号或 IP 每小时采集尝试上限，事件 metrics 带 limit_per_hour 时以事件为准', type: 'number', defaultValue: 10 },
   { key: 'risk.throttle_duration_hours', component: 'risk', label: '限流时长（小时）', desc: '自动/手动限流默认时长（小时），到期自动解除；事件 metrics 带 duration_hours 时以事件为准', type: 'number', defaultValue: 24 },
   { key: 'risk.trust_forwarded_for', component: 'risk', label: '信任 X-Forwarded-For', desc: '开启后采集 IP 取 X-Forwarded-For 首段（仅在可信反代后开启，否则可伪造绕过 IP 处罚）；默认取 socket IP', type: 'boolean', defaultValue: false },
+  // ---- 运行时 env 迁移（原散落 process.env 直读，统一在此维护；env 仅作回落） ----
+  // 文本模型 / 本机 Agent
+  { key: 'model.codex_bin', component: 'model', label: 'Codex 可执行文件', desc: '本机 Agent（codex CLI）的路径或命令名', type: 'string', defaultValue: 'codex', env: 'AI_CODEX_BIN' },
+  { key: 'model.codex_timeout_ms', component: 'model', label: 'Codex 超时（毫秒）', desc: '本机 Agent 单次调用的最长等待，超时即放弃本次调用', type: 'number', defaultValue: 90000, env: 'AI_CODEX_TIMEOUT' },
+  { key: 'model.local_agent', component: 'model', label: '本机 Agent', desc: 'codex = 优先用本机 codex CLI 生成；none/留空 = 使用云端模型', type: 'string', defaultValue: '', env: 'AI_LOCAL_AGENT' },
+  { key: 'model.production_segment_timeout_ms', component: 'model', label: '成片分段超时（毫秒）', desc: '成片流水线单段模型调用的最长等待', type: 'number', defaultValue: 90000, env: 'AI_PRODUCTION_SEGMENT_TIMEOUT' },
+  { key: 'agent.model_timeout_ms', component: 'agent', label: 'Agent 模型超时（毫秒）', desc: 'Agentic 编排单次模型决策的最长等待', type: 'number', defaultValue: 20000, env: 'AGENT_MODEL_TIMEOUT_MS' },
+  { key: 'agent.harness_enabled', component: 'agent', label: 'Python Harness 开关', desc: '开启后决策委托 Python AI Agent（apps/agent）；未开启或失败降级本地规划', type: 'boolean', defaultValue: false, env: 'AI_AGENT_HARNESS_ENABLED' },
+  { key: 'agent.base_url', component: 'agent', label: 'Python Agent 地址', desc: 'Python AI Agent（FastAPI）根地址；填了且开关开启才调用', type: 'string', defaultValue: 'http://127.0.0.1:8899', env: 'AI_AGENT_BASE_URL' },
+  { key: 'agent.api_prefix', component: 'agent', label: 'Python Agent API 前缀', desc: 'Python Agent 路由前缀，决策端点为 <前缀>/ai/harness/decide', type: 'string', defaultValue: '/api', env: 'AI_AGENT_API_PREFIX' },
+
+  // 安全（内部通道双鉴权；密钥加密落库、后台只回掩码）
+  { key: 'security.backend_api_key', component: 'security', label: '服务级主密钥', desc: '内部通道签名主密钥（kid=primary），与 Python Agent 侧约定一致；轮换后旧签名立即失效', type: 'string', defaultValue: '', secret: true, env: 'BACKEND_API_KEY' },
+  { key: 'security.backend_api_keys', component: 'security', label: '服务级密钥列表', desc: 'kid:secret 逗号分隔的轮换密钥列表，主密钥覆盖同名 kid', type: 'string', defaultValue: '', secret: true, env: 'BACKEND_API_KEYS' },
+  { key: 'security.ticket_secret', component: 'security', label: '用户票据主密钥', desc: '服务间用户票据签发主密钥', type: 'string', defaultValue: '', secret: true, env: 'SERVICE_USER_TICKET_SECRET' },
+  { key: 'security.ticket_secrets', component: 'security', label: '用户票据密钥列表', desc: 'kid:secret 逗号分隔的票据验签密钥列表（轮换期逐个尝试）', type: 'string', defaultValue: '', secret: true, env: 'SERVICE_USER_TICKET_SECRETS' },
+  { key: 'security.internal_ip_allowlist', component: 'security', label: '内部通道 IP 白名单', desc: '内部通道允许的来源 IP/CIDR 列表（格式见 security/ip-allowlist）；留空不限制', type: 'string', defaultValue: '', env: 'INTERNAL_IP_ALLOWLIST' },
+  { key: 'security.internal_scope_map', component: 'security', label: '内部通道 Scope 映射', desc: 'kid 到平台/场景权限的映射（格式见 security/scope）；留空不做 scope 校验', type: 'string', defaultValue: '', env: 'INTERNAL_SCOPE_MAP' },
+  { key: 'system.tls_verify', component: 'system', label: '出站 TLS 严格校验', desc: '开启后本机出站 HTTPS 校验证书；本机代理 TUN 中间层下可能失败，默认关闭仅限本机开发', type: 'boolean', defaultValue: false, env: 'MD_TLS_VERIFY' },
+
+  // 采集 / 转写 / 系统运行时
+  { key: 'collect.video_intel_auto_fetch', component: 'collect', label: '启动时自动采集', desc: '开启后服务启动自动抓一轮样本；默认关闭，避免每次重启烧额度。改后需重启', type: 'boolean', defaultValue: false, env: 'VIDEO_INTEL_AUTO_FETCH', restartRequired: true },
+  { key: 'collect.video_intel_seed_path', component: 'collect', label: '种子数据文件', desc: '演示种子 JSON 路径；留空用 apps/api/data/video-intel-seed.json。改后需重启（进程内缓存）', type: 'string', defaultValue: '', env: 'VIDEO_INTEL_SEED', restartRequired: true },
+  { key: 'transcribe.python', component: 'transcribe', label: 'Python 解释器', desc: '跑 faster-whisper 的解释器路径或命令名；留空自动探测 .venv-asr / python3。改后需重启', type: 'string', defaultValue: '', env: 'TRANSCRIBE_PYTHON', restartRequired: true },
+  { key: 'transcribe.model', component: 'transcribe', label: '模型档位', desc: 'faster-whisper 模型大小（tiny/base/small/medium/large-v3），越大越准也越慢', type: 'string', defaultValue: 'small', env: 'TRANSCRIBE_MODEL' },
+  { key: 'transcribe.timeout_ms', component: 'transcribe', label: '单次超时（毫秒）', desc: '一段音频转写的最长等待', type: 'number', defaultValue: 60000, env: 'TRANSCRIBE_TIMEOUT' },
+  { key: 'transcribe.worker_enabled', component: 'transcribe', label: '常驻 worker', desc: '开启 = 进程内常驻 worker（模型只加载一次）；关闭 = 每次 spawn 一次性脚本。改后需重启', type: 'boolean', defaultValue: true, env: 'TRANSCRIBE_WORKER', restartRequired: true },
+  { key: 'transcribe.debug', component: 'transcribe', label: '转写调试日志', desc: '开启后把 worker stderr 打到服务日志，排查用', type: 'boolean', defaultValue: false, env: 'TRANSCRIBE_DEBUG' },
+  { key: 'system.python_bin', component: 'system', label: 'Python 路径（剪辑/数字人）', desc: '成片/剪辑与本地数字人驱动调用的解释器，与转写服务分开配置', type: 'string', defaultValue: '/usr/bin/python3', env: 'PYTHON_BIN' },
+  { key: 'system.ytdlp_bin', component: 'system', label: 'yt-dlp 路径', desc: '链接解析下载器；填命令名则走 PATH', type: 'string', defaultValue: 'yt-dlp', env: 'YTDLP_BIN' },
+  { key: 'system.plugins_dir', component: 'system', label: '插件目录', desc: '插件扫描根目录；留空按候选路径自动探测。改后重新扫描/重启生效', type: 'string', defaultValue: '', env: 'PLUGINS_DIR', restartRequired: true },
+  { key: 'system.plugin_registry_url', component: 'system', label: '插件市场 Registry 地址', desc: '远端插件市场目录 URL（白名单校验）；留空用本地 plugins/registry.json', type: 'string', defaultValue: '', env: 'PLUGIN_REGISTRY_URL' },
+
+  // 发布 / 数字人 / 技能
+  { key: 'publish.media_secret', component: 'publish', label: '发布媒体签名密钥', desc: '发布链路媒体 URL 签名密钥；留空按既有回落逻辑处理', type: 'string', defaultValue: '', secret: true, env: 'PUBLISH_MEDIA_SECRET' },
+  { key: 'site.web_port', component: 'site', label: '前台端口', desc: '拼发布媒体本地 URL 用的前台端口（http://localhost:<端口>）', type: 'number', defaultValue: 3100, env: 'MD_WEB_PORT' },
+  { key: 'digital_human.jimeng_access_key', component: 'digital_human', label: '即梦 Access Key', desc: '火山 OpenAPI Access Key（即梦/数字人云驱动）', type: 'string', defaultValue: '', secret: true, env: 'JIMENG_ACCESS_KEY' },
+  { key: 'digital_human.jimeng_secret_key', component: 'digital_human', label: '即梦 Secret Key', desc: '火山 OpenAPI Secret Key（即梦/数字人云驱动）', type: 'string', defaultValue: '', secret: true, env: 'JIMENG_SECRET_KEY' },
+  { key: 'digital_human.musetalk_endpoint', component: 'digital_human', label: 'MuseTalk 服务地址', desc: '自托管 MuseTalk GPU 推理服务地址；留空表示未部署', type: 'string', defaultValue: '', env: 'MUSETALK_ENDPOINT' },
+  { key: 'skill.github_token', component: 'skill', label: 'GitHub Token', desc: '技能导入拉取 GitHub 仓库时用的 Token（提高限额/私有仓库）；加密落库', type: 'string', defaultValue: '', secret: true, env: 'GITHUB_TOKEN' },
 ];
 
 export const CONFIG_SCHEMA_MAP: Map<string, ConfigSchemaItem> = new Map(
   CONFIG_SCHEMAS.map((item) => [item.key, item]),
 );
+
+/**
+ * 引导项（bootstrap）：启动必需、只能放 .env / 进程环境，不进配置中心编辑。
+ * 后台配置中心只读明示是否已配置（不回值），避免误以为能在页面改。
+ */
+export const BOOTSTRAP_ENV_ITEMS: Array<{ key: string; label: string; desc: string }> = [
+  { key: 'PORT', label: '后端端口', desc: 'API 监听端口（默认 3101），进程启动时读取' },
+  { key: 'DATABASE_PATH', label: '数据库路径', desc: 'SQLite 文件位置，打开数据库前就需要，无法存进数据库自身' },
+  { key: 'CONFIG_MASTER_KEY', label: '配置主密钥', desc: '敏感配置 AES 加密主密钥；改动会使已加密配置无法解密' },
+  { key: 'SECRET_ENCRYPTION_KEY', label: '用户密钥加密主密钥', desc: 'BYOK 等用户密钥的加密主密钥；改动会使存量密文无法解密' },
+  { key: 'APP_ENV', label: '运行环境', desc: 'dev / production；生产必须显式配置加密主密钥' },
+  { key: 'ADMIN_INITIAL_PASSWORD', label: '初始管理员密码', desc: '仅首次初始化管理员时使用，初始化后不再读取' },
+  { key: 'NODE_EXTRA_CA_CERTS', label: 'CA 证书链', desc: 'Node 出站 HTTPS 的系统证书链路径，进程启动期生效' },
+];

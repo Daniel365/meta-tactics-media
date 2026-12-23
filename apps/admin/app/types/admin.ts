@@ -49,7 +49,10 @@ export interface ConfigItem {
   value: unknown
   defaultValue?: unknown
   configured?: boolean
-  source?: 'db' | 'default' | string
+  source?: 'db' | 'env' | 'default' | string
+  /** env 回落变量名（来源为 env 时明示） */
+  env_name?: string | null
+  restart_required?: boolean
   encrypted?: boolean
   version?: number
   updated_by?: string | null
@@ -69,4 +72,14 @@ export interface AdminSetupStatus {
   needs_setup: boolean
   reason: 'no_admin' | 'seed_default_password' | 'initialized'
   local_only: true
+}
+
+/** 引导项（.env 只读明示，不可后台编辑） */
+export interface BootstrapEnvItem {
+  key: string
+  label: string
+  desc: string
+  configured: boolean
+  source: 'env'
+  editable: false
 }

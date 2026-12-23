@@ -41,9 +41,10 @@ export class AuthService {
    * 或后台配置 security.dev_demo_fallback=true。生产环境禁止开启。
    */
   devDemoFallback(): boolean {
-    if (process.env.DEV_DEMO_FALLBACK === '1' || process.env.DEV_DEMO_FALLBACK === 'true') return true;
     try {
-      return this.config?.getBool('security.dev_demo_fallback') ?? false;
+      // DB（配置中心）> env DEV_DEMO_FALLBACK 回落 > 默认关，见 config-schemas
+      return this.config?.getBool('security.dev_demo_fallback')
+        ?? (process.env.DEV_DEMO_FALLBACK === '1' || process.env.DEV_DEMO_FALLBACK === 'true');
     } catch {
       return false;
     }
@@ -106,7 +107,8 @@ export class AuthService {
     );
     return {
       user,
-      workspace: ws ?? { id: DEMO_WORKSPACE_ID, name: 'AI自媒体工作台', role: 'owner', theme: 'plum' },
+      // 收紧：无工作台不再冒充演示工作台（仅开发演示开关开启时回落），前端据 null 引导建工作台
+      workspace: ws ?? (this.devDemoFallback() ? { id: DEMO_WORKSPACE_ID, name: 'AI自媒体工作台', role: 'owner', theme: 'plum' } : null),
       workspaces: list,
       csrf_token: this.csrfFor(userId),
     };
@@ -320,7 +322,7 @@ export class AuthService {
     return sid;
   }
 
-  /** 供全局 WorkspaceGuard 按 sid 解析真实用户，未登录回落演示账号 */
+  /** 供全局 WorkspaceGuard 按 sid 解析真实用户（未登录返回 ''，仅开发演示开关开启时回落演示账号） */
   userIdForSid(sid?: string): string {
     return this.sessionUser(sid);
   }

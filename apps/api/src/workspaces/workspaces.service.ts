@@ -5,6 +5,7 @@ import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './
 import { MODELS, RATIOS, RESOLUTIONS, SCENE_CONFIG, allowedModelsForScene, effectiveScene, modelAllowsRatioFor, modelAllowsResolutionFor, normalizePlatform, normalizePlatformConfig, resolutionLabel, resolveModelDef, type CustomModelDef, type EffectiveScene, type RatioKey, type ResolutionKey, type SceneKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
 import { parseKinds } from '../common/catalog/model-kinds';
 import { engineLabel } from '../plugins/local-engines';
+import { runtimeConfigString } from '../config-center/runtime-config';
 
 const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
 const now = () => new Date().toISOString();
@@ -617,7 +618,7 @@ export class WorkspacesService {
   private parseModel(row: any) {
     let saved: any = {};
     try { saved = JSON.parse(row?.model_config || '{}'); } catch { /* 坏数据兜底 */ }
-    const localAgent = process.env.AI_LOCAL_AGENT || '';
+    const localAgent = runtimeConfigString('model.local_agent');
     return {
       configured: !!saved.base_url || !!localAgent,
       managed: !saved.base_url && !localAgent,

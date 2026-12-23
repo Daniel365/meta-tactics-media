@@ -7,6 +7,7 @@ import type { ChatRequest, ChatResult, ModelAdapter } from './adapter.interface'
 import { openAiChat } from './adapter.interface';
 import type { DiscoveredModel, LlmModelRow, ProbeResult } from '../models.entity';
 import { BRIDGE_AGENTS, isEngineDisabled } from '../../plugins/local-engines';
+import { runtimeConfigNumber } from '../../config-center/runtime-config';
 
 /**
  * 桥接 CLI 的子进程环境：剥掉服务端自己的模型通道配置（apps/api/.env 的 OPENAI_* / AI_LOCAL_AGENT）。
@@ -161,7 +162,7 @@ export class BridgeAdapter implements ModelAdapter {
     if (isEngineDisabled(name)) throw new Error(`引擎 ${name} 已在本地桥接中禁用，请先启用开关`);
     const modelId = m.model_id || '';
     const full = `${req.system}\n\n---\n\n${req.prompt}`;
-    const timeoutMs = req.timeoutMs ?? Number(process.env.AI_CODEX_TIMEOUT || 90_000);
+    const timeoutMs = req.timeoutMs ?? runtimeConfigNumber('model.codex_timeout_ms', 90_000);
 
     if (name === 'codex') {
       // 复用现有 codex 通道的调用形状：-o 落文件读回，stdin 必须 ignore（否则 codex 挂住等输入）

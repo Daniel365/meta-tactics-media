@@ -10,6 +10,7 @@ import { fromLegacy } from '../collect/bridge';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { toVideoItems } from '../collect/gateway-item';
 import { ConfigService } from '../system/config.service';
+import { runtimeConfigBool } from '../config-center/runtime-config';
 import {
   ChannelHealth,
   ChannelSpec,
@@ -82,13 +83,13 @@ export class VideoIntelService implements OnModuleInit {
     }
     // 启动采集默认关闭：dev 模式下 tsc --watch 每次编译成功就重启，
     // 而这条路径每跑一次约 16 条 × $0.00499 ≈ $0.08，重启 60 次就能烧光 $5 月额度。
-    // 需要预热库存时显式设 VIDEO_INTEL_AUTO_FETCH=on。
-    const autoFetch = /^(on|1|true|yes)$/i.test(process.env.VIDEO_INTEL_AUTO_FETCH ?? '');
+    // 需要预热库存时在配置中心开启 collect.video_intel_auto_fetch（或 env VIDEO_INTEL_AUTO_FETCH=on）。
+    const autoFetch = runtimeConfigBool('collect.video_intel_auto_fetch');
     // 启动预热同样走统一通道：配了哪条真实通道就用哪条，没配就只同步上游库存
     const startup = this.pickChannel(true);
     const paid = startup.name !== 'seed_fixture';
     if (paid && !autoFetch) {
-      this.logger.log(`启动采集已跳过（VIDEO_INTEL_AUTO_FETCH 未开启，避免每次重启消耗 ${startup.name} 额度）`);
+      this.logger.log(`启动采集已跳过（collect.video_intel_auto_fetch 未开启，避免每次重启消耗 ${startup.name} 额度）`);
     } else if (paid && startup.health.available) {
       try {
         const items = await startup.run.hot(16);

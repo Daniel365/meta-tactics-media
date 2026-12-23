@@ -139,7 +139,7 @@
       <div v-else class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-platform-avatar-list>
         <article v-for="a in platformAvatars" :key="a.id" class="grid content-start gap-2 overflow-hidden rounded-[12px] border border-border" :class="!a.available && 'opacity-75'">
           <div class="relative aspect-[3/4] bg-secondary">
-            <img v-if="a.preview_url && !brokenImgs.has(a.id)" :src="a.preview_url" :alt="a.name" loading="lazy" class="h-full w-full object-cover" @error="markBroken(a.id)" />
+            <img v-if="platformImg(a)" :src="platformImg(a)" :alt="a.name" loading="lazy" class="h-full w-full object-cover" @error="onPlatformImgError(a)" />
             <span v-else class="grid h-full w-full place-items-center bg-gradient-to-br from-secondary to-background">
               <span class="grid place-items-center gap-1.5 text-center">
                 <span class="grid h-12 w-12 place-items-center rounded-full bg-background/70 text-[18px] font-semibold text-muted-foreground">{{ a.name.slice(0, 1) }}</span>
@@ -235,6 +235,7 @@ import {
   readImageAsDataUrl,
   useDigitalHumans,
   type DigitalHuman,
+  type PlatformDigitalHuman,
 } from '~/composables/useDigitalHumans';
 
 useHead({ title: `数字人 · ${useAppConfig().brand.name}` });
@@ -250,6 +251,24 @@ const apiUrl = (p: string) => (p.startsWith('/api') ? p : `/api${p}`);
 /** 图片加载失败（预览图 404 / 形象图文件丢失）时回落到占位，不留破图图标 */
 const brokenImgs = reactive(new Set<string>());
 const markBroken = (key: string) => { brokenImgs.add(key); };
+
+/**
+ * 平台数字人卡片图：本地形象图（后端 image_url，随包内置图）优先——不依赖网关
+ * 目录同步是否已带 preview_url、也不依赖网关 3301 是否可达；本地图加载失败再
+ * 回落网关 preview_url，两条都失败才显示「无预览图」占位。
+ */
+const platformImg = (a: PlatformDigitalHuman): string => {
+  if (a.image_url && !brokenImgs.has(`platform:${a.id}:local`)) return apiUrl(a.image_url);
+  if (a.preview_url && !brokenImgs.has(`platform:${a.id}:preview`)) return a.preview_url;
+  return '';
+};
+const onPlatformImgError = (a: PlatformDigitalHuman) => {
+  if (a.image_url && !brokenImgs.has(`platform:${a.id}:local`)) {
+    brokenImgs.add(`platform:${a.id}:local`);
+  } else {
+    brokenImgs.add(`platform:${a.id}:preview`);
+  }
+};
 
 const reload = () => dh.load(workspace.value?.id ?? '');
 onMounted(async () => {

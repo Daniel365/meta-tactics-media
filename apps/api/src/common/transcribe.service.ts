@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, extname } from 'node:path';
 import { transcribePython } from './python-runtime';
+import { runtimeConfigBool, runtimeConfigNumber, runtimeConfigString } from '../config-center/runtime-config';
 
 export interface TranscribeResult {
   ok: boolean;
@@ -27,7 +28,7 @@ interface PendingRequest {
  * 协议：stdin 每行一个请求 JSON {id,file,model}，stdout 每行一个响应 JSON {id,ok,text,error}。
  * 通过 id 把响应分发回对应 Promise；worker 崩溃/超时自动重启并把在途请求以明确错误结清。
  *
- * 设 TRANSCRIBE_WORKER=0 可回退到旧的「每次 spawn 一次性脚本」路径（便于对比/排查）。
+ * 配置中心关闭 transcribe.worker_enabled（或 env TRANSCRIBE_WORKER=0）可回退到旧的一次性脚本路径，改后需重启。
  */
 @Injectable()
 export class TranscribeService implements OnModuleInit, OnModuleDestroy {
@@ -36,8 +37,13 @@ export class TranscribeService implements OnModuleInit, OnModuleDestroy {
   private readonly python = transcribePython();
   private readonly cwd = resolve(__dirname, '../..');
   private readonly maxBytes = 12 * 1024 * 1024; // 原始音频上限 12MB（约 10 分钟 opus）
-  private readonly reqTimeoutMs = Number(process.env.TRANSCRIBE_TIMEOUT || 60000);
-  private readonly useWorker = String(process.env.TRANSCRIBE_WORKER ?? '1') !== '0';
+  // 配置中心现读（DB > env 回落）：超时/模型/调试热生效，worker 开关改后需重启
+  private get reqTimeoutMs(): number {
+    return runtimeConfigNumber('transcribe.timeout_ms', 60000);
+  }
+  private get useWorker(): boolean {
+    return runtimeConfigBool('transcribe.worker_enabled', true);
+  }
 
   private worker: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
@@ -94,7 +100,7 @@ export class TranscribeService implements OnModuleInit, OnModuleDestroy {
     });
     child.stderr.on('data', (d) => {
       // worker 用 stderr 打加载日志；只在显式开启时透出，避免噪音
-      if (process.env.TRANSCRIBE_DEBUG === '1') process.stderr.write(`[stt-worker] ${d.toString()}`);
+      if (runtimeConfigBool('transcribe.debug')) process.stderr.write(`[stt-worker] ${d.toString()}`);
     });
     child.on('error', () => this.onWorkerExit());
     child.on('close', () => this.onWorkerExit());
@@ -148,7 +154,7 @@ export class TranscribeService implements OnModuleInit, OnModuleDestroy {
       }, this.reqTimeoutMs);
       this.pending.set(id, { resolve: resolvePromise, timer });
       try {
-        w.stdin.write(JSON.stringify({ id, file, model: process.env.TRANSCRIBE_MODEL || 'small' }) + '\n');
+        w.stdin.write(JSON.stringify({ id, file, model: runtimeConfigString('transcribe.model', 'small') }) + '\n');
       } catch {
         clearTimeout(timer);
         this.pending.delete(id);

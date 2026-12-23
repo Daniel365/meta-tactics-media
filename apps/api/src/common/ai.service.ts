@@ -4,6 +4,7 @@ import { SkillService } from '../skills/skill.service';
 import { SkillSurface, isSkillSurface } from '../skills/skill.entity';
 import { ModelRegistry } from '../models/registry.service';
 import { ROUTE_KEY_SPEC, type TextRouteKey } from './catalog/route-keys';
+import { runtimeConfigNumber, runtimeConfigString } from '../config-center/runtime-config';
 
 export interface GenerateOptions {
   mode: 'rewrite' | 'original' | 'continuation';
@@ -54,9 +55,10 @@ export class AiService {
       key: get('OPENAI_API_KEY'),
       model: get('OPENAI_MODEL', 'doubao-seed-2-1-pro-260915'),
       // 本地 Agent 通道：AI_LOCAL_AGENT=codex 时优先用本机 codex CLI 生成真实内容
-      localAgent: get('AI_LOCAL_AGENT'),
-      codexBin: process.env.AI_CODEX_BIN || 'codex',
-      codexTimeout: Number(process.env.AI_CODEX_TIMEOUT || 90_000),
+      // 本机 Agent 三项已迁配置中心（DB > env 回落），热生效
+      localAgent: runtimeConfigString('model.local_agent'),
+      codexBin: runtimeConfigString('model.codex_bin', 'codex'),
+      codexTimeout: runtimeConfigNumber('model.codex_timeout_ms', 90_000),
     };
   }
 

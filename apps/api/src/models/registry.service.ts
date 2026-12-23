@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { ConfigService } from '../system/config.service';
+import { runtimeConfigString } from '../config-center/runtime-config';
 import { ROUTE_KEY_SPEC, routeChain, type ModelKind, type TextRouteKey } from '../common/catalog/route-keys';
 import type { LlmModelRow, ModelMode } from './models.entity';
 import type { ChatRequest, ChatResult, ModelAdapter } from './adapters/adapter.interface';
@@ -177,7 +178,7 @@ export class ModelRegistry {
     if (kind !== 'text') return null; // env 只覆盖文本；生图走即梦固定通道
     const base = this.cfg('OPENAI_BASE_URL');
     const key = this.cfg('OPENAI_API_KEY');
-    const localAgent = this.cfg('AI_LOCAL_AGENT');
+    const localAgent = runtimeConfigString('model.local_agent');
     const model = this.cfg('OPENAI_MODEL');
     if (!localAgent && !(base && key)) return null;
     const ts = new Date(0).toISOString();

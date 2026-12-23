@@ -29,6 +29,7 @@ import { SkillService } from '../skills/skill.service';
 import { SkillImportService } from '../skills/skill-import.service';
 import { PluginService } from '../plugins/plugin.service';
 import { JobsService } from '../tasks/jobs.service';
+import { runtimeConfigString } from '../config-center/runtime-config';
 
 /**
  * 后台运维面（/api/admin/*）：前台非用户功能迁入后台的统一入口。
@@ -104,7 +105,7 @@ export class AdminOpsController {
           configured: this.ai.live,
           model: this.config.get('OPENAI_MODEL'),
           base_url: this.config.get('OPENAI_BASE_URL'),
-          local_agent: this.config.get('AI_LOCAL_AGENT'),
+          local_agent: runtimeConfigString('model.local_agent'),
         },
         gateway_configured: this.gateway.configured,
       },
@@ -116,6 +117,13 @@ export class AdminOpsController {
         breakdown: this.ledger.breakdown(),
       },
     };
+  }
+
+  /** 运行时 env 配置（旧注册表分组）：配置中心页统一维护，敏感脱敏、来源明示 */
+  @RequirePermission('system:read')
+  @Get('env-configs')
+  envConfigs() {
+    return this.config.effective();
   }
 
   @RequirePermission('system:write')
