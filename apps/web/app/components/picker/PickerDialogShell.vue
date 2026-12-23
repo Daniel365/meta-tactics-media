@@ -61,7 +61,7 @@
         </div>
       </div>
 
-      <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+      <div class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
         <slot name="preview" />
 
         <div v-if="!total" class="rounded-[12px] border border-dashed border-border px-4 py-10 text-center">
@@ -174,6 +174,11 @@ const onDocMouseDown = (e: MouseEvent) => {
 const onKeyDown = (e: KeyboardEvent) => {
   if (e.key === 'Escape') emit('update:modelValue', false);
 };
+/** 面板内部滚动（左右列各自滚动）不触发重定位，避免滚动时反复算位置发涩；只跟随页面滚动 */
+const onScroll = (e: Event) => {
+  if (panelRef.value?.contains(e.target as Node)) return;
+  updatePosition();
+};
 
 watch(
   () => props.modelValue,
@@ -182,7 +187,7 @@ watch(
     if (open) {
       updatePosition();
       window.addEventListener('resize', updatePosition);
-      window.addEventListener('scroll', updatePosition, true);
+      window.addEventListener('scroll', onScroll, true);
       document.addEventListener('mousedown', onDocMouseDown);
       document.addEventListener('keydown', onKeyDown);
       await nextTick();
@@ -190,7 +195,7 @@ watch(
       searchRef.value?.focus({ preventScroll: true });
     } else {
       window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
+      window.removeEventListener('scroll', onScroll, true); 
       document.removeEventListener('mousedown', onDocMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     }
@@ -200,7 +205,7 @@ watch(
 onBeforeUnmount(() => {
   if (typeof window === 'undefined') return;
   window.removeEventListener('resize', updatePosition);
-  window.removeEventListener('scroll', updatePosition, true);
+  window.removeEventListener('scroll', onScroll, true);
   document.removeEventListener('mousedown', onDocMouseDown);
   document.removeEventListener('keydown', onKeyDown);
 });

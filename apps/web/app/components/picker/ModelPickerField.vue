@@ -13,7 +13,7 @@
     @keydown.enter.prevent="open = !open"
     @keydown.space.prevent="open = !open"
   >
-    <span class="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] bg-primary/10 text-[15px] font-semibold text-primary">{{ (selected?.label || '模').slice(0, 1) }}</span>
+    <ProviderIcon :provider-key="selected?.providerSlug" :provider-label="selected?.providerLabel || summary.split(' · ')[0]" :name="selected?.label || '模'" :size="40" />
     <span class="grid min-w-0 flex-1 gap-0.5">
       <strong class="truncate text-[13.5px] font-semibold">{{ selected?.label || '未选择模型' }}</strong>
       <small class="truncate text-[11px] text-muted-foreground">{{ summary }}</small>

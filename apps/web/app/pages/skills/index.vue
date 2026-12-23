@@ -19,17 +19,17 @@
       <Empty v-else-if="!shown.length" mark="技" title="暂无技能" description="点右上角新增你的第一个技能。" />
       <div v-else class="grid gap-2">
         <article v-for="s in shown" :key="s.id" class="grid gap-2 rounded-[12px] border border-border p-3">
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <div class="grid min-w-0 gap-0.5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="grid min-w-0 flex-1 gap-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
                 <strong class="text-[13.5px] font-semibold">{{ s.displayName || s.name }}</strong>
                 <Badge tone="outline">{{ s.ownerWorkspaceId ? '我的技能' : '平台内置' }}</Badge>
                 <Badge :tone="s.enabled ? 'success' : 'muted'">{{ s.enabled ? '已启用' : '未启用' }}</Badge>
               </div>
               <p class="line-clamp-2 text-[12px] text-muted-foreground">{{ s.description }}</p>
-              <p class="font-mono text-[11px] text-muted-foreground">{{ s.id }} · 正文 {{ s.bodyLength ?? 0 }} 字 · 挂载 {{ (s.mountedSurfaces ?? []).map(surfaceLabel).join(' / ') || '无' }}</p>
+              <p class="break-all font-mono text-[11px] text-muted-foreground">{{ s.id }} · 正文 {{ s.bodyLength ?? 0 }} 字 · 挂载 {{ (s.mountedSurfaces ?? []).map(surfaceLabel).join(' / ') || '无' }}</p>
             </div>
-            <div class="flex items-center gap-1">
+            <div class="flex shrink-0 items-center gap-1">
               <Button size="sm" variant="ghost" @click="openDetail(s)">{{ s.ownerWorkspaceId ? '详情/编辑' : '详情' }}</Button>
               <Button v-if="s.ownerWorkspaceId" size="sm" variant="ghost" @click="toggleEnabled(s)">{{ s.enabled ? '停用' : '启用' }}</Button>
               <Button v-if="s.ownerWorkspaceId" size="sm" variant="ghost" @click="removeSkill(s)">删除</Button>

@@ -29,24 +29,30 @@
       </span>
     </template>
 
-    <div class="grid gap-3 sm:grid-cols-[150px_minmax(0,1fr)]" data-skill-picker>
-      <!-- 左侧：来源 -->
-      <nav class="flex gap-1.5 overflow-x-auto pb-1 sm:sticky sm:top-0 sm:max-h-full sm:flex-col sm:self-start sm:overflow-x-hidden sm:pb-0 sm:pr-1" aria-label="技能来源">
+    <div class="grid items-start gap-3 sm:grid-cols-[196px_minmax(0,1fr)]" data-skill-picker>
+      <!-- 左侧：来源（独立滚动，不与右侧同步；悬停 title 看全名；已选为右上角对勾） -->
+      <nav class="flex gap-1.5 overflow-x-auto overscroll-contain pb-1 sm:sticky sm:top-0 sm:max-h-[min(440px,62vh)] sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto sm:pb-0 sm:pr-1 [scrollbar-gutter:stable]" aria-label="技能来源">
         <button
           v-for="c in categories"
           :key="c.key"
           type="button"
-          class="flex shrink-0 items-center gap-1.5 rounded-[10px] border px-2 py-2 text-left text-[12.5px] transition-colors sm:w-full"
-          :class="activeCategory === c.key
-            ? 'border-primary bg-primary/10 font-medium text-primary'
-            : 'border-border text-muted-foreground hover:bg-secondary hover:text-foreground'"
+          :title="c.label"
+          class="relative flex shrink-0 items-center gap-1.5 rounded-[10px] border px-2 py-2 text-left text-[12.5px] transition-colors sm:w-full"
+          :class="[
+            activeCategory === c.key
+              ? 'border-primary bg-primary/10 font-medium text-primary'
+              : 'border-border text-muted-foreground hover:bg-secondary hover:text-foreground',
+            c.selected ? 'pr-10' : '',
+          ]"
           :aria-pressed="activeCategory === c.key"
           @click="activeCategory = c.key"
         >
           <span class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-secondary text-[11px] font-semibold text-foreground">{{ c.label.slice(0, 1) }}</span>
           <span class="min-w-0 flex-1 truncate">{{ c.label }}</span>
-          <span v-if="c.selected" class="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">✓{{ c.selected }}</span>
           <span class="shrink-0 text-[11px] text-muted-foreground">{{ c.count }}</span>
+          <span v-if="c.selected" class="absolute right-1.5 top-1.5 flex h-[18px] min-w-[18px] items-center justify-center gap-0.5 rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground" :aria-label="`已选 ${c.selected} 个`">
+            <Check class="h-3 w-3" /><span v-if="c.selected > 1">{{ c.selected }}</span>
+          </span>
         </button>
       </nav>
 
@@ -55,7 +61,7 @@
         <article
           v-for="s in shown"
           :key="s.id"
-          class="grid cursor-pointer content-start gap-2 rounded-[12px] border bg-background p-3 transition-all hover:border-primary/60 hover:shadow-md"
+          class="relative grid cursor-pointer content-start gap-2 rounded-[12px] border bg-background p-3 transition-all hover:border-primary/60 hover:shadow-md" 
           :class="selectedIds.includes(s.id) ? 'border-primary ring-2 ring-primary/30' : 'border-border'"
           role="checkbox"
           :aria-checked="selectedIds.includes(s.id)"
@@ -69,14 +75,16 @@
           <div class="flex items-start gap-2.5">
             <span class="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] bg-primary/10 text-[15px] font-semibold text-primary">{{ displayName(s).slice(0, 1) }}</span>
             <div class="grid min-w-0 flex-1 gap-0.5">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <strong class="truncate text-[13.5px] font-semibold">{{ displayName(s) }}</strong>
+              <div class="flex flex-wrap items-center gap-1.5" :class="selectedIds.includes(s.id) ? 'pr-6' : ''">
+                <strong class="truncate text-[13.5px] font-semibold" :title="displayName(s)">{{ displayName(s) }}</strong>
                 <Badge tone="muted">{{ s.scope === 'workspace' ? '我的技能' : '平台内置' }}</Badge>
-                <span v-if="selectedIds.includes(s.id)" class="rounded-full bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground">✓ 已选</span>
               </div>
               <small class="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">{{ s.description || '暂无描述' }}</small>
             </div>
           </div>
+          <span v-if="selectedIds.includes(s.id)" class="absolute right-2 top-2 grid h-5 w-5 place-items-center rounded-full bg-primary text-primary-foreground" aria-label="已选">
+            <Check class="h-3.5 w-3.5" />
+          </span>
         </article>
       </div>
     </div>
@@ -84,6 +92,7 @@
 </template>
 
 <script setup lang="ts">
+import { Check } from 'lucide-vue-next';
 import type { SkillItem } from '~/composables/useSkills';
 
 const props = withDefaults(defineProps<{
