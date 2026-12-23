@@ -4,8 +4,8 @@ import { fmtDate } from '~/utils/format'
 
 /**
  * 模型中心（自前台 /models 迁入）：平台模型列表/启停/编辑、场景路由矩阵、
- * 供应商（本地引擎）分组同步。与「网关资产」分工：网关资产是供给目录
- * （网关卖什么），本页是本地消费路由（各环节实际用哪个模型）。
+ * 供应商（本地引擎）分组同步。与「网关监控」分工：网关监控看同步/调用/成本/异常，
+ * 本页是本地消费路由（各环节实际用哪个模型）。
  */
 const api = useAdminApi()
 const toast = useToast()
@@ -159,14 +159,14 @@ async function attachGroup() {
   <div class="grid gap-5">
     <PageHeader title="模型中心" desc="平台模型、场景路由与供应商分组（自前台模型管理迁入）">
       <template #actions>
-        <Button variant="outline" size="sm" @click="navigateTo('/gateway-assets')">去网关资产</Button>
+        <Button variant="outline" size="sm" @click="navigateTo('/gateway-assets')">去网关监控</Button>
         <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button size="sm" @click="openCreate"><Plus />新增模型</Button>
       </template>
     </PageHeader>
 
     <div class="rounded-md border bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground">
-      分工：「网关资产」管供给目录（网关提供哪些模型/音色/数字人及倍率）；本页管本地消费路由（平台模型清单、各创作环节实际用哪个模型）。前台创作页的模型下拉仍只读本页启用模型。
+      分工：「网关监控」看网关同步状态、调用量、内部成本与异常（音色/数字人目录分别在音色中心/数字人中心）；本页管本地消费路由（平台模型清单、各创作环节实际用哪个模型）。前台创作页的模型下拉仍只读本页启用模型。
     </div>
 
     <div class="grid gap-4 sm:grid-cols-3">

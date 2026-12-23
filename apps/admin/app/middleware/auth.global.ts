@@ -15,6 +15,11 @@ export default defineNuxtRouteMiddleware(async (to) => {
     return
   }
 
+  // 忘记密码找回/重置：未登录可达（已登录也可达，重置会踢掉全部会话）
+  if (to.path === '/forgot-password' || to.path === '/reset-password') {
+    return
+  }
+
   if (to.path === '/login') {
     if (auth.isLoggedIn.value) {
       return navigateTo(auth.mustChangePassword.value ? '/change-password' : '/')

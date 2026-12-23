@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import {
-  Blocks, BookOpen, BookOpenText, Boxes, ChevronDown, Circle, Cpu, CreditCard, Gift, HardDrive, KeyRound, LayoutDashboard, ListTodo,
+  Activity, Blocks, BookOpen, BookOpenText, Boxes, ChevronDown, Circle, Cpu, CreditCard, Gift, HardDrive, KeyRound, LayoutDashboard, ListTodo,
   LogOut, Megaphone, Menu, Mic, Package, PanelLeftClose, PanelLeftOpen, Receipt,
-  ScrollText, Search, Settings2, Share2, ShieldAlert, ShieldCheck, Sparkles, Tags, Ticket, UserCog, Users, Wrench, X,
+  ScanFace, ScrollText, Search, Settings2, Share2, ShieldAlert, ShieldCheck, Sparkles, Tags, Ticket, UserCog, Users, Wrench, X,
 } from 'lucide-vue-next'
 import { navContext, navFromMenus, navFromPermissions } from '~/utils/nav'
 import { toPaged } from '~/utils/format'
@@ -15,7 +15,7 @@ const { confirm } = useConfirm()
 const ICONS: Record<string, any> = {
   LayoutDashboard, Users, UserCog, Package, Gift, Tags, Receipt, BookOpen, Share2,
   CreditCard, Ticket, Megaphone, Boxes, ShieldCheck, Settings2, ScrollText, Circle,
-  Cpu, Sparkles, Wrench, Blocks, ListTodo, Mic, ShieldAlert, BookOpenText, HardDrive,
+  Cpu, Sparkles, Wrench, Blocks, ListTodo, Mic, ShieldAlert, BookOpenText, HardDrive, Activity, ScanFace,
 }
 
 /** 侧边栏：优先 auth/me 的 menus（visible 且 type=menu/directory），为空时按 permissions 兜底 */

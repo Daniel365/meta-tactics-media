@@ -387,6 +387,9 @@ const AUDIT_LABELS: Record<string, string> = {
       </template>
     </PageHeader>
 
+    <!-- 管理插件看板卡（dashboard-card slot） -->
+    <AdminPluginDashboardCard />
+
     <!-- 首屏骨架：对齐新布局（待办条/指标带/主图），切换范围保留旧数据 -->
     <div v-if="loading && !data" class="skeleton" aria-busy="true" aria-label="看板加载中">
       <Skeleton class="h-12 rounded-lg" />

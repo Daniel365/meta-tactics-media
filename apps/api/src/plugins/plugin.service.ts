@@ -70,6 +70,8 @@ export interface PluginManifest {
   version: string;
   description: string;
   author?: string;
+  /** 提供方（生态署名，如 George / 元弈）；author 为 manifest 原署名 */
+  provider?: string;
   icon?: string;
   capabilities?: string[];
   uiSlots?: PluginSlot[];
@@ -98,6 +100,7 @@ export interface PluginRegistryItem {
   description: string;
   version: string;
   author?: string;
+  provider?: string;
   icon?: string;
   keywords?: string[];
   capabilities?: string[];

@@ -31,7 +31,9 @@
   功能开关、安全、网关、风控，以及原散落 env 直读迁入的
   模型 Codex、本机 Agent、Python Harness、内部通道密钥/白名单/Scope、
   采集自动抓取/种子、转写、Python/yt-dlp/插件、发布媒体密钥/前台端口、
-  即梦/MuseTalk、GitHub Token 等。schema 注册表见
+  即梦/MuseTalk、GitHub Token、邮件 SMTP 与找回密码限流（`mail.*`，
+  env 回落 `SMTP_ENABLED/HOST/PORT/SECURE/USER/PASS/FROM`，密码加密脱敏）、
+  后台站点域名（`site.admin_domain`，拼管理员找回链接）等。schema 注册表见
   `src/config-center/config-schemas.ts`，每项 `env` 字段即回落变量名。
 - env 型配置（旧注册表分组）：模型网关（OPENAI_*）、指纹浏览器、
   网关旧地址/密钥（GATEWAY_*，动态 `gateway.*` 优先）、采集日预算、

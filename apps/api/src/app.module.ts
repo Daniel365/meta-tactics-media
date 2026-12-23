@@ -9,6 +9,7 @@ import { TtsModule } from './tts/tts.module';
 import { DigitalHumanModule } from './digital-human/digital-human.module';
 import { AiModule } from './common/ai.module';
 import { AuthModule } from './auth/auth.module';
+import { PasswordResetModule } from './password-reset/password-reset.module';
 import { WorkspacesModule } from './workspaces/workspaces.module';
 import { BillingModule } from './billing/billing.module';
 import { ReferralModule } from './referral/referral.module';
@@ -58,6 +59,8 @@ import { UserAssetsModule } from './user-assets/user-assets.module';
     DigitalHumanModule,
     AiModule,
     AuthModule,
+    // 忘记密码邮箱找回（用户端 + 管理端共用令牌体系）
+    PasswordResetModule,
     WorkspacesModule,
     BillingModule,
     ReferralModule,

@@ -44,6 +44,11 @@ apps/agent/data/*.sqlite3-*
 e2e/_*.js
 e2e/_*.mjs
 
+# 临时验收日志目录（带日期戳的过程产物）
+/admin-plugins-20261223/
+/picker-dropdown-20261223/
+/picker-verify-20261223/
+
 # 系统/编辑器
 .DS_Store
 *.log

@@ -3,7 +3,7 @@
  * 登录页本身与静态资源放行；login 页提供「返回工作台（演示模式）」入口，
  * 需要沿用旧演示流程的用户可从那里进入，不被锁死。
  */
-const PUBLIC_PATHS = ['/login'];
+const PUBLIC_PATHS = ['/login', '/forgot-password', '/reset-password'];
 
 export default defineNuxtRouteMiddleware(async (to) => {
   if (import.meta.server) return;

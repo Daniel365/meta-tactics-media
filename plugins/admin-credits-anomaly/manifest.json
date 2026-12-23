@@ -1,0 +1,23 @@
+{
+  "id": "admin-credits-anomaly",
+  "name": "积分异常检测",
+  "version": "1.0.0",
+  "description": "扫积分账本找重复扣、误扣、刷分模式，生成退分提议清单待管理员确认；只提议不执行。",
+  "author": "元弈",
+  "provider": "George / 元弈",
+  "icon": "coins",
+  "surface": "admin",
+  "hosts": ["media-admin"],
+  "permissions": ["ledger:read"],
+  "slots": ["menu-page", "dashboard-card", "row-action:ledger", "batch-action", "schedule"],
+  "writeMode": "propose",
+  "actions": [
+    { "id": "scan-ledger", "label": "扫描账本", "risk": "low", "mode": "direct", "note": "低风险直写：只写扫描记录、提议与审计，不动积分" },
+    { "id": "refund-proposal", "label": "退分提议", "risk": "high", "mode": "propose", "note": "高风险提议：管理员确认后仍需到用户管理人工调账，插件不直接退分" }
+  ],
+  "settings": [
+    { "key": "scheduleMinutes", "label": "定时扫描间隔（分钟，0=关）", "type": "number", "default": 0, "min": 0, "max": 1440 },
+    { "key": "lookbackDays", "label": "回看天数", "type": "number", "default": 30, "min": 1, "max": 365 },
+    { "key": "largeDelta", "label": "大额变动阈值（积分）", "type": "number", "default": 1000, "min": 10, "max": 100000 }
+  ]
+}

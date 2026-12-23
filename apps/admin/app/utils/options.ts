@@ -96,6 +96,18 @@ export const VOICE_GENDER_OPTIONS: OptionItem[] = [
   { label: '男声', value: 'male' },
 ]
 
+/** 数字人性别（gateway capabilities.gender / meta.gender，空串=未标注） */
+export const DIGITAL_HUMAN_GENDER_OPTIONS: OptionItem[] = [
+  { label: '男', value: 'male' },
+  { label: '女', value: 'female' },
+]
+
+/** 性别筛选：全部 / 男 / 女，未标注只在「全部」出现（与用户端一致） */
+export const GENDER_FILTER_OPTIONS: OptionItem[] = [
+  { label: '全部', value: '' },
+  ...DIGITAL_HUMAN_GENDER_OPTIONS,
+]
+
 /** 全局音色来源（tts_voices.source） */
 export const VOICE_SOURCE_OPTIONS: OptionItem[] = [
   { label: '内置种子', value: 'builtin-seed', tone: 'secondary' },

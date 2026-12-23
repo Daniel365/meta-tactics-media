@@ -2424,9 +2424,12 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       ...params,
     ).map((r) => {
       const capabilities = parseJson(r.capabilities_json, {});
+      const meta = parseJson(r.meta_json, {});
       return {
         id: r.id,
         kind: r.kind,
+        // gender 顶层透出（数字人/音色男/女筛选）：capabilities 优先，meta 兜底，未标注为空串
+        gender: (capabilities as any)?.gender ?? (meta as any)?.gender ?? '',
         external_id: r.external_id,
         asset_id: r.external_id,
         name: r.name,
@@ -2440,7 +2443,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         cost_hint_fen: r.cost_hint_fen ?? null,
         basic: r.basic === 1 || (capabilities as any)?.tier === 'basic',
         preview_url: r.preview_url ?? null,
-        meta: parseJson(r.meta_json, {}),
+        meta,
         synced_at: r.synced_at,
       };
     });

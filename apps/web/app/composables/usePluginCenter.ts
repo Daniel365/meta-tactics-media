@@ -1,5 +1,7 @@
 /**
- * 插件中心：统一插件列表 / 启停 / 安装卸载 / 配置 / 桥接探测 / Drawer 开关。
+ * 插件中心（用户端生态）：插件列表 / 接入开关 / 配置 / 连接探测 / Drawer 开关。
+ * 系统只提供生态与接入规范、不代装：插件由用户自行安装到本机/浏览器后回连，
+ * 功能由插件赋予；管理端不管插件。
  * 全局单例，供 AppSidebar 与 /plugins 页共用。所有请求走 useApi（只有 get/post/put/del，
  * 没有 patch），错误在本 composable 内消化并 notify，不向 UI 抛异常。
  *
@@ -185,7 +187,7 @@ export const usePluginCenter = () => {
         p.id === id ? data?.plugin ?? { ...p, enabled } : p,
       );
       await loadPluginSlots(true);
-      notify(`${data?.plugin?.name ?? id} 已${enabled ? '启用' : '停用'}`);
+      notify(`${data?.plugin?.name ?? id} 已${enabled ? '开启接入' : '关闭接入'}`);
       return true;
     } catch (e: any) {
       fail(e, '启停操作失败');
@@ -193,7 +195,7 @@ export const usePluginCenter = () => {
     }
   };
 
-  /** P1 无 install/uninstall API：安装即启用 manifest 插件，卸载即停用（彻底移除需删目录后 rescan）。 */
+  /** 接入开关：开启/关闭该插件在本系统的接入，不安装/卸载插件本体（本体由用户自行安装）。 */
   const install = (id: string) => setEnabled(id, true);
   const uninstall = (id: string) => setEnabled(id, false);
 
@@ -226,68 +228,26 @@ export const usePluginCenter = () => {
     return market.value;
   };
 
-  /** P0 真安装：从 GitHub raw 拉 manifest.json，sha256 校验后落盘。成功后刷新本地列表 + slot + 市场状态。 */
+  /** 系统不代装：安装入口只给引导，用户自行下载安装插件本体后回连检测。 */
   const installGithub = async (
-    dto: { repo: string; ref?: string; path?: string; sha256?: string },
+    _dto: { repo: string; ref?: string; path?: string; sha256?: string },
   ): Promise<InstallPluginResult> => {
-    try {
-      const data = await api.post<InstallPluginResult>('/plugins/install-github', dto);
-      if (!data?.ok) {
-        notify(data?.message ?? '安装失败');
-        return data ?? { ok: false, message: '安装失败' };
-      }
-      loaded.value = false;
-      await refresh(true);
-      marketLoaded.value = false;
-      await loadMarket(true);
-      notify(`已安装 ${data?.plugin?.name ?? dto.repo}`);
-      return data;
-    } catch (e: any) {
-      fail(e, '安装失败');
-      return { ok: false, message: e?.data?.message ?? e?.message ?? '安装失败' };
-    }
+    const message = '系统不代装插件：请按安装入口自行下载安装到本机/浏览器，装好后回连检测连接状态';
+    notify(message);
+    return { ok: false, message };
   };
 
-  /** P0 在线升级：仅 GitHub 来源插件，远端版本更高才覆盖 manifest，config 保留。 */
-  const upgradePlugin = async (id: string, sha256?: string): Promise<InstallPluginResult> => {
-    try {
-      const data = await api.post<InstallPluginResult>(`/plugins/${encodeId(id)}/upgrade`, sha256 ? { sha256 } : {});
-      if (!data?.ok) notify(data?.message ?? '升级失败');
-      if (data?.ok) {
-        loaded.value = false;
-        await refresh(true);
-        marketLoaded.value = false;
-        await loadMarket(true);
-      }
-      return data ?? { ok: false, message: '升级失败' };
-    } catch (e: any) {
-      fail(e, '升级失败');
-      return { ok: false, message: e?.data?.message ?? e?.message ?? '升级失败' };
-    }
+  /** 系统不代升级：用户自行下载新版插件本体后重新检测连接。 */
+  const upgradePlugin = async (_id: string, _sha256?: string): Promise<InstallPluginResult> => {
+    const message = '系统不代升级插件：请自行下载新版安装后重新检测连接状态';
+    notify(message);
+    return { ok: false, message };
   };
 
-  /** P0 真卸载：删外部插件目录 + sqlite 行，内置插件拒绝。 */
-  const uninstallPlugin = async (id: string): Promise<boolean> => {
-    try {
-      const data = await api.post<{ ok: boolean; message?: string }>(
-        `/plugins/${encodeId(id)}/uninstall`,
-        {},
-      );
-      if (!data?.ok) {
-        notify(data?.message ?? '卸载失败');
-        return false;
-      }
-      loaded.value = false;
-      await refresh(true);
-      await loadPluginSlots(true);
-      marketLoaded.value = false;
-      await loadMarket(true);
-      notify(data?.message ?? '已卸载');
-      return true;
-    } catch (e: any) {
-      fail(e, '卸载失败');
-      return false;
-    }
+  /** 系统不代卸载：用户在本机/浏览器移除插件本体即可，系统不删用户数据。 */
+  const uninstallPlugin = async (_id: string): Promise<boolean> => {
+    notify('系统不代卸载插件：请在本机/浏览器移除插件本体，连接状态会自动变为未连接');
+    return false;
   };
 
   /** 原样保存整份 config（桥接 host/port 等非 schema 字段也走这里） */
@@ -340,22 +300,10 @@ export const usePluginCenter = () => {
     }
   };
 
+  /** 已停用：重新扫描服务端目录属于代装/管控，插件由用户自行安装回连。 */
   const rescan = async (): Promise<boolean> => {
-    loading.value = true;
-    error.value = '';
-    try {
-      const data = await api.post<{ plugins: PluginItem[] }>('/plugins/rescan');
-      plugins.value = data?.plugins ?? [];
-      loaded.value = true;
-      await loadPluginSlots(true);
-      notify('已重新扫描插件目录');
-      return true;
-    } catch (e: any) {
-      fail(e, '插件扫描失败');
-      return false;
-    } finally {
-      loading.value = false;
-    }
+    notify('系统不代装插件：请自行安装后用「重新检测」确认连接状态');
+    return false;
   };
 
   const select = (id: string | null) => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Pause, Play, Plus, RefreshCw } from 'lucide-vue-next'
 import { fmtDate, num } from '~/utils/format'
 import {
   VOICE_ENABLED_OPTIONS,
@@ -22,6 +22,31 @@ const error = ref('')
 const voices = ref<Row[]>([])
 const enabledCount = computed(() => voices.value.filter((v) => v.enabled).length)
 
+/* 性别筛选：全部 / 男声 / 女声，未标注只在「全部」出现（与用户端音色管理一致） */
+const genderFilter = ref('')
+const normalizeGender = (gender: unknown): 'female' | 'male' | '' => {
+  const g = String(gender ?? '').trim().toLowerCase()
+  if (g === 'female' || g === 'f' || g === '女' || g === '女声') return 'female'
+  if (g === 'male' || g === 'm' || g === '男' || g === '男声') return 'male'
+  return ''
+}
+const genderCounts = computed(() => ({
+  all: voices.value.length,
+  male: voices.value.filter((v) => normalizeGender(v.gender) === 'male').length,
+  female: voices.value.filter((v) => normalizeGender(v.gender) === 'female').length,
+  unlabeled: voices.value.filter((v) => !normalizeGender(v.gender)).length,
+}))
+const genderFilterOptions = computed(() => [
+  { value: '', label: `全部（${genderCounts.value.all}）` },
+  { value: 'male', label: `男声（${genderCounts.value.male}）` },
+  { value: 'female', label: `女声（${genderCounts.value.female}）` },
+])
+const filteredVoices = computed(() =>
+  genderFilter.value
+    ? voices.value.filter((v) => normalizeGender(v.gender) === genderFilter.value)
+    : voices.value,
+)
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -35,6 +60,65 @@ async function load() {
   }
 }
 onMounted(load)
+
+/* 试听：后端按 key 本机 say 合成固定样例；同一时间只播一个 */
+const previewLoadingId = ref('')
+const previewId = ref('')
+const previewPaused = ref(false)
+let previewAudio: HTMLAudioElement | null = null
+let previewUrl = ''
+
+function stopPreview() {
+  previewAudio?.pause()
+  previewAudio = null
+  if (previewUrl) URL.revokeObjectURL(previewUrl)
+  previewUrl = ''
+  previewId.value = ''
+  previewPaused.value = false
+}
+
+async function togglePreview(row: Row) {
+  const id = String(row.id)
+  if (previewId.value === id && previewAudio) {
+    if (previewAudio.paused) {
+      await previewAudio.play()
+      previewPaused.value = false
+    } else {
+      previewAudio.pause()
+      previewPaused.value = true
+    }
+    return
+  }
+  stopPreview()
+  previewLoadingId.value = id
+  try {
+    const res = await fetch(`/api/admin/voice-center/${encodeURIComponent(id)}/preview`, {
+      method: 'POST',
+      credentials: 'include',
+    })
+    if (!res.ok) {
+      const data: any = await res.json().catch(() => null)
+      throw new Error(data?.message || `试听失败（${res.status}）`)
+    }
+    const blob = await res.blob()
+    previewUrl = URL.createObjectURL(blob)
+    previewAudio = new Audio(previewUrl)
+    previewId.value = id
+    previewPaused.value = false
+    previewAudio.onended = stopPreview
+    previewAudio.onerror = () => {
+      toast.error('试听失败', '音频播放失败，请重试')
+      stopPreview()
+    }
+    await previewAudio.play()
+  } catch (e: any) {
+    toast.error('试听失败', e?.message ?? '合成失败，请稍后重试')
+    stopPreview()
+  } finally {
+    previewLoadingId.value = ''
+  }
+}
+onUnmounted(stopPreview)
 
 /* 新增 / 编辑 */
 const formOpen = ref(false)
@@ -62,7 +146,7 @@ function openEdit(row: Row) {
   Object.assign(form, {
     key: String(row.key ?? ''),
     label: String(row.label ?? ''),
-    gender: String(row.gender ?? ''),
+    gender: normalizeGender(row.gender),
     locale: String(row.locale ?? 'zh_CN'),
     engine: String(row.engine ?? 'say'),
     sort_order: String(row.sort_order ?? 100),
@@ -144,15 +228,15 @@ async function remove(row: Row) {
     </PageHeader>
 
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <StatCard label="全局音色" :value="num(voices.length)" hint="tts_voices · workspace_id 为空" />
+      <StatCard label="全局音色" :value="num(voices.length)" :hint="`男声 ${genderCounts.male} · 女声 ${genderCounts.female} · 未标注 ${genderCounts.unlabeled}`" />
       <StatCard label="已启用" :value="num(enabledCount)" hint="成片可选" />
       <StatCard label="已停用" :value="num(voices.length - enabledCount)" hint="历史任务仍可展示" />
       <Card>
         <CardContent class="p-5">
           <p class="text-[13px] text-muted-foreground">网关供给音色</p>
           <p class="mt-1.5 text-[13px] leading-relaxed">
-            网关同步的音色资产在
-            <NuxtLink to="/gateway-assets" class="text-primary underline-offset-4 hover:underline">网关资产</NuxtLink>
+            网关同步状态、调用与成本在
+            <NuxtLink to="/gateway-assets" class="text-primary underline-offset-4 hover:underline">网关监控</NuxtLink>
             查看，本页只管本地全局音色。
           </p>
         </CardContent>
@@ -161,8 +245,19 @@ async function remove(row: Row) {
 
     <Card>
       <CardHeader>
-        <CardTitle>全局音色列表</CardTitle>
-        <p class="text-[13px] text-muted-foreground">key 为传给 say -v 的完整音色名；改 key 前后端会校验历史任务引用</p>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <CardTitle>全局音色列表</CardTitle>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[12px] text-muted-foreground">未标注只在「全部」显示</span>
+            <Select
+              v-model="genderFilter"
+              class="w-32"
+              aria-label="音色性别筛选"
+              :options="genderFilterOptions"
+            />
+          </div>
+        </div>
+        <p class="text-[13px] text-muted-foreground">key 为传给 say -v 的完整音色名；点「试听」按该音色合成样例「你好，我是…欢迎使用元弈梦媒」；改 key 前后端会校验历史任务引用</p>
       </CardHeader>
       <CardContent class="p-0 pb-2">
         <DataState
@@ -172,7 +267,14 @@ async function remove(row: Row) {
           empty-text="暂无全局音色，点击「新增全局音色」添加"
           @retry="load"
         />
-        <Table v-if="!loading && !error && voices.length">
+        <div v-if="!loading && !error && voices.length && !filteredVoices.length" class="grid justify-items-center gap-2 py-10 text-center">
+          <p class="text-sm font-medium">{{ genderFilter === 'male' ? '暂无男声音色' : '暂无女声音色' }}</p>
+          <p class="max-w-md text-[13px] text-muted-foreground">
+            当前没有标注为{{ genderFilter === 'male' ? '男声' : '女声' }}的全局音色；未标注性别的音色不会算进来，可切回「全部」查看，或新增音色时选择性别。
+          </p>
+          <Button variant="outline" size="sm" @click="genderFilter = ''">查看全部音色</Button>
+        </div>
+        <Table v-if="!loading && !error && filteredVoices.length">
           <TableHeader>
             <TableRow>
               <TableHead>音色</TableHead><TableHead>性别</TableHead><TableHead>语言 / 引擎</TableHead>
@@ -181,13 +283,13 @@ async function remove(row: Row) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            <TableRow v-for="v in voices" :key="String(v.id)">
+            <TableRow v-for="v in filteredVoices" :key="String(v.id)">
               <TableCell>
                 <p class="font-medium">{{ v.label }}</p>
                 <p class="font-mono text-[11px] text-muted-foreground">{{ v.key }}</p>
                 <p v-if="v.description" class="text-[12px] text-muted-foreground">{{ v.description }}</p>
               </TableCell>
-              <TableCell><OptionLabel :options="VOICE_GENDER_OPTIONS" :value="v.gender" fallback="未标注" /></TableCell>
+              <TableCell><OptionLabel :options="VOICE_GENDER_OPTIONS" :value="normalizeGender(v.gender)" fallback="未标注" /></TableCell>
               <TableCell class="text-muted-foreground">{{ v.locale }} · {{ v.engine }}</TableCell>
               <TableCell><OptionLabel :options="VOICE_SOURCE_OPTIONS" :value="v.source" badge /></TableCell>
               <TableCell>{{ v.sort_order }}</TableCell>
@@ -195,6 +297,11 @@ async function remove(row: Row) {
               <TableCell class="text-muted-foreground">{{ fmtDate(v.updated_at) }}</TableCell>
               <TableCell class="text-right">
                 <div class="flex justify-end gap-1">
+                  <Button variant="ghost" size="sm" :disabled="previewLoadingId === String(v.id)" @click="togglePreview(v)">
+                    <Pause v-if="previewId === String(v.id) && !previewPaused" />
+                    <Play v-else />
+                    {{ previewLoadingId === String(v.id) ? '合成中…' : previewId === String(v.id) ? (previewPaused ? '继续' : '暂停') : '试听' }}
+                  </Button>
                   <Button variant="ghost" size="sm" @click="toggleEnabled(v)">{{ v.enabled ? '停用' : '启用' }}</Button>
                   <Button variant="ghost" size="sm" @click="openEdit(v)">编辑</Button>
                   <Button variant="ghost" size="sm" class="text-destructive" @click="remove(v)">删除</Button>

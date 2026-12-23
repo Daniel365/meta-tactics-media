@@ -1151,18 +1151,8 @@ export function resolutionLabel(key: string, media?: 'video' | 'image'): string 
 // 'text' = 本地引擎等文本模型：不是视频/生图模型，但可被任意生成场景选用（成片/封面/图卡）
 export type ModelUsage = 'video' | 'image' | 'text';
 export type ModelTier = 'flash' | 'standard' | 'pro' | 'lite' | 'mini' | 'fast-vip' | 'preview' | 'legacy';
-export type VideoModelKey =
-  | 'seedance-2-5-flash'
-  | 'seedance-2-5-sample'
-  | 'seedance-2-5'
-  | 'seedance-2-0-mini'
-  | 'seedance-2-0-fast-vip';
-export type ImageModelKey =
-  | 'seedream-5-5'
-  | 'seedream-5-0-pro'
-  | 'seedream-5-0-flash'
-  | 'seedream-5-0-lite'
-  | 'seedream-4-7';
+export type VideoModelKey = 'seedance-2-5';
+export type ImageModelKey = 'seedream-5-5';
 export type BuiltinModelKey = VideoModelKey | ImageModelKey;
 /** 放宽：内置 key 保留补全，同时允许 `custom:<slug>` 等用户自定义模型 key */
 export type ModelKey = BuiltinModelKey | (string & {});
@@ -1210,31 +1200,11 @@ export interface ModelDef {
 
 export const MODELS: readonly ModelDef[] = [
   // ── 视频（截图 1，顺序即 sortOrder） ──
-  { key: 'seedance-2-5-flash', label: 'Seedance 2.5 Flash', alias: ['seedance flash', '2.5 flash'],
-    usage: 'video', tier: 'flash', provider: 'jimeng', sortOrder: 10,
-    description: 'Seedance 2.5 轻量档，出片更快',
-    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p'],
-    note: '假设：轻量档不超过 2.5 标准档官方口径（480p/720p），保守不开放 1080P；比例按即梦视频枚举', evidence: 'jimeng-ui-screenshot' },
-  { key: 'seedance-2-5-sample', label: 'Seedance 2.5（样片模式）', alias: ['样片模式', 'seedance 2.5 sample'],
-    usage: 'video', tier: 'preview', provider: 'jimeng', sortOrder: 11,
-    description: 'Seedance 2.5 样片试拍档',
-    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p'],
-    note: '假设：样片试拍保守按 2.5 标准档官方口径（480p/720p），不开放 1080P，待供应商确认', evidence: 'jimeng-ui-screenshot' },
   { key: 'seedance-2-5', label: 'Seedance 2.5', alias: ['seedance 2.5', 'seedance2.5'],
     usage: 'video', tier: 'standard', provider: 'jimeng', sortOrder: 12, default: true,
     description: 'Seedance 2.5 标准档，官方手册：输出 480p/720p，时长 -1 & [4,30]',
     ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p'],
     evidence: 'jimeng-ui-screenshot' },
-  { key: 'seedance-2-0-mini', label: 'Seedance 2.0 mini', alias: ['2.0 mini', 'seedance mini'],
-    usage: 'video', tier: 'mini', provider: 'jimeng', sortOrder: 13,
-    description: 'Seedance 2.0 低成本档',
-    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p'],
-    note: '第三方称仅 480p/720p，保守不开放 1080P；比例按即梦视频枚举', evidence: 'third-party' },
-  { key: 'seedance-2-0-fast-vip', label: 'Seedance 2.0 Fast VIP', alias: ['2.0 fast', 'fast vip'],
-    usage: 'video', tier: 'fast-vip', provider: 'jimeng', sortOrder: 14,
-    description: 'Seedance 2.0 快速 VIP 档',
-    ratios: ['9:16', '3:4', '1:1', '4:3', '16:9', '21:9'], resolutions: ['auto', '480p', '720p', '1080p'],
-    note: '假设：截图面板的 1080P 由 VIP 档开放（官方未查到），故保留 1080P；比例按即梦视频枚举', evidence: 'jimeng-ui-screenshot' },
 
   // ── 图片（截图 2） ──
   { key: 'seedream-5-5', label: 'Seedream 5.5', alias: ['seedream 5.5', '5.5'],
@@ -1242,26 +1212,6 @@ export const MODELS: readonly ModelDef[] = [
     description: 'Seedream 5.5 标准档',
     ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '1.5k', '2k', '3k'],
     note: '第三方称支持 1K/1.5K/2K/3K，目录无 1K 档故开放 1.5K 起；比例按即梦图片枚举（不含 4:5）', evidence: 'third-party' },
-  { key: 'seedream-5-0-pro', label: 'Seedream 5.0 Pro', alias: ['5.0 pro'],
-    usage: 'image', tier: 'pro', provider: 'jimeng', sortOrder: 21,
-    description: 'Seedream 5.0 专业档',
-    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '1.5k', '2k', '3k'],
-    note: '假设：专业档不低于同代 Lite 官方口径（2K/3K）且含截图 1.5K；比例按即梦图片枚举', evidence: 'jimeng-ui-screenshot' },
-  { key: 'seedream-5-0-flash', label: 'Seedream 5.0 Flash', alias: ['5.0 flash'],
-    usage: 'image', tier: 'flash', provider: 'jimeng', sortOrder: 22,
-    description: 'Seedream 5.0 快速档',
-    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '1.5k', '2k'],
-    note: '假设：快速档保守不开放 3K（官方未查到）；比例按即梦图片枚举', evidence: 'jimeng-ui-screenshot' },
-  { key: 'seedream-5-0-lite', label: 'Seedream 5.0 Lite', alias: ['5.0 lite', 'seedream lite'],
-    usage: 'image', tier: 'lite', provider: 'jimeng', sortOrder: 23,
-    description: 'Seedream 5.0 轻量档',
-    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '2k', '3k'],
-    evidence: 'official' },
-  { key: 'seedream-4-7', label: 'Seedream 4.7', alias: ['4.7', 'seedream 4.7'],
-    usage: 'image', tier: 'legacy', provider: 'jimeng', sortOrder: 24,
-    description: 'Seedream 4.7 存量档',
-    ratios: ['9:16', '2:3', '3:4', '1:1', '4:3', '3:2', '16:9', '21:9', '9:21'], resolutions: ['auto', '1.5k', '2k'],
-    note: '假设：存量档保守不开放 3K（官方未查到）；比例按即梦图片枚举', evidence: 'jimeng-ui-screenshot' },
 ] as const satisfies readonly ModelDef[];
 
 export const MODELS_BY_USAGE = (u: ModelUsage): ModelDef[] =>
@@ -1324,6 +1274,10 @@ export interface ModelOptionItem {
   label: string;
   /** 仅「自定义」组用：来源提示（provider / 自建） */
   hint?: string;
+  /** 用途（模型选择弹窗筛选/徽标） */
+  usage?: ModelUsage;
+  /** 一句描述（模型选择弹窗卡片副标题，内置模型有） */
+  description?: string;
 }
 export interface ModelOptionGroup {
   label: string;
@@ -1351,13 +1305,15 @@ export function modelOptionGroups(
     const def = resolveModelDef(key, custom);
     const isCustom = def ? (def as any).builtin === false : false;
     const label = def ? def.label : modelLabel(key);
+    const usage = def?.usage;
+    const description = (def as any)?.description as string | undefined;
     if (!isCustom) {
-      bucket('内置').options.push({ key, label });
+      bucket('内置').options.push({ key, label, usage, description });
       continue;
     }
     const group = String((def as any).group ?? '').trim();
     if (group) {
-      bucket(group).options.push({ key, label });
+      bucket(group).options.push({ key, label, usage, description });
       continue;
     }
     const provider = String((def as any).provider ?? '');
@@ -1365,6 +1321,8 @@ export function modelOptionGroups(
       key,
       label,
       hint: provider && !['jimeng', ''].includes(provider) ? provider : '自建',
+      usage,
+      description,
     });
   }
   return groups;

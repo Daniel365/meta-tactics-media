@@ -12,8 +12,12 @@ import {
 import type { ConfigGroup, Row } from '~/types/admin'
 
 /**
- * 网关资产（meta-tactics-gateway）：同步状态 / 资产目录 / 场景映射。
- * 网关地址走动态配置 gateway.base_url，本页只展示配置值，不写死任何地址。
+ * 网关监控（原「网关资产」页）：只看数据，不再列资产目录。
+ * 资产本体分到模型中心 / 音色中心 / 数字人中心；本页看
+ * 同步状态（各目录端点）、调用量与内部成本（cost-comparison）、
+ * 异常资产（stale/维护/下线）、场景映射（业务场景用哪个资产）。
+ * 网关地址走动态配置 gateway.base_url，本页只展示配置值，不写死地址。
+ * 成本接口需 dashboard:read，无权限时该区明示、不拖垮整页。
  */
 const api = useAdminApi()
 const toast = useToast()
@@ -27,6 +31,33 @@ const mappings = ref<Row[]>([])
 const gatewayBaseUrl = ref('')
 const gatewayConfigured = ref(false)
 
+type Range = '7d' | '30d'
+const range = ref<Range>('7d')
+const cost = ref<Row | null>(null)
+const costError = ref('')
+const costLoading = ref(false)
+
+function rangeDates(r: Range) {
+  const to = new Date()
+  const from = new Date(to.getTime() - (r === '7d' ? 6 : 29) * 864e5)
+  const fmt = (d: Date) => d.toISOString().slice(0, 10)
+  return { from: fmt(from), to: fmt(to) }
+}
+
+async function loadCost() {
+  costLoading.value = true
+  costError.value = ''
+  try {
+    const { from, to } = rangeDates(range.value)
+    cost.value = await api.get(`/cost-comparison?from=${from}&to=${to}`, { silent: true })
+  } catch (e: any) {
+    cost.value = null
+    costError.value = e?.status === 403 ? '无权限查看调用与成本（需要 dashboard:read）' : (e?.message ?? '调用与成本加载失败')
+  } finally {
+    costLoading.value = false
+  }
+}
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -35,7 +66,7 @@ async function load() {
     assets.value = toPaged(data).items
     syncInfo.value = data?.sync ?? data?.status ?? data ?? {}
   } catch (e: any) {
-    error.value = e?.status === 403 ? '无权限查看网关资产' : (e?.message ?? '加载失败')
+    error.value = e?.status === 403 ? '无权限查看网关监控' : (e?.message ?? '加载失败')
   } finally {
     loading.value = false
   }
@@ -56,14 +87,17 @@ async function load() {
     gatewayBaseUrl.value = ''
     gatewayConfigured.value = false
   }
+  void loadCost()
 }
 onMounted(load)
+
+watch(range, () => void loadCost())
 
 const syncing = ref(false)
 async function sync() {
   const ok = await confirm({
     title: '从 meta-tactics-gateway 同步资产目录？',
-    desc: '将拉取网关最新资产清单并更新本地目录，同步期间目录可能短暂不一致。',
+    desc: '将拉取网关最新模型 / 音色 / 数字人清单并更新本地目录，同步期间目录可能短暂不一致。',
     confirmText: '开始同步',
   })
   if (!ok) return
@@ -116,38 +150,65 @@ async function submitMapping() {
   }
 }
 
+/* ------------------------------ 监控派生 ------------------------------ */
+
 const lastSyncAt = computed(() => pick(syncInfo.value, ['last_sync_at', 'synced_at', 'updated_at']))
 const syncStatus = computed(() => pick(syncInfo.value, ['sync_status', 'status'], ''))
+const syncEndpoints = computed<Row[]>(() => (Array.isArray(syncInfo.value?.endpoints) ? syncInfo.value.endpoints : []))
+const syncErrorCount = computed(() => syncEndpoints.value.filter((e) => e.last_status === 'error').length)
 
-/* 资产类型 / 状态筛选（options 与列表展示共用同一份映射） */
 const assetKind = (a: Row) => String(pick(a, ['kind', 'type', 'category'], ''))
-const kindFilter = ref('all')
-const statusFilter = ref('')
 const kindCounts = computed(() => {
   const counts = new Map<string, number>()
   for (const a of assets.value) counts.set(assetKind(a), (counts.get(assetKind(a)) ?? 0) + 1)
   return counts
 })
-/** Tabs 只列目录里实际存在的类型（未知 kind 也保留，label 回退原值） */
-const kindTabs = computed(() => {
-  const known = ASSET_KIND_OPTIONS.filter((o) => kindCounts.value.has(o.value))
-  const unknown = [...kindCounts.value.keys()]
-    .filter((k) => k && !ASSET_KIND_OPTIONS.some((o) => o.value === k))
-    .map((k) => ({ label: k, value: k }))
-  return [{ label: '全部', value: 'all' }, ...known, ...unknown]
-})
-const filteredAssets = computed(() =>
-  assets.value.filter((a) =>
-    (kindFilter.value === 'all' || assetKind(a) === kindFilter.value)
-    && (!statusFilter.value || String(a.status ?? '') === statusFilter.value),
-  ),
-)
+/** 资产构成：只给计数与去向，目录本体在各中心看 */
+const KIND_HOME: Record<string, { path: string; home: string }> = {
+  model: { path: '/model-center', home: '模型中心' },
+  chat: { path: '/model-center', home: '模型中心' },
+  image: { path: '/model-center', home: '模型中心' },
+  video: { path: '/model-center', home: '模型中心' },
+  tts: { path: '/voice-center', home: '音色中心' },
+  stt: { path: '/model-center', home: '模型中心' },
+  voice: { path: '/voice-center', home: '音色中心' },
+  digital_human: { path: '/digital-human-center', home: '数字人中心' },
+}
 const kindSummary = computed(() =>
-  kindTabs.value
-    .filter((t) => t.value !== 'all')
-    .map((t) => `${t.label} ${kindCounts.value.get(t.value) ?? 0}`)
-    .join(' · ') || 'meta-tactics-gateway 目录',
+  [...kindCounts.value.entries()]
+    .filter(([k]) => k)
+    .map(([kind, count]) => ({
+      kind,
+      count,
+      label: optionLabel(ASSET_KIND_OPTIONS, kind),
+      home: KIND_HOME[kind]?.home ?? '',
+      path: KIND_HOME[kind]?.path ?? '',
+      abnormal: assets.value.filter((a) => assetKind(a) === kind && !['available', 'active'].includes(String(a.status ?? ''))).length,
+    }))
+    .sort((a, b) => b.count - a.count),
 )
+
+/** 异常资产：已失效 / 维护中 / 已下线，逐个列出并指到所属中心 */
+const abnormalAssets = computed(() =>
+  assets.value.filter((a) => !['available', 'active'].includes(String(a.status ?? ''))),
+)
+const abnormalCount = computed(() => abnormalAssets.value.length + syncErrorCount.value)
+const unmappedCount = computed(() =>
+  mappings.value.filter((m) => !pick(m, ['default_external_id', 'asset_id', 'gateway_asset_id'])).length,
+)
+
+/* 调用与成本（cost-comparison：totals / days / by_asset_kind，成本 null = 未配置或拉取失败） */
+const costTotals = computed<Row>(() => cost.value?.totals ?? {})
+const costDays = computed<Row[]>(() => (Array.isArray(cost.value?.days) ? [...cost.value.days].reverse() : []))
+const costByKind = computed<Row[]>(() => (Array.isArray(cost.value?.by_asset_kind) ? cost.value.by_asset_kind : []))
+const costShare = (fen: unknown) => {
+  const total = Number(costTotals.value?.cost_fen ?? 0)
+  const v = Number(fen ?? 0)
+  if (!total || !v) return '—'
+  return `${((v / total) * 100).toFixed(1)}%`
+}
+const ratioText = (v: unknown) => (v === null || v === undefined ? '—' : `${(Number(v) * 100).toFixed(1)}%`)
+
 /** 场景映射可选资产：按场景大类收窄到兼容 kind，label 带类型映射 */
 const mappingAssetOptions = computed(() => {
   const sceneKind = String(pick(mapTarget.value ?? {}, ['asset_kind'], 'model'))
@@ -165,17 +226,15 @@ const mappingAssetOptions = computed(() => {
 
 <template>
   <div class="grid gap-5">
-    <PageHeader title="网关资产" desc="meta-tactics-gateway 供给目录（模型/音色/数字人）同步与场景映射；本地平台模型与环节路由在「模型中心」维护">
+    <PageHeader title="网关监控" desc="meta-tactics-gateway 数据面：同步状态、调用量、内部成本与异常；资产目录在模型 / 音色 / 数字人中心">
       <template #actions>
         <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
-        <Button variant="outline" size="sm" @click="navigateTo('/model-center')">去模型中心</Button>
+        <Button variant="outline" size="sm" @click="navigateTo('/digital-human-center')">数字人中心</Button>
         <Button size="sm" :disabled="syncing" @click="sync"><RefreshCcw />{{ syncing ? '同步中…' : '立即同步' }}</Button>
       </template>
     </PageHeader>
 
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <StatCard label="资产总数" :value="num(assets.length)" :hint="kindSummary" />
-      <StatCard label="场景映射" :value="num(mappings.length)" hint="业务场景 → 网关资产" />
       <Card>
         <CardContent class="p-5">
           <p class="text-[13px] text-muted-foreground">同步状态</p>
@@ -183,15 +242,93 @@ const mappingAssetOptions = computed(() => {
             <OptionLabel v-if="syncStatus" :options="SYNC_STATUS_OPTIONS" :value="syncStatus" badge />
             <span v-else>—</span>
           </p>
-          <p class="mt-1 text-[12px] text-muted-foreground">最近同步 {{ fmtDate(lastSyncAt) }}</p>
+          <p class="mt-1 text-[12px] text-muted-foreground">最近同步 {{ fmtDate(lastSyncAt) }} · {{ syncEndpoints.length }} 个目录端点</p>
         </CardContent>
       </Card>
+      <StatCard
+        :label="range === '7d' ? '近 7 天调用' : '近 30 天调用'"
+        :value="costError ? '—' : num(costTotals.calls)"
+        :hint="costError || (cost?.status === 'ok' ? '网关 internal 口径' : (cost?.message ?? '成本接口未返回'))"
+      />
+      <StatCard
+        :label="range === '7d' ? '近 7 天内部成本' : '近 30 天内部成本'"
+        :value="costError ? '—' : fenToYuan(costTotals.cost_fen)"
+        :hint="`同期收入 ${fenToYuan(costTotals.revenue_fen)} · 成本占比 ${ratioText(costTotals.cost_ratio)}`"
+      />
+      <StatCard
+        label="异常"
+        :value="num(abnormalCount)"
+        :hint="`同步端点异常 ${syncErrorCount} · 异常资产 ${abnormalAssets.length} · 未映射场景 ${unmappedCount}`"
+      />
+    </div>
+
+    <div class="grid gap-4 xl:grid-cols-2">
       <Card>
-        <CardContent class="p-5">
-          <p class="text-[13px] text-muted-foreground">网关地址（gateway.base_url）</p>
-          <p class="mt-1.5 break-all font-mono text-[13px] font-medium">{{ gatewayBaseUrl || '未配置' }}</p>
-          <p class="mt-1 text-[12px] text-muted-foreground">
-            {{ gatewayConfigured ? '来自动态配置中心' : '请到配置中心填写 gateway.base_url' }}
+        <CardHeader>
+          <CardTitle>同步监控</CardTitle>
+          <p class="text-[13px] text-muted-foreground">各目录端点的检查 / 同步时间与最近错误；消失资产标已失效不删除</p>
+        </CardHeader>
+        <CardContent class="p-0 pb-2">
+          <DataState :loading="loading" :error="error" :empty="!loading && !error && !syncEndpoints.length" empty-text="暂无同步记录，点击「立即同步」从 meta-tactics-gateway 拉取" @retry="load" />
+          <Table v-if="!loading && !error && syncEndpoints.length">
+            <TableHeader>
+              <TableRow>
+                <TableHead>端点</TableHead><TableHead>条目</TableHead><TableHead>状态</TableHead>
+                <TableHead>最近同步</TableHead><TableHead>最近检查</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow v-for="e in syncEndpoints" :key="String(e.endpoint)">
+                <TableCell>
+                  <p class="font-mono text-[12px]">{{ e.endpoint }}</p>
+                  <p v-if="e.last_error" class="max-w-64 truncate text-[12px] text-destructive" :title="String(e.last_error)">{{ e.last_error }}</p>
+                  <p v-else-if="e.version" class="font-mono text-[11px] text-muted-foreground">版本 {{ e.version }}</p>
+                </TableCell>
+                <TableCell>{{ num(e.item_count) }}</TableCell>
+                <TableCell>
+                  <Badge :variant="e.last_status === 'error' ? 'destructive' : 'success'">
+                    {{ e.last_status === 'error' ? '异常' : '正常' }}
+                  </Badge>
+                </TableCell>
+                <TableCell class="text-muted-foreground">{{ fmtDate(e.last_synced_at) }}</TableCell>
+                <TableCell class="text-muted-foreground">{{ fmtDate(e.last_checked_at) }}</TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>资产构成</CardTitle>
+          <p class="text-[13px] text-muted-foreground">本地目录计数与异常数；资产本体到对应中心看，本页不列目录</p>
+        </CardHeader>
+        <CardContent class="p-0 pb-2">
+          <DataState :loading="loading" :error="error" :empty="!loading && !error && !assets.length" empty-text="暂无网关资产，点击「立即同步」拉取" @retry="load" />
+          <Table v-if="!loading && !error && kindSummary.length">
+            <TableHeader>
+              <TableRow>
+                <TableHead>类型</TableHead><TableHead>数量</TableHead><TableHead>异常</TableHead><TableHead class="text-right">去向</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow v-for="k in kindSummary" :key="k.kind">
+                <TableCell><OptionLabel :options="ASSET_KIND_OPTIONS" :value="k.kind" badge tone="secondary" /></TableCell>
+                <TableCell>{{ num(k.count) }}</TableCell>
+                <TableCell>
+                  <Badge v-if="k.abnormal" variant="warning">{{ k.abnormal }} 项</Badge>
+                  <span v-else class="text-muted-foreground">无</span>
+                </TableCell>
+                <TableCell class="text-right">
+                  <Button v-if="k.path" variant="ghost" size="sm" @click="navigateTo(k.path)">{{ k.home }}</Button>
+                  <span v-else class="text-muted-foreground">—</span>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+          <p class="px-4 pt-2 text-[12px] text-muted-foreground">
+            网关地址（gateway.base_url）：<span class="break-all font-mono">{{ gatewayBaseUrl || '未配置' }}</span>
+            {{ gatewayConfigured ? '· 来自动态配置中心' : '· 请到配置中心填写' }}
             · <NuxtLink to="/configs" class="text-primary underline-offset-4 hover:underline">去配置</NuxtLink>
           </p>
         </CardContent>
@@ -201,48 +338,104 @@ const mappingAssetOptions = computed(() => {
     <Card>
       <CardHeader>
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <CardTitle>资产目录</CardTitle>
-          <Select
-            v-model="statusFilter"
-            class="w-36"
-            :options="[{ value: '', label: '全部状态' }, ...ASSET_STATUS_OPTIONS]"
-          />
+          <div>
+            <CardTitle>调用与成本</CardTitle>
+            <p class="pt-1 text-[13px] text-muted-foreground">
+              内部调用网关免费，成本为网关 internal 口径，仅作运营对照；收入为订单实付减退款。
+            </p>
+          </div>
+          <Tabs v-model="range">
+            <TabsList>
+              <TabsTrigger value="7d">近 7 天</TabsTrigger>
+              <TabsTrigger value="30d">近 30 天</TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
-        <Tabs v-if="assets.length" v-model="kindFilter">
-          <TabsList class="flex-wrap">
-            <TabsTrigger v-for="t in kindTabs" :key="t.value" :value="t.value">
-              {{ t.label }}
-              <span class="text-[11px] text-muted-foreground">{{ t.value === 'all' ? assets.length : (kindCounts.get(t.value) ?? 0) }}</span>
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+      </CardHeader>
+      <CardContent class="grid gap-5">
+        <div v-if="costError" class="rounded-md border bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground">{{ costError }}</div>
+        <template v-else>
+          <div v-if="cost && cost.status !== 'ok'" class="rounded-md border bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground">
+            {{ cost.message }}（成本列为 —，不谎报 0 成本）
+          </div>
+          <div class="grid gap-5 xl:grid-cols-2">
+            <div>
+              <p class="pb-2 text-[13px] font-medium">按资产类型</p>
+              <div v-if="!costByKind.length" class="py-6 text-center text-sm text-muted-foreground">
+                {{ costLoading ? '加载中…' : '该周期暂无调用记录' }}
+              </div>
+              <Table v-else>
+                <TableHeader>
+                  <TableRow><TableHead>类型</TableHead><TableHead>调用</TableHead><TableHead>内部成本</TableHead><TableHead>成本占比</TableHead></TableRow>
+                </TableHeader>
+                <TableBody>
+                  <TableRow v-for="k in costByKind" :key="String(k.asset_kind)">
+                    <TableCell><OptionLabel :options="ASSET_KIND_OPTIONS" :value="k.asset_kind" badge tone="secondary" /></TableCell>
+                    <TableCell>{{ num(k.calls) }}</TableCell>
+                    <TableCell>{{ fenToYuan(k.cost_fen) }}</TableCell>
+                    <TableCell class="text-muted-foreground">{{ costShare(k.cost_fen) }}</TableCell>
+                  </TableRow>
+                </TableBody>
+              </Table>
+            </div>
+            <div>
+              <p class="pb-2 text-[13px] font-medium">按日（最近在前）</p>
+              <div v-if="!costDays.length" class="py-6 text-center text-sm text-muted-foreground">
+                {{ costLoading ? '加载中…' : '暂无按日数据' }}
+              </div>
+              <div v-else class="max-h-80 overflow-y-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow><TableHead>日期</TableHead><TableHead>调用</TableHead><TableHead>内部成本</TableHead><TableHead>收入</TableHead><TableHead>毛利</TableHead></TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableRow v-for="d in costDays" :key="String(d.date)">
+                      <TableCell class="font-mono text-[12px]">{{ d.date }}</TableCell>
+                      <TableCell>{{ num(d.calls) }}</TableCell>
+                      <TableCell>{{ fenToYuan(d.cost_fen) }}</TableCell>
+                      <TableCell>{{ fenToYuan(d.revenue_fen) }}</TableCell>
+                      <TableCell>{{ fenToYuan(d.gross_profit_fen) }}</TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          </div>
+        </template>
+      </CardContent>
+    </Card>
+
+    <Card>
+      <CardHeader>
+        <CardTitle>异常资产</CardTitle>
+        <p class="text-[13px] text-muted-foreground">已失效（网关目录消失）/ 维护中 / 已下线的资产；处理在网关侧或对应中心</p>
       </CardHeader>
       <CardContent class="p-0 pb-2">
-        <DataState :loading="loading" :error="error" :empty="!loading && !error && !assets.length" empty-text="暂无网关资产，点击「立即同步」从 meta-tactics-gateway 拉取" @retry="load" />
-        <div v-if="!loading && !error && assets.length && !filteredAssets.length" class="py-8 text-center text-sm text-muted-foreground">
-          当前筛选下暂无资产
+        <div v-if="!loading && !error && !abnormalAssets.length" class="py-8 text-center text-sm text-muted-foreground">
+          无异常资产，目录全部可用
         </div>
-        <Table v-if="!loading && !error && filteredAssets.length">
+        <Table v-else-if="!loading && !error">
           <TableHeader>
             <TableRow>
-              <TableHead>资产</TableHead><TableHead>类型</TableHead><TableHead>来源</TableHead>
-              <TableHead>倍率/档位</TableHead><TableHead>成本提示</TableHead><TableHead>基础库</TableHead>
-              <TableHead>状态</TableHead><TableHead>更新时间</TableHead>
+              <TableHead>资产</TableHead><TableHead>类型</TableHead><TableHead>状态</TableHead>
+              <TableHead>失效时间</TableHead><TableHead>同步时间</TableHead><TableHead class="text-right">去向</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            <TableRow v-for="a in filteredAssets" :key="String(a.id ?? a.asset_id)">
+            <TableRow v-for="a in abnormalAssets" :key="String(a.id ?? a.external_id)">
               <TableCell>
                 <p class="font-medium">{{ pick(a, ['name', 'label', 'title'], '—') }}</p>
                 <p class="font-mono text-[11px] text-muted-foreground">{{ pick(a, ['external_id', 'asset_id', 'id']) }}</p>
               </TableCell>
               <TableCell><OptionLabel :options="ASSET_KIND_OPTIONS" :value="assetKind(a)" badge tone="secondary" /></TableCell>
-              <TableCell class="text-muted-foreground">{{ pick(a, ['source', 'provider'], 'meta-tactics-gateway') }}</TableCell>
-              <TableCell>{{ a.multiplier ?? 1 }}<Badge v-if="a.flagship" variant="warning" class="ml-1">旗舰 ×2</Badge></TableCell>
-              <TableCell class="text-muted-foreground">{{ a.cost_hint_fen === null || a.cost_hint_fen === undefined ? '—' : fenToYuan(a.cost_hint_fen) }}</TableCell>
-              <TableCell><Badge v-if="a.basic" variant="secondary">基础库</Badge><span v-else class="text-muted-foreground">会员全库</span></TableCell>
-              <TableCell><OptionLabel :options="ASSET_STATUS_OPTIONS" :value="a.status ?? 'active'" badge /></TableCell>
-              <TableCell class="text-muted-foreground">{{ fmtDate(a.updated_at ?? a.synced_at) }}</TableCell>
+              <TableCell><OptionLabel :options="ASSET_STATUS_OPTIONS" :value="a.status" badge /></TableCell>
+              <TableCell class="text-muted-foreground">{{ fmtDate(a.stale_since) }}</TableCell>
+              <TableCell class="text-muted-foreground">{{ fmtDate(a.synced_at ?? a.updated_at) }}</TableCell>
+              <TableCell class="text-right">
+                <Button v-if="KIND_HOME[assetKind(a)]" variant="ghost" size="sm" @click="navigateTo(KIND_HOME[assetKind(a)].path)">
+                  {{ KIND_HOME[assetKind(a)].home }}
+                </Button>
+              </TableCell>
             </TableRow>
           </TableBody>
         </Table>
@@ -252,7 +445,7 @@ const mappingAssetOptions = computed(() => {
     <Card>
       <CardHeader>
         <CardTitle>场景映射</CardTitle>
-        <p class="text-[13px] text-muted-foreground">业务场景使用哪个网关资产；修改必填原因</p>
+        <p class="text-[13px] text-muted-foreground">业务场景使用哪个网关资产；修改必填原因{{ unmappedCount ? ` · ${unmappedCount} 个场景未映射` : '' }}</p>
       </CardHeader>
       <CardContent class="p-0 pb-2">
         <div v-if="!mappings.length" class="py-8 text-center text-sm text-muted-foreground">暂无场景映射</div>

@@ -111,6 +111,8 @@ export interface PluginRegistryItem {
   description: string;
   version: string;
   author?: string;
+  /** 提供方（生态署名，如 George / 元弈） */
+  provider?: string;
   icon?: string;
   keywords?: string[];
   capabilities?: string[];
@@ -121,7 +123,7 @@ export interface PluginRegistryItem {
   builtin?: boolean;
 }
 
-/** 市场条目 = registry 条目 + 本地安装状态。 */
+/** 生态条目 = registry 条目 + 接入状态（installed 指 manifest 已接入生态，不代表用户已在本机/浏览器装好插件本体；本体连接状态另行真实检测）。 */
 export interface PluginMarketItem extends PluginRegistryItem {
   installed: boolean;
   installedVersion: string | null;
@@ -149,6 +151,7 @@ export interface PluginItem {
   version: string;
   description: string;
   author?: string;
+  provider?: string;
   icon?: string;
   capabilities?: string[];
   uiSlots?: PluginSlot[];

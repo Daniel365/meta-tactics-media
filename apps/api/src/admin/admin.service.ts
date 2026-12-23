@@ -98,7 +98,7 @@ function presentAdmin(row: AdminRow): AdminInfo {
 
 const SEED_ROLES = [
   { code: 'super_admin', name: '超级管理员', description: '全部权限（通配 *）' },
-  { code: 'operator', name: '运营', description: '日常运营：除退款、用户调账、佣金结算、权益发布、插件/技能写操作、系统用户管理外全部' },
+  { code: 'operator', name: '运营', description: '日常运营：除退款、用户调账、佣金结算、权益发布、技能写操作、系统用户管理外全部' },
   { code: 'finance', name: '财务', description: '概览/订单/流水/分佣/支付与配置/审计只读 + 退款与佣金结算' },
 ];
 
@@ -126,12 +126,11 @@ const SEED_MENUS = [
   { id: 'menu_coupons', parent_id: null, type: 'menu', name: '兑换码', path: '/coupons', permission: 'coupons:read', sort_order: 11, visible: 1 },
   { id: 'menu_announcements', parent_id: null, type: 'menu', name: '公告', path: '/announcements', permission: 'announcements:read', sort_order: 12, visible: 1 },
   { id: 'menu_audit', parent_id: null, type: 'menu', name: '审计日志', path: '/audit', permission: 'audit:read', sort_order: 13, visible: 1 },
-  { id: 'menu_gateway_assets', parent_id: null, type: 'menu', name: '网关资产', path: '/gateway-assets', permission: 'gateway:read', sort_order: 14, visible: 1 },
+  { id: 'menu_gateway_assets', parent_id: null, type: 'menu', name: '网关监控', path: '/gateway-assets', permission: 'gateway:read', sort_order: 14, visible: 1 },
   { id: 'menu_user_assets', parent_id: null, type: 'menu', name: '用户资产', path: '/user-assets', permission: 'assets:read', sort_order: 15, visible: 1 },
   { id: 'menu_model_center', parent_id: null, type: 'menu', name: '模型中心', path: '/model-center', permission: 'models:read', sort_order: 16, visible: 1 },
   { id: 'menu_skill_center', parent_id: null, type: 'menu', name: '技能中心', path: '/skill-center', permission: 'skills:read', sort_order: 17, visible: 1 },
   { id: 'menu_system_ops', parent_id: null, type: 'menu', name: '系统运维', path: '/system-ops', permission: 'system:read', sort_order: 18, visible: 1 },
-  { id: 'menu_plugin_center', parent_id: null, type: 'menu', name: '插件中心', path: '/plugin-center', permission: 'plugins:read', sort_order: 19, visible: 1 },
   { id: 'menu_task_center', parent_id: null, type: 'menu', name: '任务中心', path: '/task-center', permission: 'tasks:read', sort_order: 20, visible: 1 },
   { id: 'menu_voice_center', parent_id: null, type: 'menu', name: '音色中心', path: '/voice-center', permission: 'voices:read', sort_order: 21, visible: 1 },
   { id: 'menu_compliance', parent_id: null, type: 'menu', name: '合规规则库', path: '/compliance', permission: 'compliance:read', sort_order: 22, visible: 1 },
@@ -139,6 +138,9 @@ const SEED_MENUS = [
   { id: 'menu_storage', parent_id: null, type: 'menu', name: '存储治理', path: '/storage', permission: 'storage:read', sort_order: 24, visible: 1 },
   { id: 'menu_system_users', parent_id: null, type: 'menu', name: '系统用户', path: '/system-users', permission: 'system-users:read', sort_order: 25, visible: 1 },
   { id: 'menu_risk_alerts', parent_id: null, type: 'menu', name: '风控告警', path: '/risk-alerts', permission: 'risk:read', sort_order: 26, visible: 1 },
+  { id: 'menu_digital_human_center', parent_id: null, type: 'menu', name: '数字人中心', path: '/digital-human-center', permission: 'gateway:read', sort_order: 27, visible: 1 },
+  // 管理端插件（surface=admin）：管理员自己装的管理插件，不是用户插件管控（用户插件中心在 3100）
+  { id: 'menu_admin_plugins', parent_id: null, type: 'menu', name: '插件', path: '/plugins', permission: 'admin-plugins:read', sort_order: 28, visible: 1 },
   // ---- 旧目录（保留兼容，visible=0） ----
   { id: 'dir_system', parent_id: null, type: 'directory', name: '系统管理', path: null, permission: null, sort_order: 110, visible: 0 },
   { id: 'dir_orders', parent_id: null, type: 'directory', name: '订单管理', path: null, permission: null, sort_order: 120, visible: 0 },
@@ -170,8 +172,6 @@ const SEED_MENUS = [
   { id: 'perm_models_write', parent_id: 'dir_system', type: 'permission', name: '模型维护', path: null, permission: 'models:write', sort_order: 262, visible: 0 },
   { id: 'perm_skills_read', parent_id: 'dir_system', type: 'permission', name: '技能查看', path: null, permission: 'skills:read', sort_order: 263, visible: 0 },
   { id: 'perm_skills_write', parent_id: 'dir_system', type: 'permission', name: '技能维护', path: null, permission: 'skills:write', sort_order: 264, visible: 0 },
-  { id: 'perm_plugins_read', parent_id: 'dir_system', type: 'permission', name: '插件查看', path: null, permission: 'plugins:read', sort_order: 265, visible: 0 },
-  { id: 'perm_plugins_write', parent_id: 'dir_system', type: 'permission', name: '插件维护', path: null, permission: 'plugins:write', sort_order: 266, visible: 0 },
   { id: 'perm_tasks_read', parent_id: 'dir_system', type: 'permission', name: '任务查看', path: null, permission: 'tasks:read', sort_order: 267, visible: 0 },
   { id: 'perm_tasks_write', parent_id: 'dir_system', type: 'permission', name: '任务处理', path: null, permission: 'tasks:write', sort_order: 268, visible: 0 },
   { id: 'perm_voices_read', parent_id: 'dir_system', type: 'permission', name: '音色查看', path: null, permission: 'voices:read', sort_order: 269, visible: 0 },
@@ -187,12 +187,14 @@ const SEED_MENUS = [
   { id: 'perm_risk_read', parent_id: 'dir_users', type: 'permission', name: '风控告警查看', path: null, permission: 'risk:read', sort_order: 279, visible: 0 },
   { id: 'perm_risk_write', parent_id: 'dir_users', type: 'permission', name: '风控处罚处理', path: null, permission: 'risk:write', sort_order: 280, visible: 0 },
   { id: 'perm_risk_ban', parent_id: 'dir_users', type: 'permission', name: '风控封禁账号', path: null, permission: 'risk:ban', sort_order: 281, visible: 0 },
+  { id: 'perm_admin_plugins_read', parent_id: 'dir_system', type: 'permission', name: '管理插件查看', path: null, permission: 'admin-plugins:read', sort_order: 282, visible: 0 },
+  { id: 'perm_admin_plugins_write', parent_id: 'dir_system', type: 'permission', name: '管理插件安装与运行', path: null, permission: 'admin-plugins:write', sort_order: 283, visible: 0 },
 ];
 
 /**
  * 各角色默认授权的菜单 id：
  * - super_admin 全给（另有通配 *）；
- * - operator 除退款 / 用户调账 / 佣金结算 / 权益发布 / 插件技能写 / 系统用户外全给（含 users:write）；
+ * - operator 除退款 / 用户调账 / 佣金结算 / 权益发布 / 技能写 / 系统用户外全给（含 users:write）；
  * - finance 只给概览/订单/流水/分佣/支付/配置/审计只读 + 退款、结算。
  */
 function seedRoleMenus(): Record<string, string[]> {
@@ -202,8 +204,7 @@ function seedRoleMenus(): Record<string, string[]> {
     'perm_users_adjust',
     'perm_referral_settle',
     'perm_benefits_publish',
-    // 插件/技能可注入指令或在本机执行：写权限只给超管，运营只读
-    'perm_plugins_write',
+    // 技能可注入指令：写权限只给超管，运营只读（插件归用户端生态，管理端不管）
     'perm_skills_write',
     // 系统用户（后台账号）只给超管：运营不可见不可管；users:write 给运营
     'menu_system_users',
@@ -211,6 +212,8 @@ function seedRoleMenus(): Record<string, string[]> {
     'perm_system_users_write',
     // 风控封禁账号只给超管：运营可看告警、限流/IP 禁止/忽略，不可封禁
     'perm_risk_ban',
+    // 管理插件安装/运行/提议确认只给超管：运营可看列表与结果
+    'perm_admin_plugins_write',
   ]);
   return {
     super_admin: all,
@@ -357,6 +360,12 @@ export class AdminService implements OnModuleInit {
              sort_order=excluded.sort_order, visible=excluded.visible`,
           menu.id, menu.parent_id, menu.type, menu.name, menu.path, menu.permission, menu.sort_order, menu.visible,
         );
+      }
+      // 退役菜单清理（2026-12-23 定版）：插件中心回用户端，管理端不管插件。
+      // 只删菜单/权限点行与角色授权，插件数据（plugins 表/config）原样保留兼容。
+      for (const retiredId of ['menu_plugin_center', 'perm_plugins_read', 'perm_plugins_write']) {
+        this.db.run('DELETE FROM admin_role_menus WHERE menu_id = ?', retiredId);
+        this.db.run('DELETE FROM admin_menus WHERE id = ?', retiredId);
       }
       // 角色授权「缺失才补」且只补本批新菜单：INSERT OR IGNORE 给已有角色
       // 补上新菜单/新权限点的默认授权，但存量菜单的授权一律不动——管理员

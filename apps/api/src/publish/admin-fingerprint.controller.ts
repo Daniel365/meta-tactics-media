@@ -9,16 +9,16 @@ import { FingerprintService, type FingerprintVendor } from './fingerprint.servic
  *
  * 拆分边界：
  * - 引擎与平台配置归后台：三家本地 API 地址 + MoreLogin 凭据的查看/修改/
- *   连通性探测，只走本控制器（AdminGuard + plugins:read/write，与插件
- *   中心页同权限面），写操作必填 reason 并记审计，密钥只回掩码。
+ *   连通性探测，只走本控制器（AdminGuard + system:read/write；插件中心
+ *   已回用户端、管理端不管插件，指纹平台配置不随插件走），写操作必填
+ *   reason 并记审计，密钥只回掩码。
  * - 用户发布账号绑定留前台：publish_accounts 的绑定/解绑、环境列表与
  *   启停仍走 PublishController 的 /workspaces/:id/publish/*，本批不动。
  *
  * 配置存储不另起炉灶：仍写旧 ConfigService 的 publish 组
  * （system_settings 表，FingerprintService 每次现读，改完即时生效）。
- * 此前该组也能在后台「系统运维」里改（system:write）；本控制器是插件
- * 中心的专用入口，同一份存储、不会分叉。是否收掉系统运维里的 publish
- * 组由协调者决定（见 CHANGES.md）。
+ * 该组也能在后台「系统运维」里改（system:write）；本控制器是专用入口，
+ * 同一份存储、不会分叉。插件中心已回用户端，本页配置入口在系统运维。
  *
  * 注册：PublishModule controllers 加本类（FingerprintService 同模块、
  * ConfigService/AdminService 均为 @Global，无需改 exports）。
@@ -58,7 +58,7 @@ export class AdminFingerprintController {
     return reason;
   }
 
-  @RequirePermission('plugins:read')
+  @RequirePermission('system:read')
   @Get()
   overview() {
     const publishGroup = this.config.effective().groups.find((g: any) => g.key === 'publish');
@@ -76,7 +76,7 @@ export class AdminFingerprintController {
     };
   }
 
-  @RequirePermission('plugins:write')
+  @RequirePermission('system:write')
   @Post('config')
   saveConfig(@Req() req: any, @Body() body: any) {
     const reason = this.requireReason(body);
@@ -123,7 +123,7 @@ export class AdminFingerprintController {
    * 连通性探测：调对应厂商本地 API 读环境列表，只回 ok/数量/运行数，
    * 不回环境名、IP、备注等用户侧信息（那些留在前台发布页）。
    */
-  @RequirePermission('plugins:read')
+  @RequirePermission('system:read')
   @Post(':vendor/probe')
   async probe(@Req() req: any, @Param('vendor') vendor: string) {
     const result = await this.fingerprint.profiles(vendor);

@@ -27,13 +27,12 @@ import { AiService } from '../common/ai.service';
 import { ModelsService } from '../models/models.service';
 import { SkillService } from '../skills/skill.service';
 import { SkillImportService } from '../skills/skill-import.service';
-import { PluginService } from '../plugins/plugin.service';
 import { JobsService } from '../tasks/jobs.service';
 import { runtimeConfigString } from '../config-center/runtime-config';
 
 /**
  * 后台运维面（/api/admin/*）：前台非用户功能迁入后台的统一入口。
- * 包装既有 service（system/models/skills/plugins/tasks），不复制业务逻辑；
+ * 包装既有 service（system/models/skills/tasks；插件归用户端生态，管理端不管），不复制业务逻辑；
  * 类级 AdminGuard + 每接口显式权限点，写操作统一审计（reason 适用处必填）。
  * 敏感配置只回掩码、只写不读明文：保存时掩码占位值会被过滤，绝不覆盖真值。
  */
@@ -52,7 +51,6 @@ export class AdminOpsController {
     private readonly models: ModelsService,
     private readonly skills: SkillService,
     private readonly skillImports: SkillImportService,
-    private readonly plugins: PluginService,
     private readonly jobs: JobsService,
   ) {}
 
@@ -333,136 +331,8 @@ export class AdminOpsController {
     return { skill };
   }
 
-  /* ================= 插件中心 ================= */
-
-  @RequirePermission('plugins:read')
-  @Get('plugin-center')
-  async pluginCenter() {
-    const plugins = await this.plugins.list();
-    const bridgePlugin =
-      plugins.find((p: any) => p.id === 'local-agent-bridge') ??
-      plugins.find((p: any) => (p.capabilities ?? []).some((c: string) => /bridge|local\./i.test(c)));
-    let bridge: any = null;
-    if (bridgePlugin) {
-      try {
-        bridge = {
-          plugin_id: bridgePlugin.id,
-          enabled: bridgePlugin.enabled,
-          engines: await this.plugins.engines(bridgePlugin.id, false),
-          probe: await this.plugins.probe(bridgePlugin.id),
-        };
-      } catch {
-        bridge = { plugin_id: bridgePlugin.id, enabled: bridgePlugin.enabled, engines: null, probe: null };
-      }
-    }
-    return { plugins, bridge };
-  }
-
-  @RequirePermission('plugins:read')
-  @Get('plugin-center/market/search')
-  pluginMarket(@Query('q') q?: string, @Query('tag') tag?: string) {
-    return this.plugins.marketSearch(q, tag);
-  }
-
-  @RequirePermission('plugins:read')
-  @Get('plugin-center/:id/engines')
-  async pluginEngines(@Param('id') id: string, @Query('refresh') refresh?: string) {
-    const engines = await this.plugins.engines(id, refresh === '1' || refresh === 'true');
-    return { engines, observedAt: new Date().toISOString() };
-  }
-
-  @RequirePermission('plugins:read')
-  @Get('plugin-center/:id/engines/:engineId/install')
-  pluginEngineInstallState(@Param('id') id: string, @Param('engineId') engineId: string) {
-    return this.plugins.getEngineInstall(id, engineId);
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/rescan')
-  async pluginRescan(@Req() req: any, @Body() body: any) {
-    this.plugins.scan();
-    this.audit(req, 'plugins:rescan', '', { reason: body?.reason ?? '' });
-    return { plugins: await this.plugins.list() };
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/install-github')
-  async installPluginGithub(@Req() req: any, @Body() body: any) {
-    const result = await this.plugins.installFromGithub(body ?? {});
-    this.audit(req, 'plugins:install_github', String(body?.repo ?? ''), { reason: body?.reason ?? '', ok: (result as any)?.ok });
-    return result;
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/:id/toggle')
-  async togglePlugin(@Req() req: any, @Param('id') id: string, @Body() body: any) {
-    const enabled = !!body?.enabled;
-    const plugin = await this.plugins.toggle(id, enabled);
-    const cleaned = enabled ? null : this.models.removeGroupsByPlugin(id);
-    this.audit(req, 'plugins:toggle', id, { reason: body?.reason ?? '', enabled });
-    return {
-      plugin,
-      ...(cleaned ? { removed_groups: cleaned.removed_groups, removed_models: cleaned.removed_models } : {}),
-    };
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/:id/upgrade')
-  async upgradePlugin(@Req() req: any, @Param('id') id: string, @Body() body: any) {
-    const result = await this.plugins.upgrade(id, body?.sha256);
-    this.audit(req, 'plugins:upgrade', id, { reason: body?.reason ?? '', ok: (result as any)?.ok });
-    return result;
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/:id/uninstall')
-  async uninstallPlugin(@Req() req: any, @Param('id') id: string, @Body() body: any) {
-    const reason = this.requireReason(body);
-    const result = await this.plugins.uninstall(id);
-    this.audit(req, 'plugins:uninstall', id, { reason });
-    return result;
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/:id/config')
-  async savePluginConfig(@Req() req: any, @Param('id') id: string, @Body() body: any) {
-    const plugin = await this.plugins.saveConfig(id, body?.config ?? {});
-    this.audit(req, 'plugins:config', id, { reason: body?.reason ?? '' });
-    return { plugin };
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/:id/settings')
-  async savePluginSettings(@Req() req: any, @Param('id') id: string, @Body() body: any) {
-    const values = { ...((body?.settings ?? body ?? {}) as Record<string, any>) };
-    delete values.settings;
-    delete values.reason;
-    const result = await this.plugins.saveSettings(id, values);
-    this.audit(req, 'plugins:settings', id, { reason: body?.reason ?? '', keys: Object.keys(values) });
-    return result;
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/:id/engines/:engineId/toggle')
-  async toggleEngine(
-    @Req() req: any,
-    @Param('id') id: string,
-    @Param('engineId') engineId: string,
-    @Body() body: any,
-  ) {
-    const result = await this.plugins.setEngineEnabled(id, engineId, body?.enabled !== false);
-    this.audit(req, 'plugins:engine_toggle', `${id}/${engineId}`, { reason: body?.reason ?? '', enabled: body?.enabled !== false });
-    return result;
-  }
-
-  @RequirePermission('plugins:write')
-  @Post('plugin-center/:id/engines/:engineId/install')
-  async installEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string, @Body() body: any) {
-    const reason = this.requireReason(body);
-    const result = await this.plugins.installEngine(id, engineId);
-    this.audit(req, 'plugins:engine_install', `${id}/${engineId}`, { reason });
-    return result;
-  }
+  /* 插件中心已回用户端（2026-12-23 定版）：管理端不管插件，
+   * 无插件配置/上下架/管控接口；用户在用户端插件中心自行安装回连。 */
 
   /* ================= 任务中心 ================= */
 

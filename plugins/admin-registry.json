@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "_note": "管理端插件目录（surface=admin）。与用户端 registry.json 分离：管理员自己装、自己开关，只对自己后台生效；管理端不管用户插件。自家提供（George/元弈）+ GitHub 安装：manifest 校验 sha256、管理员逐项确认权限后才启用。密钥不经插件，令牌不跨端。",
+  "plugins": [
+    { "id": "admin-ops-inspector", "name": "运维巡检助手", "version": "1.0.0", "provider": "George / 元弈", "surface": "admin", "hosts": ["media-admin", "gateway-admin", "official-admin"] },
+    { "id": "admin-anomaly-advisor", "name": "异常研判助手", "version": "1.0.0", "provider": "George / 元弈", "surface": "admin", "hosts": ["media-admin", "gateway-admin", "official-admin"] },
+    { "id": "admin-credits-anomaly", "name": "积分异常检测", "version": "1.0.0", "provider": "George / 元弈", "surface": "admin", "hosts": ["media-admin"] }
+  ]
+}

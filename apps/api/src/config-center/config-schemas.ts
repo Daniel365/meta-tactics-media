@@ -57,6 +57,7 @@ export const CONFIG_COMPONENT_LABELS: Record<string, string> = {
   digital_human: '数字人驱动',
   skill: '技能运行时',
   system: '系统运行时',
+  mail: '邮件 SMTP（找回密码）',
 };
 
 export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
@@ -97,6 +98,7 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
 
   // ---- 站点 ----
   { key: 'site.domain', component: 'site', label: '站点域名', desc: '站点对外访问根地址，用于拼回调、分享链接', type: 'string', defaultValue: 'http://127.0.0.1:3100', required: true },
+  { key: 'site.admin_domain', component: 'site', label: '后台站点域名', desc: '后台管理端对外访问根地址，用于拼管理员找回密码链接（与 site.domain 的前台地址分开）', type: 'string', defaultValue: 'http://127.0.0.1:3102', env: 'ADMIN_SITE_URL' },
   { key: 'site.name', component: 'site', label: '站点名称', desc: '页面标题与通知中展示的站点名', type: 'string', defaultValue: '元弈梦媒 MetaDream' },
   { key: 'site.customer_service', component: 'site', label: '客服联系方式', desc: '页脚 / 帮助中心展示的客服微信或电话', type: 'string', defaultValue: '' },
 
@@ -180,6 +182,20 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'digital_human.jimeng_secret_key', component: 'digital_human', label: '即梦 Secret Key', desc: '火山 OpenAPI Secret Key（即梦/数字人云驱动）', type: 'string', defaultValue: '', secret: true, env: 'JIMENG_SECRET_KEY' },
   { key: 'digital_human.musetalk_endpoint', component: 'digital_human', label: 'MuseTalk 服务地址', desc: '自托管 MuseTalk GPU 推理服务地址；留空表示未部署', type: 'string', defaultValue: '', env: 'MUSETALK_ENDPOINT' },
   { key: 'skill.github_token', component: 'skill', label: 'GitHub Token', desc: '技能导入拉取 GitHub 仓库时用的 Token（提高限额/私有仓库）；加密落库', type: 'string', defaultValue: '', secret: true, env: 'GITHUB_TOKEN' },
+
+  // ---- 邮件 SMTP（忘记密码找回；未配置时找回页明示未配置、不假装已发送） ----
+  { key: 'mail.enabled', component: 'mail', label: '启用邮件发送', desc: '开启且 SMTP 配置完整后，用户端/后台忘记密码才能发找回邮件；关闭或未配置时找回接口明示邮件未配置', type: 'boolean', defaultValue: false, env: 'SMTP_ENABLED' },
+  { key: 'mail.smtp_host', component: 'mail', label: 'SMTP 服务器', desc: 'SMTP 主机名，如 smtp.qq.com / smtp.163.com / smtp.exmail.qq.com', type: 'string', defaultValue: '', required: true, env: 'SMTP_HOST' },
+  { key: 'mail.smtp_port', component: 'mail', label: 'SMTP 端口', desc: '常用 465（隐式 TLS）或 587（STARTTLS）', type: 'number', defaultValue: 587, env: 'SMTP_PORT' },
+  { key: 'mail.smtp_secure', component: 'mail', label: '隐式 TLS（465）', desc: '开启 = 连接即 TLS（465 端口）；关闭 = 明文连接后按服务器能力 STARTTLS 升级（587 端口）', type: 'boolean', defaultValue: false, env: 'SMTP_SECURE' },
+  { key: 'mail.smtp_user', component: 'mail', label: 'SMTP 账号', desc: '登录 SMTP 的账号（通常是完整邮箱）；与密码成对填写，本机无鉴权中继可都留空', type: 'string', defaultValue: '', env: 'SMTP_USER' },
+  { key: 'mail.smtp_pass', component: 'mail', label: 'SMTP 密码/授权码', desc: 'SMTP 密码或邮箱服务商的授权码（QQ/163 等用授权码不是登录密码）；加密落库、后台只回掩码', type: 'string', defaultValue: '', secret: true, env: 'SMTP_PASS' },
+  { key: 'mail.smtp_from', component: 'mail', label: '发件人', desc: '发件地址，可写「元弈梦媒 <noreply@example.com>」或裸邮箱；多数服务商要求与 SMTP 账号一致', type: 'string', defaultValue: '', required: true, env: 'SMTP_FROM' },
+  { key: 'mail.smtp_allow_insecure_tls', component: 'mail', label: '允许自签 TLS 证书', desc: '仅自建/内网 SMTP 用自签证书时开启；公网服务商保持关闭（严格校验证书）', type: 'boolean', defaultValue: false, env: 'SMTP_ALLOW_INSECURE_TLS' },
+  { key: 'mail.reset_token_ttl_minutes', component: 'mail', label: '重置链接有效期（分钟）', desc: '找回链接有效时长，过期需重新申请；链接单次使用', type: 'number', defaultValue: 30 },
+  { key: 'mail.reset_cooldown_seconds', component: 'mail', label: '找回申请冷却（秒）', desc: '同一邮箱两次找回申请的最小间隔，防刷邮件', type: 'number', defaultValue: 60 },
+  { key: 'mail.reset_daily_limit_per_email', component: 'mail', label: '单邮箱日上限（次）', desc: '同一邮箱 24 小时内找回申请上限（用户/管理员分别计数）', type: 'number', defaultValue: 5 },
+  { key: 'mail.reset_daily_limit_per_ip', component: 'mail', label: '单 IP 日上限（次）', desc: '同一 IP 24 小时内找回申请上限（用户/管理员合并计数）', type: 'number', defaultValue: 20 },
 ];
 
 export const CONFIG_SCHEMA_MAP: Map<string, ConfigSchemaItem> = new Map(

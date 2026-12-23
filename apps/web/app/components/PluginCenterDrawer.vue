@@ -13,7 +13,7 @@
         <span
           role="tooltip"
           class="pointer-events-none absolute right-0 top-full z-10 mt-1.5 w-[260px] rounded-lg border border-border bg-popover px-3 py-2 text-left text-[11.5px] leading-relaxed text-muted-foreground opacity-0 shadow-xl transition-opacity group-hover/info:opacity-100"
-        >插件入口、已安装插件、插件市场与本地桥接，集中管理。新增插件只在这里分组收纳，不再撑爆侧栏。</span>
+        >插件生态：系统提供目录、安装入口与接入规范，不代装；插件由你自行安装到本机/浏览器后回连，功能由插件赋予。开放安装，任何人可装。</span>
       </span>
     </template>
     <div class="grid min-w-0 gap-3">
@@ -38,7 +38,7 @@
             v-if="!center.groupedSlots.value.length"
             class="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[12.5px] text-muted-foreground"
           >
-            暂无插件入口声明。可在「插件市场」启用插件或重新扫描目录。
+            暂无插件入口声明。可在「插件生态」查看目录并自行安装插件。
           </div>
           <div v-for="group in center.groupedSlots.value" :key="group.section" class="grid gap-1.5">
             <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">{{ group.label }}</p>
@@ -60,7 +60,7 @@
         <!-- 已安装插件 -->
         <section v-else-if="center.activeTab.value === 'installed'" class="grid min-w-0 gap-2.5">
           <div v-if="!center.installed.value.length" class="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[12.5px] text-muted-foreground">
-            暂无已安装插件，前往「插件市场」启用一个吧。
+            暂无已接入插件，前往「插件生态」查看目录并自行安装。
           </div>
           <PluginCard
             v-for="p in center.installed.value"
@@ -74,7 +74,7 @@
           />
         </section>
 
-        <!-- 插件市场（P0：registry 目录，与本地已安装解耦） -->
+        <!-- 插件生态（registry 目录；已接入指 manifest 接入生态，本体由用户自行安装回连） -->
         <section v-else-if="center.activeTab.value === 'market'" class="grid min-w-0 gap-2.5">
           <div class="flex flex-wrap items-center gap-2">
             <input
@@ -93,46 +93,22 @@
           </div>
           <div class="rounded-lg border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
             目录来源：{{ center.marketSource.value === 'remote' ? '远端 registry' : '本地 registry.json' }}（共 {{ center.market.value.length }} 项）。
-            带 repo 的插件可从 GitHub 在线安装 / 升级 / 卸载；内置插件随发行版提供。
+            系统不代装/代升级/代卸载：带 repo 的插件请自行下载安装本体；提供方插件（George / 元弈）同样需自行安装，开放任何人使用。
           </div>
           <div v-if="center.marketError.value" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-600">
             {{ center.marketError.value }}
           </div>
 
-          <!-- 手动按 owner/repo 安装（registry 之外的插件） -->
-          <div class="grid gap-2 rounded-lg border border-dashed border-border p-3">
-            <p class="text-[12px] font-medium">按 GitHub 仓库安装</p>
-            <div class="flex flex-wrap items-center gap-2">
-              <input
-                v-model="manualRepo"
-                type="text"
-                placeholder="owner/repo"
-                class="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 font-mono text-[12px] outline-none placeholder:text-muted-foreground focus:border-primary"
-              />
-              <input
-                v-model="manualRef"
-                type="text"
-                placeholder="ref（可选，默认 main）"
-                class="w-36 rounded-lg border border-border bg-background px-3 py-2 font-mono text-[11.5px] outline-none placeholder:text-muted-foreground focus:border-primary"
-              />
-              <Button size="sm" variant="primary" :disabled="installing || !manualRepo.trim()" @click="doManualInstall">
-                {{ installing ? '安装中…' : '安装' }}
-              </Button>
-            </div>
-            <p class="text-[10.5px] text-muted-foreground">仓库内需有 manifest.json（可在子目录，填到下方路径）。仅接受 github.com / raw.githubusercontent.com。</p>
-            <input
-              v-model="manualPath"
-              type="text"
-              placeholder="仓库内插件目录（可选，如 plugins/my-plugin）"
-              class="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-[11.5px] outline-none placeholder:text-muted-foreground focus:border-primary"
-            />
+          <div class="rounded-lg border border-dashed border-border p-3 text-[12px] leading-relaxed text-muted-foreground">
+            安装入口只给引导：点插件卡上的「自行安装引导」，按说明把插件本体装到你的本机/浏览器，
+            装好后回连并重新检测连接状态。系统不会替你装好。
           </div>
 
           <div v-if="center.marketLoading.value && !center.market.value.length" class="grid gap-2">
             <SkeletonRows :count="3" />
           </div>
           <div v-else-if="!center.market.value.length" class="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[12.5px] text-muted-foreground">
-            市场暂无插件。可通过上方仓库地址安装，或配置 PLUGIN_REGISTRY_URL 指向远端清单。
+            生态目录暂无插件。可配置 PLUGIN_REGISTRY_URL 指向远端清单。
           </div>
           <PluginMarketCard
             v-for="item in center.market.value"
@@ -140,8 +116,6 @@
             :item="item"
             :busy="installing"
             @install="onInstall"
-            @upgrade="onUpgrade"
-            @uninstall="onUninstall"
             @open-detail="gotoDetail"
           />
         </section>
@@ -152,7 +126,7 @@
             v-if="!center.bridgeGroups.value.length"
             class="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[12.5px] text-muted-foreground"
           >
-            尚未发现桥接插件。启用一个声明了 <span class="font-mono">local.agent</span> / <span class="font-mono">offline</span> 能力的插件后回到这里。
+            尚未发现桥接插件。开启接入一个声明了 <span class="font-mono">local.agent</span> / <span class="font-mono">offline</span> 能力的插件后回到这里。
           </div>
           <div
             v-for="group in center.bridgeGroups.value"
@@ -162,10 +136,10 @@
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-[13px] font-semibold">{{ group.plugin.name || group.plugin.id }}</span>
               <Badge :tone="group.plugin.enabled ? 'success' : 'muted'">
-                {{ group.plugin.enabled ? '运行中' : '已停止' }}
+                {{ group.plugin.enabled ? '接入已开启' : '接入已关闭' }}
               </Badge>
               <Badge v-if="group.probe" :tone="probeOk(group) ? 'accent' : 'danger'" class="font-mono">
-                {{ probeOk(group) ? '在线' : '离线' }}
+                {{ probeOk(group) ? '已连接' : '未连接' }}
               </Badge>
               <span v-if="typeof group.probe?.latencyMs === 'number'" class="font-mono text-[11px] text-muted-foreground">
                 {{ group.probe?.latencyMs }}ms
@@ -210,64 +184,22 @@ const probing = reactive<Record<string, boolean>>({});
 /** 市场搜索与手动安装 */
 const marketQuery = ref('');
 const installing = ref(false);
-const manualRepo = ref('');
-const manualRef = ref('');
-const manualPath = ref('');
 
 const doMarketSearch = () => void center.loadMarket(true, marketQuery.value);
 
 const onInstall = async (item: PluginMarketItem) => {
-  if (!item.repo) return;
-  installing.value = true;
-  try {
-    await center.installGithub({ repo: item.repo, ref: item.ref, path: item.path, sha256: item.sha256 });
-  } finally {
-    installing.value = false;
-  }
+  // 系统不代装：只给自行安装引导（详情页有分步说明）
+  notify('系统不代装插件：请按详情页引导自行下载安装到本机/浏览器，装好后回连检测');
+  await gotoDetail(item.id);
 };
-const onUpgrade = async (item: PluginMarketItem) => {
-  installing.value = true;
-  try {
-    await center.upgradePlugin(item.id, item.sha256);
-  } finally {
-    installing.value = false;
-  }
-};
-const onUninstall = async (item: PluginMarketItem) => {
-  installing.value = true;
-  try {
-    await center.uninstallPlugin(item.id);
-  } finally {
-    installing.value = false;
-  }
-};
-const doManualInstall = async () => {
-  if (!manualRepo.value.trim()) return;
-  installing.value = true;
-  try {
-    const ok = await center.installGithub({
-      repo: manualRepo.value.trim(),
-      ref: manualRef.value.trim() || undefined,
-      path: manualPath.value.trim() || undefined,
-    });
-    if (ok.ok) {
-      manualRepo.value = '';
-      manualRef.value = '';
-      manualPath.value = '';
-    }
-  } finally {
-    installing.value = false;
-  }
-};
-
 const tabs = computed(() => [
   {
     key: 'entries',
     label: '插件入口',
     hint: String(center.groupedSlots.value.reduce((n, g) => n + g.slots.length, 0)),
   },
-  { key: 'installed', label: '已安装', hint: String(center.installed.value.length) },
-  { key: 'market', label: '插件市场', hint: String(center.market.value.length) },
+  { key: 'installed', label: '已接入', hint: String(center.installed.value.length) },
+  { key: 'market', label: '插件生态', hint: String(center.market.value.length) },
   {
     key: 'bridge',
     label: '本地桥接',

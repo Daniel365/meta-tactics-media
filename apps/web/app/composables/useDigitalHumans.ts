@@ -20,6 +20,8 @@ export interface DigitalHuman {
   description: string;
   image_name?: string;
   image_url?: string;
+  /** 样片试看视频（网关供给时透传），无则试看走形象图动效 */
+  sample_video_url?: string;
   image_w: number;
   image_h: number;
   voice_key: string;
@@ -49,6 +51,9 @@ export interface PlatformDigitalHuman {
   basic: boolean;
   preview_url: string;
   image_url?: string;
+  sample_video_url?: string;
+  sample_url?: string;
+  video_url?: string;
   driver?: string;
   driver_available?: boolean;
   driver_reason?: string;
@@ -73,6 +78,25 @@ export interface DigitalHumanDefault {
   name: string;
   source: 'workspace' | 'global' | 'none';
 }
+
+/** 性别筛选（用户端数字人页与成片页共用）：全部 / 男 / 女，未标注只在「全部」出现 */
+export const GENDER_FILTER_OPTIONS = [
+  { key: 'all', label: '全部' },
+  { key: 'male', label: '男' },
+  { key: 'female', label: '女' },
+] as const;
+export type GenderFilter = (typeof GENDER_FILTER_OPTIONS)[number]['key'];
+
+/** gender 归一化：种子/表单存 female|male，容忍 f/m/女/男 等写法，其余视为未标注 */
+export const normalizeGender = (gender: string | null | undefined): 'female' | 'male' | '' => {
+  const g = String(gender ?? '').trim().toLowerCase();
+  if (g === 'female' || g === 'f' || g === '女') return 'female';
+  if (g === 'male' || g === 'm' || g === '男') return 'male';
+  return '';
+};
+
+export const matchesGenderFilter = (gender: string | null | undefined, filter: GenderFilter): boolean =>
+  filter === 'all' || normalizeGender(gender) === filter;
 
 export const AVATAR_DEFAULT_SOURCE_LABEL: Record<DigitalHumanDefault['source'], string> = {
   workspace: '本工作台默认',
@@ -134,6 +158,7 @@ export const useDigitalHumans = () => {
         gender: v.gender,
         description: v.description,
         image_url: v.image_url || v.preview_url || undefined,
+        sample_video_url: v.sample_video_url || v.sample_url || v.video_url || undefined,
         image_w: 0,
         image_h: 0,
         voice_key: '',

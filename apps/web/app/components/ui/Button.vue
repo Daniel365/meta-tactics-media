@@ -1,5 +1,5 @@
 <template>
-  <component :is="tag" :class="cn(buttonVariants({ variant, size }), $attrs.class as string)" v-bind="rest" :type="tag === 'button' ? (($attrs.type as string) || 'button') : undefined">
+  <component :is="tag" :class="cn(buttonVariants({ variant: props.variant, size: props.size }), $attrs.class as string)" v-bind="rest" :type="tag === 'button' ? (($attrs.type as string) || 'button') : undefined">
     <slot />
   </component>
 </template>
@@ -38,6 +38,10 @@ const props = withDefaults(
   { variant: 'default', size: 'default', as: 'button' },
 );
 
-const { variant, size, as, ...rest } = props;
-const tag = computed(() => as);
+// 不要解构 props：variant/size 随筛选状态变化时要保持响应式（解构会冻结在挂载值）
+const tag = computed(() => props.as);
+const rest = computed(() => {
+  const { variant: _variant, size: _size, as: _as, ...others } = props as Record<string, unknown>;
+  return others;
+});
 </script>

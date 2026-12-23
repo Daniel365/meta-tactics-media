@@ -132,12 +132,20 @@
     </SideDrawer>
 
 
+    <!-- 性别筛选：全部 / 男 / 女，未标注只在全部出现；平台与我的数字人共用同一筛选 -->
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-[12.5px] font-medium text-muted-foreground">性别</span>
+      <Segmented :model-value="genderFilter" :options="[...GENDER_FILTER_OPTIONS]" @update:model-value="genderFilter = $event as GenderFilter" />
+      <span class="text-[11px] text-muted-foreground">平台 {{ shownPlatformAvatars.length }} · 我的 {{ shownAvatars.length }}</span>
+    </div>
+
     <!-- 平台数字人：网关供给，只读；maintenance 明示不隐藏 -->
     <Panel title="平台数字人（网关供给）" :description="`共 ${platformAvatars.length} 个，由网关统一供给，驱动与可用状态由平台维护。维护中的暂不可出片，驱动接通后自动可用。`">
       <SkeletonCards v-if="loading && !platformAvatars.length" :count="4" cols-class="grid-cols-2 md:grid-cols-3" />
       <Empty v-else-if="!platformAvatars.length" mark="人" title="平台数字人未同步" description="网关目录暂无数字人，或尚未同步。请在后台「网关资产」手动同步一次。" />
+      <Empty v-else-if="!shownPlatformAvatars.length" mark="人" title="该性别下暂无平台数字人" description="切回「全部」可查看所有平台数字人（未标注性别的只在全部出现）。" />
       <div v-else class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-platform-avatar-list>
-        <article v-for="a in platformAvatars" :key="a.id" class="grid content-start gap-2 overflow-hidden rounded-[12px] border border-border" :class="!a.available && 'opacity-75'">
+        <article v-for="a in shownPlatformAvatars"  :key="a.id" class="grid content-start gap-2 overflow-hidden rounded-[12px] border border-border" :class="!a.available && 'opacity-75'">
           <div class="relative aspect-[3/4] bg-secondary">
             <img v-if="platformImg(a)" :src="platformImg(a)" :alt="a.name" loading="lazy" class="h-full w-full object-cover" @error="onPlatformImgError(a)" />
             <span v-else class="grid h-full w-full place-items-center bg-gradient-to-br from-secondary to-background">
@@ -169,9 +177,10 @@
     <Panel title="我的数字人" :description="`共 ${avatars.length} 个（全局 ${globalCount} · 本工作台 ${localCount}）`">
       <SkeletonCards v-if="loading && !avatars.length" :count="4" cols-class="grid-cols-2 md:grid-cols-3" />
       <Empty v-else-if="!avatars.length" mark="人" title="还没有数字人" description="点右上角「新增数字人」，上传一张形象图并确认授权。" />
+      <Empty v-else-if="!shownAvatars.length" mark="人" title="该性别下暂无我的数字人" description="切回「全部」可查看所有数字人；新增/编辑时可标注性别。" />
       <div v-else class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-avatar-list>
         <article
-          v-for="a in avatars"
+          v-for="a in shownAvatars" 
           :key="a.id"
           class="grid content-start gap-2 overflow-hidden rounded-[12px] border border-border"
         >
@@ -232,11 +241,14 @@
 <script setup lang="ts">
 import {
   AVATAR_DEFAULT_SOURCE_LABEL,
+  GENDER_FILTER_OPTIONS,
+  matchesGenderFilter,
   readImageAsDataUrl,
   useDigitalHumans,
   type DigitalHuman,
+  type GenderFilter,
   type PlatformDigitalHuman,
-} from '~/composables/useDigitalHumans';
+} from '~/composables/useDigitalHumans'; 
 
 useHead({ title: `数字人 · ${useAppConfig().brand.name}` });
 
@@ -274,6 +286,11 @@ const reload = () => dh.load(workspace.value?.id ?? '');
 onMounted(async () => {
   await Promise.all([dh.load(workspace.value?.id ?? ''), tts.load(workspace.value?.id ?? '')]);
 });
+
+/** 性别筛选：全部 / 男 / 女，未标注只在全部出现；平台与我的共用 */
+const genderFilter = ref<GenderFilter>('all');
+const shownPlatformAvatars = computed(() => platformAvatars.value.filter((a) => matchesGenderFilter(a.gender, genderFilter.value)));
+const shownAvatars = computed(() => avatars.value.filter((a) => matchesGenderFilter(a.gender, genderFilter.value)));
 
 const usableAvatars = computed(() => avatars.value.filter((a) => a.enabled && a.consent));
 const globalCount = computed(() => avatars.value.filter((a) => !a.workspace_id).length);

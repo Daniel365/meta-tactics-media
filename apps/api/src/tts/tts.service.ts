@@ -1,5 +1,9 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { StorageService } from '../storage/storage.service';
 import { ContentRepository } from '../content/content.repository';
 import {
@@ -12,6 +16,28 @@ import {
 
 const now = () => new Date().toISOString();
 const uid = () => `v_${randomUUID().replace(/-/g, '')}`;
+
+/**
+ * 性别归一化：库里只存 ''（未标注）| 'male'（男声）| 'female'（女声），
+ * 前端筛选（全部/男声/女声）按这三个值判定，未标注只在「全部」出现。
+ * 容忍 f/m/女/男 等写法；其它值直接 400，避免脏数据让筛选悄悄漏音色。
+ */
+export function normalizeVoiceGender(raw: unknown): '' | 'male' | 'female' {
+  const g = String(raw ?? '').trim().toLowerCase();
+  if (!g || g === 'unknown' || g === '未标注') return '';
+  if (g === 'female' || g === 'f' || g === '女' || g === '女声') return 'female';
+  if (g === 'male' || g === 'm' || g === '男' || g === '男声') return 'male';
+  throw new BadRequestException(`gender 不支持：${String(raw)}。可选：male（男声）/ female（女声）/ 空（未标注）`);
+}
+
+/** 存量行可能有历史写法：读改时归一，认不出按未标注，不阻断启停等无关更新 */
+function normalizeVoiceGenderSafe(raw: unknown): '' | 'male' | 'female' {
+  try {
+    return normalizeVoiceGender(raw);
+  } catch {
+    return '';
+  }
+}
 
 /**
  * 音色中心。
@@ -91,6 +117,43 @@ export class TtsService implements OnModuleInit {
     );
   }
 
+  /**
+   * 音色试听：按条目 key 精确调用本机 say 合成固定样例，返回 wav。
+   * 不做 Tingting/系统默认降级——试听听到别的音色比报错更误导；
+   * key 在本机不存在或合成出空音频时明确抛错，由后台页面提示。
+   */
+  preview(id: string): { buffer: Buffer; key: string; label: string; text: string } {
+    const row = this.row(id);
+    const label = String(row.label || row.key).trim();
+    const text = `你好，我是${label}。这是音色试听，欢迎使用元弈梦媒。`;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-preview-'));
+    const aiff = path.join(dir, 'preview.aiff');
+    const wav = path.join(dir, 'preview.wav');
+    try {
+      const say = spawnSync('say', ['-v', row.key, '-o', aiff, text], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+      });
+      if (say.status !== 0 || !fs.existsSync(aiff) || fs.statSync(aiff).size <= 800) {
+        throw new ServiceUnavailableException(
+          `音色「${label}」试听合成失败：本机 say 找不到或无法合成 key「${row.key}」，请核对音色名与 say -v 输出是否逐字符一致`,
+        );
+      }
+      const convert = spawnSync('afconvert', ['-f', 'WAVE', '-d', 'LEI16@22050', '-c', '1', aiff, wav], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+      });
+      if (convert.status !== 0 || !fs.existsSync(wav) || fs.statSync(wav).size <= 1000) {
+        throw new ServiceUnavailableException(`音色「${label}」试听音频转换失败，请稍后重试`);
+      }
+      return { buffer: fs.readFileSync(wav), key: row.key, label, text };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   /** 条目归属工作台；不存在返回 null（控制器写保护判定用，全局条目返回 ''） */
   workspaceOf(id: string): string | null {
     const row = this.db.get<{ workspace_id: string }>(
@@ -126,7 +189,7 @@ export class TtsService implements OnModuleInit {
       String(body?.label ?? '').trim() || key,
       String(body?.engine ?? 'say').trim() || 'say',
       String(body?.locale ?? 'zh_CN').trim() || 'zh_CN',
-      String(body?.gender ?? '').trim(),
+      normalizeVoiceGender(body?.gender),
       String(body?.description ?? '').trim(),
       body?.enabled === false ? 0 : 1,
       Number(body?.sort_order ?? 100) || 100,
@@ -157,7 +220,7 @@ export class TtsService implements OnModuleInit {
       body?.label !== undefined ? String(body.label).trim() || cur.label : cur.label,
       body?.engine !== undefined ? String(body.engine).trim() || 'say' : cur.engine,
       body?.locale !== undefined ? String(body.locale).trim() || 'zh_CN' : cur.locale,
-      body?.gender !== undefined ? String(body.gender).trim() : cur.gender,
+      body?.gender !== undefined ? normalizeVoiceGender(body.gender) : normalizeVoiceGenderSafe(cur.gender),
       body?.description !== undefined ? String(body.description).trim() : cur.description,
       body?.enabled !== undefined ? (body.enabled ? 1 : 0) : cur.enabled,
       body?.sort_order !== undefined ? Number(body.sort_order) || 0 : cur.sort_order,

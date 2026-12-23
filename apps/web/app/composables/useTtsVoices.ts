@@ -41,6 +41,29 @@ export const GENDER_LABEL: Record<string, string> = {
   '': '未标注',
 };
 
+/** 音色性别筛选（用户端与管理端音色中心一致）：全部 / 男声 / 女声 */
+export const VOICE_GENDER_FILTER_OPTIONS = [
+  { key: 'all', label: '全部' },
+  { key: 'male', label: '男声' },
+  { key: 'female', label: '女声' },
+] as const;
+
+export type VoiceGenderFilter = (typeof VOICE_GENDER_FILTER_OPTIONS)[number]['key'];
+
+/** gender 归一化：种子/表单存 female|male，容忍 f/m/女/男 等写法，其余视为未标注 */
+export const normalizeVoiceGender = (gender: string | null | undefined): 'female' | 'male' | '' => {
+  const g = String(gender ?? '').trim().toLowerCase();
+  if (g === 'female' || g === 'f' || g === '女' || g === '女声') return 'female';
+  if (g === 'male' || g === 'm' || g === '男' || g === '男声') return 'male';
+  return '';
+};
+
+/** 未标注音色只在「全部」出现，筛男声/女声时不误含 */
+export const matchesVoiceGenderFilter = (
+  gender: string | null | undefined,
+  filter: VoiceGenderFilter,
+): boolean => filter === 'all' || normalizeVoiceGender(gender) === filter;
+
 export const VOICE_DEFAULT_SOURCE_LABEL: Record<TtsVoiceDefault['source'], string> = {
   workspace: '本工作台默认',
   global: '全局默认',
@@ -49,16 +72,16 @@ export const VOICE_DEFAULT_SOURCE_LABEL: Record<TtsVoiceDefault['source'], strin
 
 /** 后端连不上/没返回时，成片页至少还有这些可选，不至于是个空下拉 */
 export const FALLBACK_VOICES: TtsVoice[] = [
-  'Tingting',
-  'Eddy (中文（中国大陆）)',
-  'Flo (中文（中国大陆）)',
-].map((key, i) => ({
+  { key: 'Tingting', gender: 'female' },
+  { key: 'Eddy (中文（中国大陆）)', gender: 'male' },
+  { key: 'Flo (中文（中国大陆）)', gender: 'female' },
+].map(({ key, gender }, i) => ({
   id: `fallback_${i}`,
   key,
   label: key.split(' (')[0],
   engine: 'say',
   locale: 'zh_CN',
-  gender: '',
+  gender,
   description: '',
   enabled: 1,
   sort_order: i * 10,

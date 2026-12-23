@@ -262,7 +262,7 @@ const groupHint = (group: NavNode): string => {
   return '';
 };
 
-/* 插件中心已迁后台：侧栏不再有插件管理入口/抽屉 */
+/* 插件中心在用户端（/plugins，资源组）：系统提供生态与安装入口、不代装，管理端不管插件 */
 const badgeText = (_item: NavNode) => '';
 const actions: Record<string, () => unknown> = {};
 const accountOpen = ref(false);

@@ -19,6 +19,8 @@ import { WorkspaceStorageController } from './workspace-storage.controller';
 import { StorageGovernanceService } from './storage-governance.service';
 import { AdminGuard } from './admin.guard';
 import { AdminService } from './admin.service';
+import { AdminPluginsController } from './admin-plugins.controller';
+import { AdminPluginsService } from './admin-plugins.service';
 
 /**
  * 管理员 / RBAC + 后台控制台模块。
@@ -52,8 +54,9 @@ import { AdminService } from './admin.service';
     AdminBoundaryController,
     AdminStorageController,
     WorkspaceStorageController,
+    AdminPluginsController,
   ],
-  providers: [AdminService, AdminGuard, AdminConsoleService, AdminBoundaryService, StorageGovernanceService],
+  providers: [AdminService, AdminGuard, AdminConsoleService, AdminBoundaryService, StorageGovernanceService, AdminPluginsService],
   exports: [AdminService, AdminGuard, AdminConsoleService, StorageGovernanceService],
 })
 export class AdminModule {}

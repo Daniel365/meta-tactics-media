@@ -51,11 +51,7 @@
               <Segmented v-model="imageResolution" :options="imageResolutionOptions" />
             </Label>
             <Label label="出图模型">
-              <Select :model-value="imageModel" @update:model-value="pickImageModel($event as ModelKey)">
-                <optgroup v-for="g in imageModelGroups" :key="g.label" :label="g.label">
-                  <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}{{ o.hint ? `（${o.hint}）` : '' }}</option>
-                </optgroup>
-              </Select>
+              <ModelPickerField :groups="imageModelGroups" :selected-key="imageModel" title="选择出图模型" @select="pickImageModel($event as ModelKey)" />
             </Label>
           </template>
           <Label label="改写要求（选填）"><Textarea v-model="requirements" rows="3" maxlength="3000" placeholder="希望强调的重点、需要的结构" smart target-id="repurpose.requirement" field-hint="改写要求" ai-mode="polish" /></Label>

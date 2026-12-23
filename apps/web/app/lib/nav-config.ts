@@ -194,6 +194,15 @@ export const NAV_TREE: NavNode[] = [
         keywords: ['音色', '音色管理', 'voices', 'tts', 'say'],
       },
       {
+        key: 'plugins',
+        label: '插件中心',
+        path: '/plugins',
+        icon: 'blocks',
+        matchPrefix: true,
+        subtitle: '插件生态：自行安装本地 Agent 桥 / 浏览器一键发布，系统检测连接状态',
+        keywords: ['插件', '插件中心', '本地Agent', '一键发布', '扩展', 'plugins', 'plugin'],
+      },
+      {
         key: 'digital-humans',
         label: '数字人',
         path: '/digital-humans',

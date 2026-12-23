@@ -1,0 +1,21 @@
+{
+  "id": "admin-ops-inspector",
+  "name": "运维巡检助手",
+  "version": "1.0.0",
+  "description": "探活三端端口、采集通道与网关目录同步状态，只读汇总异常，不改任何配置。",
+  "author": "元弈",
+  "provider": "George / 元弈",
+  "icon": "activity",
+  "surface": "admin",
+  "hosts": ["media-admin", "gateway-admin", "official-admin"],
+  "permissions": ["system:read", "gateway:read"],
+  "slots": ["menu-page", "dashboard-card", "schedule"],
+  "writeMode": "propose",
+  "actions": [
+    { "id": "run-inspection", "label": "立即巡检", "risk": "low", "mode": "direct", "note": "低风险直写：只写巡检记录与审计，不改业务数据" }
+  ],
+  "settings": [
+    { "key": "scheduleMinutes", "label": "定时巡检间隔（分钟，0=关）", "type": "number", "default": 0, "min": 0, "max": 1440, "help": "开启后宿主按间隔自动巡检，结果进运行记录与审计。" },
+    { "key": "probeTimeoutMs", "label": "探活超时（毫秒）", "type": "number", "default": 1500, "min": 300, "max": 10000 }
+  ]
+}

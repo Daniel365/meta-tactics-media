@@ -38,7 +38,7 @@
             <label for="pwd">密码</label>
             <input id="pwd" v-model="password" type="password" placeholder="输入密码（至少 6 位）" autocomplete="current-password" required minlength="6">
           </div>
-          <p class="mode-tip">登录即注册：邮箱未注册过会自动为你创建账号与工作台。</p>
+          <p class="mode-tip">登录即注册：邮箱未注册过会自动为你创建账号与工作台。<NuxtLink class="forgot" to="/forgot-password">忘记密码？</NuxtLink></p>
           <p v-if="err" class="err" role="alert">{{ err }}</p>
           <button class="primary-btn" type="submit" :disabled="busy">{{ busy ? '请稍候…' : '登录 / 注册' }}</button>
         </form>
@@ -174,6 +174,8 @@ const onWechatLogin = async () => {
 .field input::placeholder{color:#a3a19a}
 .field input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,109,246,.12)}
 .mode-tip{font-size:11.5px;color:var(--muted);line-height:1.6;margin-top:-4px}
+.forgot{float:right;color:var(--primary);text-decoration:none;font-weight:600}
+.forgot:hover{text-decoration:underline}
 .err{font-size:12px;color:#c0392b;background:#fdf0ee;border:1px solid #f5d5d0;padding:8px 10px;border-radius:8px}
 .invite-tip{font-size:12px;color:#1e7a46;background:#eef7f1;border:1px solid #cfe8d8;padding:8px 10px;border-radius:8px;line-height:1.6;margin:-12px 0 16px}
 .primary-btn{min-height:48px;border:0;border-radius:9px;cursor:pointer;color:#fff;font-weight:650;font-size:13.5px;background:var(--ink);box-shadow:0 8px 22px rgba(29,29,32,.16);transition:.2s}

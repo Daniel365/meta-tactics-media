@@ -95,12 +95,37 @@
     </SideDrawer>
 
     <!-- 列表 -->
-    <Panel title="音色列表" :description="`共 ${voices.length} 个（全局 ${globalCount} · 本工作台 ${localCount}）`">
+    <Panel
+      title="音色列表"
+      :description="`共 ${voices.length} 个（全局 ${globalCount} · 本工作台 ${localCount}）${genderFilter !== 'all' ? ` · 当前筛选 ${filteredVoices.length} 个` : ''}`"
+    >
+      <!-- 性别筛选：全部 / 男声 / 女声，未标注只在「全部」出现（与管理端音色中心一致） -->
+      <div class="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="音色性别筛选">
+        <Button
+          v-for="opt in VOICE_GENDER_FILTER_OPTIONS"
+          :key="opt.key"
+          size="sm"
+          :variant="genderFilter === opt.key ? 'primary' : 'ghost'"
+          :aria-pressed="genderFilter === opt.key"
+          @click="genderFilter = opt.key"
+        >
+          {{ opt.label }}（{{ genderCounts[opt.key] }}）
+        </Button>
+        <small class="text-[11px] text-muted-foreground">未标注性别的音色只在「全部」中显示</small>
+      </div>
       <SkeletonRows v-if="loading && !voices.length" :count="4" />
       <Empty v-else-if="!voices.length" mark="声" title="还没有音色" description="点右上角「新增音色」，或刷新让内置音色重新灌入。" />
+      <Empty
+        v-else-if="!filteredVoices.length"
+        mark="声"
+        :title="genderFilter === 'male' ? '暂无男声音色' : '暂无女声音色'"
+        :description="`当前没有标注为${genderFilter === 'male' ? '男声' : '女声'}的音色；未标注性别的音色不会算进来，可在「全部」中查看，或新增音色时选择性别。`"
+      >
+        <Button size="sm" variant="outline" @click="genderFilter = 'all'">查看全部音色</Button>
+      </Empty>
       <div v-else class="grid gap-2">
         <article
-          v-for="v in voices"
+          v-for="v in filteredVoices"
           :key="v.id"
           class="grid gap-2 rounded-[12px] border border-border p-3"
         >
@@ -108,7 +133,8 @@
             <div class="grid min-w-0 gap-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
                 <strong class="text-[13.5px] font-semibold">{{ v.label }}</strong>
-                <Badge v-if="v.gender" tone="muted">{{ GENDER_LABEL[v.gender] ?? v.gender }}</Badge>
+                <Badge v-if="normalizeVoiceGender(v.gender)" tone="muted">{{ GENDER_LABEL[normalizeVoiceGender(v.gender)] }}</Badge>
+                <Badge v-else tone="muted">未标注</Badge>
                 <Badge v-if="v.workspace_id" tone="outline">本工作台</Badge>
                 <Badge v-else tone="outline">全局</Badge>
                 <Badge v-if="v.key === defaultVoice.key" tone="success">默认</Badge>
@@ -141,7 +167,16 @@
 </template>
 
 <script setup lang="ts">
-import { GENDER_LABEL, VOICE_DEFAULT_SOURCE_LABEL, useTtsVoices, type TtsVoice } from '~/composables/useTtsVoices';
+import {
+  GENDER_LABEL,
+  VOICE_DEFAULT_SOURCE_LABEL,
+  VOICE_GENDER_FILTER_OPTIONS,
+  matchesVoiceGenderFilter,
+  normalizeVoiceGender,
+  useTtsVoices,
+  type TtsVoice,
+  type VoiceGenderFilter,
+} from '~/composables/useTtsVoices';
 
 useHead({ title: `音色管理 · ${useAppConfig().brand.name}` });
 
@@ -156,6 +191,17 @@ onMounted(reload);
 const enabledVoices = computed(() => voices.value.filter((v) => v.enabled));
 const globalCount = computed(() => voices.value.filter((v) => !v.workspace_id).length);
 const localCount = computed(() => voices.value.filter((v) => !!v.workspace_id).length);
+
+/* ---------------- 性别筛选 ---------------- */
+const genderFilter = ref<VoiceGenderFilter>('all');
+const genderCounts = computed<Record<VoiceGenderFilter, number>>(() => ({
+  all: voices.value.length,
+  male: voices.value.filter((v) => normalizeVoiceGender(v.gender) === 'male').length,
+  female: voices.value.filter((v) => normalizeVoiceGender(v.gender) === 'female').length,
+}));
+const filteredVoices = computed(() =>
+  voices.value.filter((v) => matchesVoiceGenderFilter(v.gender, genderFilter.value)),
+);
 
 /* ---------------- 默认音色 ---------------- */
 const defaultPick = ref('');
@@ -201,7 +247,7 @@ const startEdit = (v: TtsVoice) => {
   Object.assign(form, {
     key: v.key,
     label: v.label,
-    gender: v.gender,
+    gender: normalizeVoiceGender(v.gender),
     locale: v.locale,
     sort_order: String(v.sort_order),
     description: v.description,

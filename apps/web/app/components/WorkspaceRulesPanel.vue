@@ -201,11 +201,7 @@
             </Select>
           </Label>
           <Label label="默认模型">
-            <Select :model-value="videoEff.defaults.model" @update:model-value="setSceneDefault('video', 'model', $event as string)">
-              <optgroup v-for="g in videoModelGroups" :key="g.label" :label="g.label">
-                <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}</option>
-              </optgroup>
-            </Select>
+            <ModelPickerField :groups="videoModelGroups" :selected-key="videoEff.defaults.model" title="选择成片默认模型" @select="setSceneDefault('video', 'model', $event)" />
           </Label>
         </div>
       </div>
@@ -264,11 +260,7 @@
             </Select>
           </Label>
           <Label label="默认模型">
-            <Select :model-value="coverEff.defaults.model" @update:model-value="setCoverDefault('model', $event as string)">
-              <optgroup v-for="g in coverModelGroups" :key="g.label" :label="g.label">
-                <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}</option>
-              </optgroup>
-            </Select>
+            <ModelPickerField :groups="coverModelGroups" :selected-key="coverEff.defaults.model" title="选择封面默认模型" @select="setCoverDefault('model', $event)" />
           </Label>
         </div>
         <div class="grid gap-3 sm:grid-cols-3">
@@ -379,11 +371,7 @@
           </Label>
         </div>
         <Label label="图卡模型">
-          <Select :model-value="imageEff.defaults.model" @update:model-value="setImageDefault('model', $event as string)">
-            <optgroup v-for="g in imageModelGroups" :key="g.label" :label="g.label">
-              <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}</option>
-            </optgroup>
-          </Select>
+          <ModelPickerField :groups="imageModelGroups" :selected-key="imageEff.defaults.model" title="选择图卡模型" @select="setImageDefault('model', $event)" />
         </Label>
         <div class="grid gap-3 sm:grid-cols-3">
           <Label label="图卡数量"><Input v-model.number="repurpose.image_count" type="number" min="0" max="12" /></Label>

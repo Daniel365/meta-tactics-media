@@ -1,0 +1,20 @@
+{
+  "id": "admin-anomaly-advisor",
+  "name": "异常研判助手",
+  "version": "1.0.0",
+  "description": "汇总审计、风控与账本异常，接本地 Agent 桥给只读研判建议；未连接时明示并只给规则汇总。",
+  "author": "元弈",
+  "provider": "George / 元弈",
+  "icon": "bot",
+  "surface": "admin",
+  "hosts": ["media-admin", "gateway-admin", "official-admin"],
+  "permissions": ["audit:read", "risk:read", "ledger:read"],
+  "slots": ["menu-page", "dashboard-card", "row-action:users", "batch-action"],
+  "writeMode": "propose",
+  "actions": [
+    { "id": "run-advice", "label": "生成研判建议", "risk": "low", "mode": "direct", "note": "低风险直写：只写研判记录与审计；建议本身只读，不执行封禁/退款/改配置" }
+  ],
+  "settings": [
+    { "key": "lookbackHours", "label": "回看窗口（小时）", "type": "number", "default": 24, "min": 1, "max": 720 }
+  ]
+}

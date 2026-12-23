@@ -190,6 +190,24 @@ export class ModelsService implements OnModuleInit {
    * 用户改过（source != 'builtin-seed'）就不覆盖，避免重启冲掉手工调整。
    */
   private seedBuiltin() {
+    // 精简清理：catalog 已移除的内置档位不再保留占位行；场景路由改指同类默认模型。
+    const keep = MODELS.map((m) => m.key);
+    const ph = keep.map(() => '?').join(',');
+    this.db.run(
+      `UPDATE llm_scene_routes SET model_key='seedance-2-5'
+       WHERE model_key IN (SELECT key FROM llm_models WHERE source='builtin-seed' AND kind='video' AND key NOT IN (${ph}))`,
+      ...keep,
+    );
+    this.db.run(
+      `UPDATE llm_scene_routes SET model_key='seedream-5-5'
+       WHERE model_key IN (SELECT key FROM llm_models WHERE source='builtin-seed' AND kind='image' AND key NOT IN (${ph}))`,
+      ...keep,
+    );
+    const pruned = this.db.run(
+      `DELETE FROM llm_models WHERE source='builtin-seed' AND workspace_id='' AND key NOT IN (${ph})`,
+      ...keep,
+    );
+    if (pruned.changes) this.logger.log(`seed: 精简内置模型，删除占位 ${pruned.changes} 个`);
     let added = 0;
     for (const m of MODELS) {
       const exists = this.db.get<{ id: string }>(

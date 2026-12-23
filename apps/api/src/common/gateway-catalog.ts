@@ -166,6 +166,8 @@ export async function syncGatewayCatalog(
           for (const k of ['gender', 'age', 'language', 'preview_url', 'drive_mode', 'ratios']) {
             if (item?.[k] !== undefined) meta[k] = item[k];
           }
+          // 老网关只在 capabilities 里带 gender（顶层缺失）：兜底进 meta，男/女筛选不依赖网关版本
+          if (!meta.gender && caps.gender) meta.gender = caps.gender;
           const multiplier = Number(item?.multiplier);
           const costHint = Number(item?.cost_hint_fen);
           const status = String(item?.status ?? 'active').trim() || 'active';

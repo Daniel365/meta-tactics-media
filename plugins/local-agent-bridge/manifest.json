@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "把电脑本机的 codex / opencode 作为写作引擎接入元弈梦媒。数据不出本机，成稿走你自己的账号额度。对应后端的 AI_LOCAL_AGENT=codex 通道。",
   "author": "元弈梦媒内置",
+  "provider": "George / 元弈",
   "icon": "bot",
   "capabilities": ["ai.completion", "local.agent", "offline"],
   "uiSlots": [

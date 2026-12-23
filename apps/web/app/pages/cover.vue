@@ -107,11 +107,7 @@
 
           <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
             <span>出图模型</span>
-            <Select :model-value="model" @update:model-value="pickModel($event as ModelKey)">
-              <optgroup v-for="g in modelGroups" :key="g.label" :label="g.label">
-                <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}{{ o.hint ? `（${o.hint}）` : '' }}</option>
-              </optgroup>
-            </Select>
+            <ModelPickerField :groups="modelGroups" :selected-key="model" title="选择出图模型" @select="pickModel($event as ModelKey)" />
             <p class="text-[11px] font-normal leading-relaxed text-muted" data-generation-mode>
               本次生成方式：<strong class="font-medium text-foreground">AI 出图</strong>。这里只列出图模型，视频/文本模型已过滤；平台模型由管理员在后台「模型中心」维护。
             </p>

@@ -10,6 +10,7 @@ import {
   Put,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { AdminGuard, RequirePermission } from './admin.guard';
@@ -64,6 +65,19 @@ export class AdminBoundaryAController {
       total: voices.length,
       enabled_count: voices.filter((v) => v.enabled).length,
     };
+  }
+
+  /** 试听：按 key 本机 say 合成固定样例 wav，不降级到其他音色 */
+  @RequirePermission('voices:read')
+  @Post('voice-center/:id/preview')
+  previewVoice(@Req() req: any, @Param('id') id: string, @Res() res: any) {
+    this.assertGlobal(id);
+    const preview = this.tts.preview(id);
+    this.audit(req, 'voices:preview', preview.key, { id, label: preview.label });
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Content-Length', String(preview.buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(preview.buffer);
   }
 
   @RequirePermission('voices:write')

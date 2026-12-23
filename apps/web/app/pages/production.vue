@@ -30,10 +30,32 @@
             </Label>
 
             <template v-if="form.visual === 'avatar'">
-              <Label v-if="avatarOptions.length" label="数字人">
-                <Select v-model="form.avatar_id">
-                  <option v-for="a in avatarOptions" :key="a.id" :value="a.id">{{ a.name }}{{ a.source === 'gateway' ? '（平台）' : '' }}{{ a.driver_available ? '' : '（驱动不可用）' }}</option>
-                </Select>
+              <Label v-if="allAvatarOptions.length" label="数字人">
+                <!-- 统一走锚定选择框的下拉选择（搜索/筛选/试看，点击卡片即选用） -->
+                <div
+                  ref="avatarFieldRef"
+                  class="flex cursor-pointer items-center gap-3 rounded-[12px] border border-border p-2.5 transition-colors hover:border-primary/50"
+                  :class="avatarPickerOpen ? 'border-primary/60 ring-2 ring-primary/20' : ''"
+                  role="button"
+                  tabindex="0"
+                  aria-haspopup="dialog"
+                  :aria-expanded="avatarPickerOpen"
+                  @click="avatarPickerOpen = !avatarPickerOpen"
+                  @keydown.enter.prevent="avatarPickerOpen = !avatarPickerOpen"
+                  @keydown.space.prevent="avatarPickerOpen = !avatarPickerOpen"
+                >
+                  <span class="relative h-14 w-11 shrink-0 overflow-hidden rounded-[8px] bg-secondary">
+                    <img v-if="selectedAvatarImg" :src="selectedAvatarImg" :alt="selectedAvatar?.name" class="h-full w-full object-cover" @error="avatarImgBroken = true" />
+                    <span v-else class="grid h-full w-full place-items-center text-[15px] font-semibold text-muted-foreground">{{ selectedAvatar?.name?.slice(0, 1) ?? '人' }}</span>
+                  </span>
+                  <span class="grid min-w-0 flex-1 gap-0.5">
+                    <strong class="truncate text-[13.5px] font-semibold">{{ selectedAvatar?.name ?? '未选择数字人' }}</strong>
+                    <small class="truncate text-[11px] text-muted-foreground">
+                      {{ selectedAvatar ? `${selectedAvatar.source === 'gateway' ? '平台数字人' : '我的专属'} · 形象合成（非真口型）` : '点击选择框从下拉里选用' }}
+                    </small>
+                  </span>
+                  <ChevronDown class="h-4 w-4 shrink-0 text-muted-foreground transition-transform" :class="avatarPickerOpen ? 'rotate-180' : ''" />
+                </div>
                 <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
                   平台数字人与我的数字人均可出片：本地形象合成（形象图 + 配音 + 字幕 + 轻动效），非真口型驱动。形象与授权在「资源 › 数字人」里维护；没手选音色时用形象绑定的音色。
                 </p>
@@ -66,12 +88,8 @@
               <p v-else class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">划线清晰度为当前模型不支持，已禁用。</p>
             </Label>
             <Label label="模型">
-              <!-- 分组：内置 → 各本地引擎分组（Codex CLI / OpenCode / CodeBuddy Code …）→ 自定义 -->
-              <Select :model-value="form.model" @update:model-value="pickModel($event as ModelKey)">
-                <optgroup v-for="g in modelGroups" :key="g.label" :label="g.label">
-                  <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}{{ o.hint ? `（${o.hint}）` : '' }}</option>
-                </optgroup>
-              </Select>
+              <!-- 统一走锚定选择框的下拉选择：左侧供应商、右侧模型，点击卡片即选用 -->
+              <ModelPickerField :groups="modelGroups" :selected-key="form.model" @select="pickModel($event as ModelKey)" />
               <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground" data-generation-mode>
                 <template v-if="form.visual === 'avatar'">本次生成方式：<strong class="font-medium text-foreground">AI 生成</strong>（数字人驱动形象口播，画面由所选数字人决定）。</template>
                 <template v-else>本次生成方式：<strong class="font-medium text-foreground">本地合成</strong>（渐变背景 + 字幕烧录 + 缓慢推近，本机配音），不调用 AI 视频生成。</template>
@@ -79,11 +97,26 @@
               </p>
             </Label>
             <Label label="音色">
-              <div class="flex items-center gap-2">
-                <Select v-model="form.voice" class="min-w-0 flex-1" @change="voiceTouched = true; stopVoicePreview()">
-                  <option v-for="v in voiceOptions" :key="v.value" :value="v.value">{{ v.label }}</option>
-                </Select>
-                <Button size="sm" variant="ghost" type="button" @click="toggleVoicePreview">{{ previewingVoice ? '停止试听' : '试听' }}</Button>
+              <!-- 统一走锚定选择框的下拉选择（搜索/筛选/试听，点击卡片即选用），与数字人同一形态 -->
+              <div
+                ref="voiceFieldRef"
+                class="flex cursor-pointer items-center gap-3 rounded-[12px] border border-border p-2.5 transition-colors hover:border-primary/50"
+                :class="voicePickerOpen ? 'border-primary/60 ring-2 ring-primary/20' : ''"
+                role="button"
+                tabindex="0"
+                aria-haspopup="dialog"
+                :aria-expanded="voicePickerOpen"
+                @click="voicePickerOpen = !voicePickerOpen"
+                @keydown.enter.prevent="voicePickerOpen = !voicePickerOpen"
+                @keydown.space.prevent="voicePickerOpen = !voicePickerOpen"
+              >
+                <span class="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-rose-500/15 text-[15px] font-semibold text-rose-600">{{ voiceLabel(form.voice).slice(0, 1) }}</span>
+                <span class="grid min-w-0 flex-1 gap-0.5">
+                  <strong class="truncate text-[13.5px] font-semibold">{{ voiceLabel(form.voice) }}</strong>
+                  <small class="truncate text-[11px] text-muted-foreground">{{ selectedVoice?.description || '可先试听再选用' }}</small>
+                </span>
+                <Button size="sm" variant="ghost" type="button" @click.stop="toggleVoicePreview">{{ previewingVoice ? '停止试听' : '试听' }}</Button>
+                <ChevronDown class="h-4 w-4 shrink-0 text-muted-foreground transition-transform" :class="voicePickerOpen ? 'rotate-180' : ''" />
               </div>
             </Label>
             <p class="text-[11px] leading-relaxed text-muted">本机 macOS say 合成语音；声音不可用时自动降级为静音并在结果里标注。试听为浏览器试听，与成片音色不完全一致，不扣积分。</p>
@@ -239,11 +272,27 @@
 
     <PublishDrawer v-model="publishOpen" source-type="production" :source-id="publishJobId" />
   </div>
+    <DigitalHumanPickerDialog
+      v-model="avatarPickerOpen"
+      :items="allAvatarOptions"
+      :selected-id="form.avatar_id"
+      :anchor="avatarFieldRef"
+      @select="pickAvatar"
+    />
+    <VoicePickerDialog
+      v-model="voicePickerOpen"
+      :items="tts.selectable.value"
+      :selected-key="form.voice"
+      :anchor="voiceFieldRef"
+      @select="pickVoice"
+    />
 </template>
 
 <script setup lang="ts">
-import { Download, Scissors, Send, Trash2 } from 'lucide-vue-next';
+import { ChevronDown, Download, Scissors, Send, Trash2 } from 'lucide-vue-next';
 import type { SkillItem } from '~/composables/useSkills';
+import type { DigitalHuman } from '~/composables/useDigitalHumans';
+import type { TtsVoice } from '~/composables/useTtsVoices';
 import {
   SCENE_CONFIG,
   configForScene,
@@ -401,7 +450,10 @@ interface Job {
  * 接口没返回时 composable 会给内置兜底，下拉不会是空的。
  */
 const tts = useTtsVoices();
-const voiceOptions = computed(() => tts.selectable.value.map((v) => ({ value: v.key, label: v.label })));
+const selectedVoice = computed(() => tts.selectable.value.find((v) => v.key === form.voice));
+const voicePickerOpen = ref(false);
+const voiceFieldRef = ref<HTMLElement | null>(null);
+const pickVoice = (v: TtsVoice) => { form.voice = v.key; voiceTouched.value = true; stopVoicePreview(); };
 const voiceLabel = tts.voiceLabel;
 
 /** 表单默认值来自工作台有效场景（platform_config.scene.defaults）；URL ratio 预填仅在场景允许时生效 */
@@ -543,7 +595,18 @@ const pickResolution = (v: string) => {
  * 没授权的形象后端也会 400，不如直接不给选，用户少撞一次墙。
  */
 const dh = useDigitalHumans();
-const avatarOptions = computed(() => dh.selectable.value);
+const allAvatarOptions = computed(() => dh.selectable.value);
+const avatarPickerOpen = ref(false);
+const avatarFieldRef = ref<HTMLElement | null>(null);
+const selectedAvatar = computed(() => allAvatarOptions.value.find((a) => a.id === form.avatar_id));
+const avatarImgBroken = ref(false);
+watch(() => form.avatar_id, () => { avatarImgBroken.value = false; });
+const selectedAvatarImg = computed(() => {
+  const url = selectedAvatar.value?.image_url;
+  if (!url || avatarImgBroken.value) return '';
+  return url.startsWith('http') || url.startsWith('/api') ? url : `/api${url}`;
+});
+const pickAvatar = (a: DigitalHuman) => { form.avatar_id = a.id; };
 const visualOptions = [
   { key: 'script', label: '文稿画面' },
   { key: 'avatar', label: '数字人' },
@@ -556,10 +619,10 @@ const visualOptions = [
 const pickVisual = (v: string) => {
   form.visual = v === 'avatar' ? 'avatar' : 'script';
   if (form.visual !== 'avatar') return;
-  if (form.avatar_id && avatarOptions.value.some((a) => a.id === form.avatar_id)) return;
+  if (form.avatar_id && allAvatarOptions.value.some((a) => a.id === form.avatar_id)) return;
   const def = dh.defaultAvatar.value;
-  const byDefault = def.id ? avatarOptions.value.find((a) => a.id === def.id) : undefined;
-  form.avatar_id = byDefault?.id ?? avatarOptions.value[0]?.id ?? '';
+  const byDefault = def.id ? allAvatarOptions.value.find((a) => a.id === def.id) : undefined;
+  form.avatar_id = byDefault?.id ?? allAvatarOptions.value[0]?.id ?? '';
 };
 /**
  * 技能默认与冲突互斥（#22）。本地副本没有具体技能 id/名称清单，故按技能的

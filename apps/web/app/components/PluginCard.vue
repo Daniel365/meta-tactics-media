@@ -13,16 +13,20 @@
           <p class="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-muted-foreground @[520px]:truncate" :title="plugin.description">
             {{ plugin.description || '无描述' }}
           </p>
+          <p class="mt-0.5 text-[11px] text-muted-foreground">
+            作者/提供方：{{ plugin.provider ?? plugin.author ?? '未知' }}<span v-if="plugin.author && plugin.provider">（署名 {{ plugin.author }}）</span>
+          </p>
         </div>
       </div>
 
       <div class="flex shrink-0 items-center gap-2">
-        <Badge v-if="mode === 'market' && plugin.enabled" tone="success" class="font-mono">已安装</Badge>
+        <Badge v-if="mode === 'market' && plugin.enabled" tone="success" class="font-mono">已接入</Badge>
         <button
           type="button"
           role="switch"
           :aria-checked="plugin.enabled"
-          :aria-label="plugin.enabled ? '停用插件' : '启用插件'"
+          :aria-label="plugin.enabled ? '关闭插件接入' : '开启插件接入'"
+          :title="plugin.enabled ? '接入已开启（插件本体由你自行安装）' : '接入已关闭'"
           :disabled="busy"
           class="relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60"
           :class="plugin.enabled ? 'bg-primary' : 'bg-secondary'"
@@ -53,7 +57,7 @@
           {{ showSettings ? '收起' : '配置' }}
         </Button>
         <Button v-if="mode === 'market'" size="sm" variant="secondary" :disabled="busy || plugin.enabled" @click="emit('toggle', plugin.id, true)">
-          安装
+          开启接入
         </Button>
         <Button size="sm" variant="default" @click="emit('open-detail', plugin.id)">详情 →</Button>
       </div>

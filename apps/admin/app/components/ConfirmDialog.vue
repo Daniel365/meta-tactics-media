@@ -19,6 +19,7 @@ function submit() {
     :title="state.title"
     :desc="state.desc"
     class="max-w-md"
+    elevated
     @update:open="onOpenChange"
   >
     <div v-if="state.requireReason" class="grid gap-2">

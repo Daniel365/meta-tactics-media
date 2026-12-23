@@ -84,6 +84,8 @@ function deltaClass(row: Row): string {
   <div class="grid gap-5">
     <PageHeader title="积分账本" desc="全部积分变动流水（只读）；人工调账请到「用户管理」操作并填写原因">
       <template #actions>
+        <!-- 管理插件行操作 slot 入口：积分异常检测在插件页扫描并生成提议 -->
+        <NuxtLink to="/plugins"><Button variant="outline" size="sm">积分异常检测</Button></NuxtLink>
         <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
