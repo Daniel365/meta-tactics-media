@@ -8,20 +8,20 @@ const route = useRoute()
 const auth = useAuth()
 const toast = useToast()
 
-const username = ref('')
+const identifier = ref('')
 const password = ref('')
 const busy = ref(false)
 const error = ref('')
 
 async function submit() {
-  if (!username.value.trim() || !password.value) {
-    error.value = '请输入管理员用户名和密码'
+  if (!identifier.value.trim() || !password.value) {
+    error.value = '请输入管理员用户名/邮箱和密码'
     return
   }
   busy.value = true
   error.value = ''
   try {
-    const admin = await auth.login(username.value.trim(), password.value)
+    const admin = await auth.login(identifier.value.trim(), password.value)
     toast.success(`欢迎回来，${admin?.username ?? ''}`)
     if (admin?.must_change_password) {
       await navigateTo('/change-password')
@@ -46,15 +46,15 @@ async function submit() {
         </div>
         <CardTitle class="text-lg">元弈梦媒 · 后台管理</CardTitle>
         <p class="text-[13px] leading-relaxed text-muted-foreground">
-          管理员账号与前台邮箱账号是<strong class="text-foreground">两套独立账号</strong>，<br>
-          请使用管理员用户名登录（不是前台注册邮箱）。
+          管理员账号与前台用户账号是<strong class="text-foreground">两套独立账号</strong>，<br>
+          可用管理员用户名或绑定的邮箱登录。
         </p>
       </CardHeader>
       <CardContent>
         <form class="grid gap-4" @submit.prevent="submit">
           <div class="grid gap-2">
-            <Label for="username" required>管理员用户名</Label>
-            <Input id="username" v-model="username" placeholder="如 admin" autocomplete="username" />
+            <Label for="identifier" required>用户名或邮箱</Label>
+            <Input id="identifier" v-model="identifier" placeholder="如 admin 或 admin@example.com" autocomplete="username" />
           </div>
           <div class="grid gap-2">
             <Label for="password" required>密码</Label>

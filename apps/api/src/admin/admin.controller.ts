@@ -45,7 +45,7 @@ export class AdminController {
   @Post('setup')
   initializeAdmin(
     @Req() req: any,
-    @Body() body: { username?: string; password?: string; confirm_password?: string; confirmPassword?: string },
+    @Body() body: { username?: string; email?: string; password?: string; confirm_password?: string; confirmPassword?: string },
   ) {
     return this.adminService.initializeAdmin(req, body ?? {});
   }
@@ -54,10 +54,12 @@ export class AdminController {
   @AdminPublic()
   @Post('auth/login')
   login(
-    @Body() body: { username?: string; password?: string },
+    @Body() body: { username?: string; email?: string; identifier?: string; password?: string },
     @Res({ passthrough: true }) res: any,
   ) {
-    return this.adminService.login(body?.username ?? '', body?.password ?? '', res);
+    // 登录标识兼容三字段：identifier 优先，其次 username（可填邮箱），再 email
+    const identifier = body?.identifier ?? body?.username ?? body?.email ?? '';
+    return this.adminService.login(identifier, body?.password ?? '', res);
   }
 
   @RequirePermission()

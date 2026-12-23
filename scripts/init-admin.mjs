@@ -36,8 +36,9 @@ function verifyPassword(password, stored) {
   const b = Buffer.from(hex, 'hex')
   return a.length === b.length && timingSafeEqual(a, b)
 }
-function validate(username, password, confirm) {
+function validate(username, email, password, confirm) {
   if (!/^[A-Za-z0-9_.-]{2,32}$/.test(username)) return '用户名需为 2-32 位字母、数字、下划线、点或连字符'
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return '管理员邮箱必填且格式需正确'
   if (password.length < 10) return '管理员密码至少 10 位'
   if (password === SEED_DEFAULT_PASSWORD) return '不能使用旧版种子默认密码'
   if (password.toLowerCase() === username.toLowerCase()) return '密码不能与用户名相同'
@@ -77,12 +78,13 @@ function closeAsk() { rl?.close(); rl = null; lineIter = null }
 
 async function promptCredentials() {
   const username = (await ask('管理员用户名 [admin]: ')).trim() || 'admin'
+  const email = (await ask('管理员邮箱（可邮箱登录）: ')).trim().toLowerCase()
   const password = await ask('管理员密码（至少 10 位，输入不回显）: ', true)
   const confirm = await ask('再次输入密码: ', true)
   closeAsk()
-  const err = validate(username, password, confirm)
+  const err = validate(username, email, password, confirm)
   if (err) throw new Error(err)
-  return { username, password }
+  return { username, email, password }
 }
 
 async function apiSetup() {
@@ -93,11 +95,11 @@ async function apiSetup() {
   }
   console.log(`初始化状态：${status.needs_setup ? `未初始化（${status.reason}）` : '已初始化，引导已锁定'}`)
   if (!status.needs_setup || statusOnly) return
-  const { username, password } = await promptCredentials()
+  const { username, email, password } = await promptCredentials()
   const res = await fetch(`${API_BASE}/api/admin/setup`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password, confirm_password: password }),
+    body: JSON.stringify({ username, email, password, confirm_password: password }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(`初始化失败（${res.status}）：${data.message || res.statusText}`)
@@ -111,7 +113,7 @@ async function dbSetup() {
   const db = new DatabaseSync(file)
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS admin_users (
-      id TEXT PRIMARY KEY, username TEXT UNIQUE, password_hash TEXT, role_code TEXT,
+      id TEXT PRIMARY KEY, username TEXT UNIQUE, email TEXT, password_hash TEXT, role_code TEXT,
       status TEXT DEFAULT 'active', must_change_password INTEGER DEFAULT 0,
       last_login_at TEXT, created_at TEXT);
       CREATE TABLE IF NOT EXISTS admin_sessions (
@@ -132,7 +134,12 @@ async function dbSetup() {
     console.log(`初始化状态（直写库 ${file}）：${reason === 'initialized' ? '已初始化，引导已锁定' : `未初始化（${reason}）`}`)
     if (reason === 'initialized' || statusOnly) return
     console.log('注意：直写模式请先停止 API（3101），避免与运行中进程争锁；完成后重启 API。')
-    const { username, password } = await promptCredentials()
+    // 存量库补 email 列（与 API 迁移同口径）
+    const cols = db.prepare('PRAGMA table_info(admin_users)').all()
+    if (!cols.some((c) => c.name === 'email')) db.exec('ALTER TABLE admin_users ADD COLUMN email TEXT')
+    const { username, email, password } = await promptCredentials()
+    const emailClash = db.prepare("SELECT id FROM admin_users WHERE email = ? COLLATE NOCASE AND COALESCE(status,'active') != 'deleted' LIMIT 1").get(email)
+    if (emailClash && (!only || emailClash.id !== only.id)) throw new Error('该邮箱已被其他管理员使用，请换一个邮箱')
     const clash = db.prepare('SELECT id FROM admin_users WHERE username = ? COLLATE NOCASE LIMIT 1').get(username)
     if (clash && (!only || clash.id !== only.id)) throw new Error('该用户名已被占用，请换一个用户名')
     const now = new Date().toISOString()
@@ -141,15 +148,15 @@ async function dbSetup() {
       let adminId
       if (isSeedDefault) {
         adminId = only.id
-        db.prepare(`UPDATE admin_users SET username=?, password_hash=?, role_code='super_admin',
+        db.prepare(`UPDATE admin_users SET username=?, email=?, password_hash=?, role_code='super_admin',
           status='active', must_change_password=0, last_login_at=NULL WHERE id=?`)
-          .run(username, hashPassword(password), adminId)
+          .run(username, email, hashPassword(password), adminId)
         db.prepare('DELETE FROM admin_sessions WHERE admin_id=?').run(adminId)
       } else {
         adminId = randomUUID()
-        db.prepare(`INSERT INTO admin_users (id,username,password_hash,role_code,status,must_change_password,last_login_at,created_at)
-          VALUES (?,?,?,?,?,?,?,?)`)
-          .run(adminId, username, hashPassword(password), 'super_admin', 'active', 0, null, now)
+        db.prepare(`INSERT INTO admin_users (id,username,email,password_hash,role_code,status,must_change_password,last_login_at,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?)`)
+          .run(adminId, username, email, hashPassword(password), 'super_admin', 'active', 0, null, now)
       }
       db.prepare('INSERT INTO admin_audit_logs (id,admin_id,action,target,detail,created_at) VALUES (?,?,?,?,?,?)')
         .run(randomUUID(), adminId, 'admin:setup_initialize', username, JSON.stringify({ reason, via: 'init-admin-script-db' }), now)

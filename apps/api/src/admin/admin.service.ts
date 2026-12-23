@@ -49,9 +49,26 @@ function verifyPassword(password: string, stored?: string | null): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+const ADMIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** 邮箱归一化：trim + 小写；空返回 null；格式非法抛 400。required 时空也抛。 */
+export function normalizeAdminEmail(value: unknown, required = false): string | null {
+  const email = String(value ?? '').trim().toLowerCase();
+  if (!email) {
+    if (required) throw new BadRequestException('管理员邮箱必填');
+    return null;
+  }
+  if (email.length > 254 || !ADMIN_EMAIL_RE.test(email)) {
+    throw new BadRequestException('邮箱格式不正确');
+  }
+  return email;
+}
+
 export interface AdminInfo {
   id: string;
   username: string;
+  /** 登录邮箱（可空：存量账号未绑定时为 null；绑定后可与用户名二选一登录） */
+  email: string | null;
   role_code: string;
   status: string;
   must_change_password: boolean;
@@ -68,6 +85,7 @@ function presentAdmin(row: AdminRow): AdminInfo {
   return {
     id: row.id,
     username: row.username,
+    email: row.email ?? null,
     role_code: row.role_code,
     status: row.status,
     must_change_password: row.must_change_password === 1,
@@ -252,6 +270,7 @@ export class AdminService implements OnModuleInit {
         CREATE TABLE IF NOT EXISTS admin_users (
           id                   TEXT PRIMARY KEY,
           username             TEXT UNIQUE,
+          email                TEXT,
           password_hash        TEXT,
           role_code            TEXT,
           status               TEXT DEFAULT 'active',
@@ -296,6 +315,17 @@ export class AdminService implements OnModuleInit {
         );
         CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created ON admin_audit_logs(created_at);
       `);
+      // 存量库迁移：admin_users 补 email 列（登录邮箱），幂等
+      const cols = this.db.all<{ name: string }>('PRAGMA table_info(admin_users)');
+      if (!cols.some((c) => c.name === 'email')) {
+        this.db.db.exec('ALTER TABLE admin_users ADD COLUMN email TEXT');
+      }
+      // 未删除账号邮箱唯一（大小写不敏感）；已删除行不占位，可复用邮箱重建
+      this.db.db.exec(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_users_email
+         ON admin_users(email COLLATE NOCASE)
+         WHERE email IS NOT NULL AND email != '' AND COALESCE(status,'active') != 'deleted'`,
+      );
       this.tableReady = true;
     }
     if (!this.seeded) {
@@ -357,9 +387,9 @@ export class AdminService implements OnModuleInit {
         const initial = process.env.ADMIN_INITIAL_PASSWORD;
         if (initial) {
           this.db.run(
-            `INSERT INTO admin_users (id,username,password_hash,role_code,status,must_change_password,last_login_at,created_at)
-             VALUES (?,?,?,?,?,?,?,?)`,
-            randomUUID(), 'admin', hashPassword(initial), 'super_admin', 'active',
+            `INSERT INTO admin_users (id,username,email,password_hash,role_code,status,must_change_password,last_login_at,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?)`,
+            randomUUID(), 'admin', normalizeAdminEmail(process.env.ADMIN_INITIAL_EMAIL), hashPassword(initial), 'super_admin', 'active',
             0, null, now(),
           );
           this.logger.log('已种子初始管理员 admin（密码取自 ADMIN_INITIAL_PASSWORD）');
@@ -472,13 +502,14 @@ export class AdminService implements OnModuleInit {
    */
   initializeAdmin(
     req: any,
-    body: { username?: string; password?: string; confirm_password?: string; confirmPassword?: string },
+    body: { username?: string; email?: string; password?: string; confirm_password?: string; confirmPassword?: string },
   ) {
     const ip = this.assertLocalSetupRequest(req);
     if (!this.dbReady) throw new Error('数据库尚未就绪，稍后再试');
     this.assertSetupRateLimit(ip);
 
     const username = String(body?.username ?? '').trim();
+    const email = normalizeAdminEmail(body?.email, true);
     const password = String(body?.password ?? '');
     const confirm = body?.confirm_password ?? body?.confirmPassword;
     if (!/^[A-Za-z0-9_.-]{2,32}$/.test(username)) {
@@ -490,6 +521,9 @@ export class AdminService implements OnModuleInit {
     }
     if (password.toLowerCase() === username.toLowerCase()) {
       throw new BadRequestException('密码不能与用户名相同');
+    }
+    if (email && password.toLowerCase() === email) {
+      throw new BadRequestException('密码不能与邮箱相同');
     }
     if (confirm !== undefined && String(confirm) !== password) {
       throw new BadRequestException('两次输入的密码不一致');
@@ -511,22 +545,29 @@ export class AdminService implements OnModuleInit {
       if (clash && clash.id !== state.seedAdminId) {
         throw new BadRequestException('该用户名已被占用（可能为已删除账号），请换一个用户名');
       }
+      const emailClash = this.db.get<{ id: string }>(
+        "SELECT id FROM admin_users WHERE email = ? COLLATE NOCASE AND COALESCE(status,'active') != 'deleted' LIMIT 1",
+        email,
+      );
+      if (emailClash && emailClash.id !== state.seedAdminId) {
+        throw new BadRequestException('该邮箱已被其他管理员使用，请换一个邮箱');
+      }
       if (reason === 'seed_default_password' && state.seedAdminId) {
         adminId = state.seedAdminId;
         this.db.run(
           `UPDATE admin_users
-           SET username = ?, password_hash = ?, role_code = 'super_admin',
+           SET username = ?, email = ?, password_hash = ?, role_code = 'super_admin',
                status = 'active', must_change_password = 0, last_login_at = NULL
            WHERE id = ?`,
-          username, hashPassword(password), adminId,
+          username, email, hashPassword(password), adminId,
         );
         this.db.run('DELETE FROM admin_sessions WHERE admin_id = ?', adminId);
       } else {
         adminId = randomUUID();
         this.db.run(
-          `INSERT INTO admin_users (id,username,password_hash,role_code,status,must_change_password,last_login_at,created_at)
-           VALUES (?,?,?,?,?,?,?,?)`,
-          adminId, username, hashPassword(password), 'super_admin', 'active', 0, null, now(),
+          `INSERT INTO admin_users (id,username,email,password_hash,role_code,status,must_change_password,last_login_at,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
+          adminId, username, email, hashPassword(password), 'super_admin', 'active', 0, null, now(),
         );
       }
     });
@@ -534,7 +575,7 @@ export class AdminService implements OnModuleInit {
     this.setupAttempts.delete(ip);
     this.audit(adminId, 'admin:setup_initialize', username, { reason, ip });
     this.logger.log(`管理员初始化完成：${username}（${reason}），setup 已锁定`);
-    return { ok: true, initialized: true, username, next: '/login' };
+    return { ok: true, initialized: true, username, email, next: '/login' };
   }
 
   /* ------------------------------ 会话 ------------------------------ */
@@ -569,14 +610,21 @@ export class AdminService implements OnModuleInit {
 
   /* ------------------------------ 账号 ------------------------------ */
 
-  login(username: string, password: string, res?: any) {
+  /** 登录标识二选一：用户名或邮箱（均大小写不敏感）；含 @ 按邮箱优先匹配 */
+  login(identifier: string, password: string, res?: any) {
     if (!this.dbReady) throw new Error('数据库尚未就绪，稍后再试');
     this.ensureReady();
-    const name = String(username ?? '').trim();
-    const row = this.db.get<AdminRow>('SELECT * FROM admin_users WHERE username = ?', name);
+    const name = String(identifier ?? '').trim();
+    const row = this.db.get<AdminRow>(
+      `SELECT * FROM admin_users
+       WHERE username = ? COLLATE NOCASE OR (email IS NOT NULL AND email != '' AND email = ? COLLATE NOCASE)
+       ORDER BY CASE WHEN username = ? COLLATE NOCASE THEN 0 ELSE 1 END
+       LIMIT 1`,
+      name, name, name,
+    );
     // 账号不存在与密码错误同一提示，不泄露账号是否存在
     if (!row || !verifyPassword(String(password ?? ''), row.password_hash)) {
-      throw new UnauthorizedException('用户名或密码不正确');
+      throw new UnauthorizedException('用户名/邮箱或密码不正确');
     }
     if (row.status !== 'active') throw new ForbiddenException('账号已停用，请联系超级管理员');
 

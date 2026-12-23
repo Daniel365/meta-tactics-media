@@ -52,10 +52,10 @@ export function useAuth() {
   }
 
   /** 提交初始化（成功后 setup 锁定，不自动登录，跳登录页验证新密码） */
-  async function initializeAdmin(username: string, password: string) {
-    const data = await api.post<{ ok: boolean; initialized: boolean; username: string; next: string }>(
+  async function initializeAdmin(username: string, email: string, password: string) {
+    const data = await api.post<{ ok: boolean; initialized: boolean; username: string; email: string; next: string }>(
       '/setup',
-      { username, password, confirm_password: password },
+      { username, email, password, confirm_password: password },
       { silent: true, noRedirectOn401: true },
     )
     setupStatus.value = { initialized: true, needs_setup: false, reason: 'initialized', local_only: true }
@@ -63,10 +63,11 @@ export function useAuth() {
     return data
   }
 
-  async function login(username: string, password: string) {
+  /** identifier 可填用户名或邮箱，后端二选一匹配 */
+  async function login(identifier: string, password: string) {
     const data = await api.post<{ ok: boolean; admin: AdminInfo; permissions: string[] }>(
       '/auth/login',
-      { username, password },
+      { identifier, username: identifier, password },
       { silent: true, noRedirectOn401: true },
     )
     admin.value = data.admin ?? null

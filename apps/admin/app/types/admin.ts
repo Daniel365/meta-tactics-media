@@ -3,6 +3,7 @@
 export interface AdminInfo {
   id: string
   username: string
+  email?: string | null
   role_code: string
   status: string
   must_change_password: boolean

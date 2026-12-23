@@ -108,13 +108,13 @@ const formOpen = ref(false)
 const formBusy = ref(false)
 const editingId = ref<string | number | null>(null)
 const form = reactive({
-  username: '', password: '', role_code: 'operator', status: 'active', must_change_password: true,
+  username: '', email: '', password: '', role_code: 'operator', status: 'active', must_change_password: true,
 })
 
 function openCreate() {
   editingId.value = null
   Object.assign(form, {
-    username: '', password: '',
+    username: '', email: '', password: '',
     role_code: roleOptions.value.find((o) => o.value === 'operator')?.value ?? roleOptions.value[0]?.value ?? 'operator',
     status: 'active', must_change_password: true,
   })
@@ -124,6 +124,7 @@ function openEdit(row: Row) {
   editingId.value = row.id
   Object.assign(form, {
     username: String(row.username ?? ''),
+    email: String(row.email ?? ''),
     password: '',
     role_code: String(pick(row, ['role_code', 'role'], 'operator')),
     status: row.status === 'disabled' ? 'disabled' : 'active',
@@ -133,7 +134,9 @@ function openEdit(row: Row) {
 }
 async function submitForm() {
   const username = form.username.trim()
+  const email = form.email.trim().toLowerCase()
   if (!username) { toast.error('请输入用户名'); return }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast.error('邮箱格式不正确'); return }
   if (!editingId.value && form.password.length < 8) { toast.error('初始密码至少 8 位'); return }
   if (!form.role_code) { toast.error('请选择角色'); return }
   const roleLabel = roleOptions.value.find((o) => o.value === form.role_code)?.label ?? form.role_code
@@ -148,13 +151,13 @@ async function submitForm() {
   try {
     if (editingId.value) {
       await api.put(`/system-users/${encodeURIComponent(editingId.value)}`, {
-        username, role_code: form.role_code, status: form.status,
+        username, email: email || null, role_code: form.role_code, status: form.status,
         must_change_password: form.must_change_password,
       })
       toast.success('系统用户已更新')
     } else {
       await api.post('/system-users', {
-        username, password: form.password, role_code: form.role_code,
+        username, email: email || null, password: form.password, role_code: form.role_code,
         status: form.status, must_change_password: form.must_change_password,
       })
       toast.success('系统用户已新建')
@@ -237,7 +240,7 @@ async function removeUser(row: Row) {
 
 <template>
   <div class="grid gap-5">
-    <PageHeader title="系统用户" desc="后台管理员账号（用户名登录），与前台邮箱用户相互独立">
+    <PageHeader title="系统用户" desc="后台管理员账号（用户名或邮箱登录），与前台用户相互独立">
       <template #actions>
         <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button v-if="canWrite" size="sm" @click="openCreate"><Plus />新建系统用户</Button>
@@ -249,7 +252,7 @@ async function removeUser(row: Row) {
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
           <div class="relative min-w-56 flex-1 sm:max-w-xs">
             <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="q" class="pl-8" placeholder="搜索用户名 / ID" />
+            <Input v-model="q" class="pl-8" placeholder="搜索用户名 / 邮箱 / ID" />
           </div>
           <Select v-model="status" class="w-36" :options="STATUS_FILTER_OPTIONS" />
           <Select v-model="roleCode" class="w-36" :options="roleFilterOptions" />
@@ -274,6 +277,8 @@ async function removeUser(row: Row) {
                     {{ u.username ?? '—' }}
                     <Badge v-if="isSelf(u)" variant="outline" class="ml-1">当前账号</Badge>
                   </p>
+                  <p v-if="u.email" class="text-[12px] text-muted-foreground">{{ u.email }}</p>
+                  <p v-else class="text-[12px] text-muted-foreground">未绑定邮箱</p>
                   <p class="font-mono text-[11px] text-muted-foreground">{{ shortId(u.id, 16) }}</p>
                 </TableCell>
                 <TableCell><OptionLabel :options="roleOptions" :value="pick(u, ['role_code', 'role'])" badge /></TableCell>
@@ -312,13 +317,17 @@ async function removeUser(row: Row) {
     <Dialog
       v-model:open="formOpen"
       :title="editingId ? '编辑系统用户' : '新建系统用户'"
-      :desc="editingId ? '用户名为登录账号，不可修改；改密走「重置密码」' : '创建后台管理员账号，角色决定可访问的菜单与权限'"
+      :desc="editingId ? '用户名不可修改；邮箱可改，改后可用新邮箱登录；改密走「重置密码」' : '创建后台管理员账号，绑定邮箱后可用用户名或邮箱登录'"
       class="max-w-md"
     >
       <div class="grid gap-4">
         <div class="grid gap-2">
           <Label required>用户名</Label>
           <Input v-model="form.username" autocomplete="off" placeholder="登录用户名" :disabled="!!editingId" />
+        </div>
+        <div class="grid gap-2">
+          <Label>邮箱（可选）</Label>
+          <Input v-model="form.email" type="email" autocomplete="off" placeholder="如 ops@example.com，绑定后可邮箱登录" />
         </div>
         <div v-if="!editingId" class="grid gap-2">
           <Label required>初始密码</Label>

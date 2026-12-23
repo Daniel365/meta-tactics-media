@@ -11,6 +11,7 @@ const toast = useToast()
 const phase = ref<'checking' | 'form' | 'confirm' | 'done' | 'locked' | 'unavailable'>('checking')
 const reason = ref<string>('')
 const username = ref('admin')
+const email = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const acknowledged = ref(false)
@@ -18,7 +19,7 @@ const busy = ref(false)
 const error = ref('')
 let redirectTimer: ReturnType<typeof setTimeout> | undefined
 
-const steps = ['设置账号密码', '确认初始化', '完成去登录']
+const steps = ['设置账号邮箱', '确认初始化', '完成去登录']
 const stepIndex = computed(() => (phase.value === 'form' ? 0 : phase.value === 'confirm' ? 1 : 2))
 
 function scheduleRedirect(to: string, ms = 3000) {
@@ -46,9 +47,13 @@ onBeforeUnmount(() => clearTimeout(redirectTimer))
 
 function validate(): string {
   const name = username.value.trim()
+  const mail = email.value.trim().toLowerCase()
   if (!/^[A-Za-z0-9_.-]{2,32}$/.test(name)) return '用户名需为 2-32 位字母、数字、下划线、点或连字符'
+  if (!mail) return '管理员邮箱必填'
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) return '邮箱格式不正确'
   if (password.value.length < 10) return '管理员密码至少 10 位，建议字母、数字与符号混排'
   if (password.value.toLowerCase() === name.toLowerCase()) return '密码不能与用户名相同'
+  if (password.value.toLowerCase() === mail) return '密码不能与邮箱相同'
   if (password.value !== confirmPassword.value) return '两次输入的密码不一致'
   return ''
 }
@@ -71,7 +76,7 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    await auth.initializeAdmin(username.value.trim(), password.value)
+    await auth.initializeAdmin(username.value.trim(), email.value.trim().toLowerCase(), password.value)
     password.value = ''
     confirmPassword.value = ''
     phase.value = 'done'
@@ -93,29 +98,41 @@ async function submit() {
 </script>
 
 <template>
-  <div class="flex min-h-screen items-center justify-center p-4">
-    <Card class="w-full max-w-md">
-      <CardHeader class="space-y-2 text-center">
-        <div class="mx-auto flex size-11 items-center justify-center rounded-full bg-accent">
-          <ShieldCheck class="size-5 text-primary" />
+  <div class="grid min-h-screen place-items-center px-5 py-10">
+    <div class="w-full max-w-[420px]">
+      <div class="mb-5 flex items-center gap-3">
+        <span class="grid size-10 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground">
+          <ShieldCheck class="size-5" :stroke-width="1.9" />
+        </span>
+        <div class="min-w-0">
+          <h1 class="text-[17px] font-semibold leading-tight">元弈梦媒 · 后台管理</h1>
+          <p class="text-[12px] leading-tight text-primary">管理员初始化 · 仅本机</p>
         </div>
-        <CardTitle class="text-lg">元弈梦媒 · 管理员初始化</CardTitle>
-        <p class="text-[13px] leading-relaxed text-muted-foreground">
-          首次部署引导：创建首个超级管理员。初始化仅限本机访问，
-          完成后本页自动锁定，远程无法抢注或重复初始化。
-        </p>
-        <ol v-if="phase === 'form' || phase === 'confirm' || phase === 'done'" class="flex items-center justify-center gap-2 pt-1 text-[12px]">
-          <li v-for="(label, i) in steps" :key="label" class="flex items-center gap-2">
-            <span
-              class="flex size-5 items-center justify-center rounded-full text-[11px]"
-              :class="i <= stepIndex ? 'bg-primary text-primary-foreground' : 'bg-accent text-muted-foreground'"
-            >{{ i + 1 }}</span>
-            <span :class="i === stepIndex ? 'font-medium text-foreground' : 'text-muted-foreground'">{{ label }}</span>
-            <span v-if="i < steps.length - 1" class="text-muted-foreground">→</span>
-          </li>
-        </ol>
-      </CardHeader>
-      <CardContent>
+        <Badge variant="maintenance" class="ml-auto shrink-0">首次设置</Badge>
+      </div>
+
+      <ol v-if="phase === 'form' || phase === 'confirm' || phase === 'done'" class="mb-4 flex items-center gap-2 text-[12px]">
+        <li
+          v-for="(label, i) in steps"
+          :key="label"
+          class="flex items-center gap-2"
+          :class="i <= stepIndex ? 'font-medium text-foreground' : 'text-muted-foreground'"
+        >
+          <span
+            class="grid size-5 place-items-center rounded-full text-[11px]"
+            :class="i < stepIndex
+              ? 'bg-primary text-primary-foreground'
+              : i === stepIndex
+                ? 'bg-primary/15 text-primary ring-1 ring-primary/40'
+                : 'bg-accent text-muted-foreground'"
+          >{{ i + 1 }}</span>
+          {{ label }}
+          <span v-if="i < steps.length - 1" class="mx-1 h-px w-6 bg-border" aria-hidden="true" />
+        </li>
+      </ol>
+
+      <Card>
+      <CardContent class="p-5">
         <p v-if="phase === 'checking'" class="py-6 text-center text-[13px] text-muted-foreground">正在检测初始化状态…</p>
 
         <div v-else-if="phase === 'unavailable'" class="grid gap-4 text-center">
@@ -148,7 +165,7 @@ async function submit() {
           <CircleCheck class="mx-auto size-8 text-primary" />
           <p class="text-[13px] leading-relaxed text-muted-foreground">
             超级管理员 <strong class="text-foreground">{{ username.trim() }}</strong> 已创建，初始化已锁定。<br>
-            请用刚设置的密码登录后台验证；登录后可在「系统用户」中再创建运营/财务账号。
+            请用用户名或邮箱 <strong class="text-foreground">{{ email.trim().toLowerCase() }}</strong> 加刚设置的密码登录验证；登录后可在「系统用户」中再创建运营/财务账号。
           </p>
           <p class="text-[12px] text-muted-foreground">即将自动跳转登录页…</p>
           <div class="flex justify-center">
@@ -157,13 +174,22 @@ async function submit() {
         </div>
 
         <form v-else-if="phase === 'form'" class="grid gap-4" @submit.prevent="toConfirm">
+          <p class="text-[13px] leading-relaxed text-muted-foreground">
+            尚未设置管理员凭据。创建首个超级管理员并绑定邮箱，
+            之后可用用户名或邮箱登录；确认前旧的待初始化状态不会被改动。
+          </p>
           <p v-if="reason === 'seed_default_password'" class="rounded-md bg-accent px-3 py-2 text-[13px] leading-relaxed text-muted-foreground">
             检测到旧版种子管理员仍为默认密码且未认领：在此设置新账号密码后，默认密码立即失效。
           </p>
           <div class="grid gap-2">
             <Label for="setup-username" required>管理员用户名</Label>
             <Input id="setup-username" v-model="username" placeholder="如 admin" autocomplete="username" />
-            <p class="text-[12px] text-muted-foreground">2-32 位字母、数字、下划线、点或连字符；与前台邮箱账号是两套独立账号。</p>
+            <p class="text-[12px] text-muted-foreground">2-32 位字母、数字、下划线、点或连字符；与前台用户账号是两套独立账号。</p>
+          </div>
+          <div class="grid gap-2">
+            <Label for="setup-email" required>管理员邮箱</Label>
+            <Input id="setup-email" v-model="email" type="email" placeholder="如 admin@example.com" autocomplete="email" />
+            <p class="text-[12px] text-muted-foreground">绑定后可用邮箱或用户名登录后台。</p>
           </div>
           <div class="grid gap-2">
             <Label for="setup-password" required>管理员密码</Label>
@@ -180,6 +206,7 @@ async function submit() {
         <form v-else class="grid gap-4" @submit.prevent="submit">
           <dl class="grid gap-2 rounded-md bg-accent px-3 py-3 text-[13px]">
             <div class="flex justify-between"><dt class="text-muted-foreground">管理员用户名</dt><dd class="font-medium">{{ username.trim() }}</dd></div>
+            <div class="flex justify-between gap-4"><dt class="shrink-0 text-muted-foreground">管理员邮箱</dt><dd class="min-w-0 break-all text-right font-medium">{{ email.trim().toLowerCase() }}</dd></div>
             <div class="flex justify-between"><dt class="text-muted-foreground">角色</dt><dd class="font-medium">超级管理员</dd></div>
             <div class="flex justify-between"><dt class="text-muted-foreground">密码</dt><dd class="font-medium">已设置（{{ password.length }} 位）</dd></div>
           </dl>
@@ -199,6 +226,11 @@ async function submit() {
           </div>
         </form>
       </CardContent>
-    </Card>
+      </Card>
+
+      <p class="mt-4 text-center text-[12px] leading-relaxed text-muted-foreground">
+        初始化只对本机开放；完成后任何来源都不能再次进入本页改凭据。
+      </p>
+    </div>
   </div>
 </template>

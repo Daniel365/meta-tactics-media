@@ -13,7 +13,7 @@ import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { CONFIG_SCHEMAS } from '../config-center/config-schemas';
 import { BillingService } from '../billing/billing.service';
 import { ReferralService } from '../referral/referral.service';
-import { AdminService, type AdminInfo } from './admin.service';
+import { AdminService, normalizeAdminEmail, type AdminInfo } from './admin.service';
 import { isMember } from '../common/pricing';
 import { evaluateBenefitsCore, resolveTier } from '../common/entitlements';
 import {
@@ -252,7 +252,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     this.syncRunning = true;
     try {
       const systemAdmin = {
-        id: 'system', username: 'system', role_code: 'system',
+        id: 'system', username: 'system', email: null, role_code: 'system',
         status: 'active', must_change_password: false, last_login_at: null, created_at: null,
       } as AdminInfo;
       await this.syncGatewayAssets(systemAdmin);
@@ -1023,6 +1023,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     return {
       id: row.id,
       username: row.username,
+      email: row.email ?? null,
       role_code: row.role_code,
       role_name: row.role_name ?? null,
       status: row.status ?? 'active',
@@ -1090,8 +1091,8 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     const params: any[] = [];
     const q = String(query.q ?? '').trim();
     if (q) {
-      clauses.push("(au.id LIKE ? ESCAPE '\\' OR au.username LIKE ? ESCAPE '\\')");
-      params.push(likeParam(q), likeParam(q));
+      clauses.push("(au.id LIKE ? ESCAPE '\\' OR au.username LIKE ? ESCAPE '\\' OR COALESCE(au.email,'') LIKE ? ESCAPE '\\')");
+      params.push(likeParam(q), likeParam(q), likeParam(q));
     }
     const status = String(query.status ?? '').trim();
     if (status === 'all') {
@@ -1129,6 +1130,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
    */
   createSystemUser(admin: AdminInfo, body: any = {}) {
     const username = this.parseSystemUsername(body.username);
+    const email = normalizeAdminEmail(body.email);
     const password = requirePassword(body.password);
     const roleCode = this.requireRole(body.role_code);
     const status = this.parseUserStatus(body.status, 'active');
@@ -1140,6 +1142,15 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     if (existing && (existing.status ?? 'active') !== 'deleted') {
       throw new BadRequestException('该用户名已被使用');
     }
+    if (email) {
+      const emailClash = this.db.get(
+        "SELECT id FROM admin_users WHERE email = ? COLLATE NOCASE AND COALESCE(status,'active') != 'deleted' LIMIT 1",
+        email,
+      );
+      if (emailClash && (!existing || emailClash.id !== existing.id)) {
+        throw new BadRequestException('该邮箱已被其他系统用户使用');
+      }
+    }
     let userId: string;
     let restored = false;
     this.db.tx(() => {
@@ -1148,22 +1159,22 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         restored = true;
         this.db.run(
           `UPDATE admin_users
-           SET username=?, password_hash=?, role_code=?, status=?, must_change_password=?, last_login_at=NULL
+           SET username=?, email=?, password_hash=?, role_code=?, status=?, must_change_password=?, last_login_at=NULL
            WHERE id=?`,
-          username, hashPassword(password), roleCode, status, mustChange, userId,
+          username, email, hashPassword(password), roleCode, status, mustChange, userId,
         );
         this.db.run('DELETE FROM admin_sessions WHERE admin_id=?', userId);
       } else {
         userId = randomUUID();
         this.db.run(
-          `INSERT INTO admin_users (id,username,password_hash,role_code,status,must_change_password,last_login_at,created_at)
-           VALUES (?,?,?,?,?,?,?,?)`,
-          userId, username, hashPassword(password), roleCode, status, mustChange, null, now(),
+          `INSERT INTO admin_users (id,username,email,password_hash,role_code,status,must_change_password,last_login_at,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
+          userId, username, email, hashPassword(password), roleCode, status, mustChange, null, now(),
         );
       }
     });
     this.audit(admin, 'system_users:create', userId!, {
-      username, role_code: roleCode, status, must_change_password: mustChange === 1, restored,
+      username, email, role_code: roleCode, status, must_change_password: mustChange === 1, restored,
     });
     return {
       ok: true, id: userId!, restored,
@@ -1184,6 +1195,18 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       if (clash) throw new BadRequestException('该用户名已被使用');
       fields.username = username;
       changes.username = { from: row.username, to: username };
+    }
+    if (body.email !== undefined) {
+      const email = normalizeAdminEmail(body.email);
+      if (email) {
+        const clash = this.db.get(
+          "SELECT id FROM admin_users WHERE email = ? COLLATE NOCASE AND id != ? AND COALESCE(status,'active') != 'deleted' LIMIT 1",
+          email, userId,
+        );
+        if (clash) throw new BadRequestException('该邮箱已被其他系统用户使用');
+      }
+      fields.email = email;
+      changes.email = { from: row.email ?? null, to: email };
     }
     if (body.role_code !== undefined) {
       const roleCode = this.requireRole(body.role_code);
