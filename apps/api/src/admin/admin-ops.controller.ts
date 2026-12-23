@@ -260,7 +260,7 @@ export class AdminOpsController {
   @RequirePermission('skills:read')
   @Get('skill-center')
   skillCenter() {
-    return { skills: this.skills.list(), mounts: this.skills.mounts(), market: this.skills.market() };
+    return { skills: this.skills.adminList(), mounts: this.skills.mounts().filter((m) => this.skills.adminList().some((s) => s.id === m.skillId)), market: this.skills.market() };
   }
 
   @RequirePermission('skills:read')
@@ -269,6 +269,12 @@ export class AdminOpsController {
     const picked = String(ids ?? '').split(',').map((x) => x.trim()).filter(Boolean);
     const text = this.skills.injectPreview(surface ?? 'writing', picked);
     return { surface: surface ?? 'writing', picked, length: text.length, text };
+  }
+
+  @RequirePermission('skills:read')
+  @Get('skill-center/:id')
+  skillDetail(@Param('id') id: string) {
+    return { skill: this.skills.detail(id) };
   }
 
   @RequirePermission('skills:write')
@@ -297,6 +303,31 @@ export class AdminOpsController {
     const result = this.skillImports.commit(body ?? {});
     this.audit(req, 'skills:import_commit', String(body?.token ?? ''), { reason: body?.reason ?? '', status: result?.status });
     return result;
+  }
+
+  @RequirePermission('skills:write')
+  @Post('skill-center/:id/rename')
+  renameSkill(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const before = this.skills.raw(id);
+    const skill = this.skills.rename(id, body?.displayName);
+    this.audit(req, 'skills:rename', id, {
+      reason: body?.reason ?? '',
+      from: before?.displayName ?? before?.name ?? '',
+      to: skill?.displayName ?? skill?.name ?? '',
+    });
+    return { skill };
+  }
+
+  @RequirePermission('skills:write')
+  @Post('skill-center/:id/update')
+  updateSkill(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const skill = this.skills.update(id, {
+      displayName: body?.displayName,
+      description: body?.description,
+      body: body?.body,
+    });
+    this.audit(req, 'skills:update', id, { reason: body?.reason ?? '' });
+    return { skill };
   }
 
   @RequirePermission('skills:write')

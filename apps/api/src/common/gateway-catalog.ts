@@ -163,11 +163,16 @@ export async function syncGatewayCatalog(
           const basic = isBasicItem(item);
           if (basic && !caps.tier) caps.tier = 'basic';
           const meta: Record<string, any> = {};
-          for (const k of ['gender', 'age', 'language', 'preview_url', 'drive_mode', 'ratios']) {
+          for (const k of ['gender', 'age', 'language', 'preview_url', 'drive_mode', 'ratios',
+            'provider_slug', 'provider_name', 'origin', 'capability', 'model_ref']) {
             if (item?.[k] !== undefined) meta[k] = item[k];
           }
           // 老网关只在 capabilities 里带 gender（顶层缺失）：兜底进 meta，男/女筛选不依赖网关版本
           if (!meta.gender && caps.gender) meta.gender = caps.gender;
+          // 结构化供应商字段：顶层优先，老网关在 capabilities 里带也兜底进 meta
+          for (const k of ['provider_slug', 'provider_name', 'origin', 'capability', 'model_ref']) {
+            if (meta[k] === undefined && caps[k] !== undefined) meta[k] = caps[k];
+          }
           const multiplier = Number(item?.multiplier);
           const costHint = Number(item?.cost_hint_fen);
           const status = String(item?.status ?? 'active').trim() || 'active';

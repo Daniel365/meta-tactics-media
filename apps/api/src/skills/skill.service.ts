@@ -37,6 +37,52 @@ export function assertAllowedUrl(input: string): void {
   }
 }
 
+export interface ParsedGithubRepo { owner: string; repo: string; ref?: string; subdir?: string }
+
+/**
+ * 解析用户粘贴的 GitHub 来源：owner/repo、完整仓库链接、.git、SSH，
+ * 以及 /tree/<ref>/<subdir>、/blob/<ref>/<path>/SKILL.md 深链接。
+ * 只认 github.com，解析失败返回 null（调用方给人话报错）。
+ */
+export function parseGithubRepo(input: string): ParsedGithubRepo | null {
+  let s = (input ?? '').trim();
+  if (!s) return null;
+  // git@github.com:owner/repo.git / ssh://git@github.com/owner/repo.git
+  const ssh = s.match(/^(?:ssh:\/\/)?git@github\.com[:\/](.+)$/i);
+  if (ssh) s = `https://github.com/${ssh[1]}`;
+  else if (/^(?:www\.)?github\.com\//i.test(s)) s = `https://${s.replace(/^www\./i, '')}`;
+
+  let parts: string[];
+  if (/^https?:\/\//i.test(s)) {
+    let url: URL;
+    try { url = new URL(s); } catch { return null; }
+    if (!/^(?:www\.)?github\.com$/i.test(url.hostname)) return null;
+    parts = url.pathname.split('/').filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
+  } else {
+    parts = s.split('/').filter(Boolean);
+  }
+  if (parts.length < 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, '');
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
+  const out: ParsedGithubRepo = { owner, repo };
+  const rest = parts.slice(2);
+  if (rest.length) {
+    if ((rest[0] === 'tree' || rest[0] === 'blob') && rest[1]) {
+      out.ref = rest[1];
+      let sub = rest.slice(2);
+      if (sub.length && /^SKILL\.md$/i.test(sub[sub.length - 1])) sub = sub.slice(0, -1);
+      if (sub.length) out.subdir = sub.join('/');
+    } else if (rest.length === 1 && /^SKILL\.md$/i.test(rest[0])) {
+      // 仓库根 SKILL.md 深链接，无子目录
+    } else {
+      return null;
+    }
+  }
+  if (out.subdir && (out.subdir.includes('..') || out.subdir.startsWith('/'))) return null;
+  return out;
+}
+
 const now = () => new Date().toISOString();
 const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 const fullSha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -267,6 +313,9 @@ export class SkillService implements OnModuleInit {
   constructor(private readonly db: StorageService) {}
 
   onModuleInit() {
+    // 显示名列迁移：老库无 display_name 时补列（已存在则抛错忽略）
+    try { this.db.run('ALTER TABLE skills ADD COLUMN display_name TEXT'); } catch { /* 已有列 */ }
+    try { this.db.run('ALTER TABLE skills ADD COLUMN owner_workspace_id TEXT'); } catch { /* 已有列 */ }
     this.load();
     this.seed();
   }
@@ -279,6 +328,8 @@ export class SkillService implements OnModuleInit {
         this.skills.set(r.id, {
           id: r.id,
           name: r.name ?? '',
+          displayName: r.display_name ?? undefined,
+          ownerWorkspaceId: r.owner_workspace_id ?? undefined,
           description: r.description ?? '',
           source: (r.source ?? 'local') as SkillSource,
           owner: r.owner ?? undefined,
@@ -360,10 +411,10 @@ export class SkillService implements OnModuleInit {
   private persist(s: Skill) {
     try {
       this.db.run(
-        `INSERT INTO skills (id,name,description,source,owner,repo,ref,subdir,enabled,sha256,installed_at,manifest_path,body,imported_at,file_name,size_bytes)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        `INSERT INTO skills (id,name,display_name,owner_workspace_id,description,source,owner,repo,ref,subdir,enabled,sha256,installed_at,manifest_path,body,imported_at,file_name,size_bytes)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
-           name=excluded.name, description=excluded.description, source=excluded.source,
+           name=excluded.name, display_name=excluded.display_name, owner_workspace_id=excluded.owner_workspace_id, description=excluded.description, source=excluded.source,
            owner=excluded.owner, repo=excluded.repo, ref=excluded.ref, subdir=excluded.subdir,
            enabled=excluded.enabled, sha256=excluded.sha256, installed_at=excluded.installed_at,
            manifest_path=excluded.manifest_path,
@@ -371,6 +422,8 @@ export class SkillService implements OnModuleInit {
            body=COALESCE(excluded.body, skills.body)`,
         s.id,
         s.name,
+        s.displayName ?? null,
+        s.ownerWorkspaceId ?? null,
         s.description,
         s.source,
         s.owner ?? null,
@@ -416,13 +469,24 @@ export class SkillService implements OnModuleInit {
    * 生成「会拼进 system 的那段技能上下文」。格式放这里而不是 ai.service，
    * 是为了让 /skills/inject-preview 能原样复现模型实际收到的内容，不用复制一份逻辑。
    */
-  injectPreview(surface: string, picked: string[] = []): string {
+  private visible(s: Skill, workspaceId = ''): boolean {
+    return !s.ownerWorkspaceId || (!!workspaceId && s.ownerWorkspaceId === workspaceId);
+  }
+  private withScope(s: Skill): Skill {
+    return { ...s, scope: s.ownerWorkspaceId ? 'workspace' : 'platform' };
+  }
+  /** 写权限：ownerWs=undefined 管理端只动平台技能；ownerWs=工作台 id 用户只动本工作台技能 */
+  private writable(s: Skill, ownerWs?: string): boolean {
+    return ownerWs === undefined ? !s.ownerWorkspaceId : !!ownerWs && s.ownerWorkspaceId === ownerWs;
+  }
+
+  injectPreview(surface: string, picked: string[] = [], workspaceId = ''): string {
     const parts: string[] = [];
-    const hits = this.context(isSkillSurface(surface) ? surface : 'global');
+    const hits = this.context(isSkillSurface(surface) ? surface : 'global', workspaceId);
     if (hits.length) {
       parts.push(`[本环节可用技能，命中再读详情]\n${hits.map((s) => `- ${s.name}: ${s.description}`).join('\n')}`);
     }
-    for (const s of this.selected(picked)) {
+    for (const s of this.selected(picked, workspaceId)) {
       const body = (s.body || '').trim();
       parts.push(
         body
@@ -434,33 +498,66 @@ export class SkillService implements OnModuleInit {
   }
 
   /** 按 id 批量取正文，供 ai.service 注入显式选中的技能 */
-  selected(ids: string[]): Array<{ id: string; name: string; body: string; description: string }> {
+  selected(ids: string[], workspaceId = ''): Array<{ id: string; name: string; body: string; description: string }> {
     const out: Array<{ id: string; name: string; body: string; description: string }> = [];
     for (const id of ids) {
       const s = this.skills.get(id);
-      if (!s || !s.enabled) continue;
-      out.push({ id: s.id, name: s.name, body: this.body(s.id), description: s.description });
+      if (!s || !s.enabled || !this.visible(s, workspaceId)) continue;
+      out.push({ id: s.id, name: s.displayName || s.name, body: this.body(s.id), description: s.description });
     }
     return out;
   }
 
   /** ?surface= 过滤：只返回已启用且挂在该环节（含 global）的技能。 */
-  list(surface?: string): Skill[] {
-    const all = Array.from(this.skills.values()).map((s) => ({
-      ...s,
-      mountedSurfaces: [...s.mountedSurfaces],
-      bodyLength: (this.bodies.get(s.id) ?? '').length,
-    }));
+  list(surface?: string, workspaceId = ''): Skill[] {
+    const all = Array.from(this.skills.values())
+      .filter((s) => this.visible(s, workspaceId))
+      .map((s) => ({
+        ...this.withScope(s),
+        mountedSurfaces: [...s.mountedSurfaces],
+        bodyLength: (this.bodies.get(s.id) ?? '').length,
+      }));
     if (!isSkillSurface(surface)) return all;
     return all.filter(
       (s) => s.enabled && (s.mountedSurfaces.includes(surface) || s.mountedSurfaces.includes('global')),
     );
   }
 
-  detail(id: string): Skill | null {
+  detail(id: string, workspaceId = ''): Skill | null {
     const s = this.skills.get(id);
-    if (!s) return null;
-    return { ...s, mountedSurfaces: [...s.mountedSurfaces], body: this.bodies.get(s.id) ?? '' };
+    if (!s || !this.visible(s, workspaceId)) return null;
+    return { ...this.withScope(s), mountedSurfaces: [...s.mountedSurfaces], body: this.bodies.get(s.id) ?? '' };
+  }
+
+  /** 管理端技能中心：只看平台内置，用户自加不进管理端 */
+  adminList(): Skill[] {
+    return this.list().filter((s) => !s.ownerWorkspaceId);
+  }
+
+  /** 用户在自己工作台新增技能（与音色/数字人同定位） */
+  createWorkspaceSkill(workspaceId: string, input: { name: string; description?: string; body?: string; enabled?: boolean; surfaces?: string[] }): Skill {
+    const name = String(input.name ?? '').trim().slice(0, 80);
+    if (!name) throw new BadRequestException('技能名称不能为空');
+    const id = `ws-${sha(`${workspaceId}:${name}:${Date.now()}:${Math.random()}`)}`;
+    const surfaces = (input.surfaces ?? ['writing']).filter(isSkillSurface);
+    const skill: Skill = {
+      id,
+      name,
+      description: String(input.description ?? '').trim().slice(0, 1000),
+      source: 'local',
+      ownerWorkspaceId: workspaceId,
+      enabled: input.enabled !== false,
+      mountedSurfaces: [...surfaces],
+      installedAt: now(),
+    };
+    this.skills.set(id, skill);
+    this.bodies.set(id, String(input.body ?? '').slice(0, 524288));
+    for (const surface of surfaces) {
+      this.mountStore.set(`${id}::${surface}`, { skillId: id, surface, enabled: true });
+      this.persistMount(id, surface, true);
+    }
+    this.persist(skill);
+    return { ...this.withScope(skill), mountedSurfaces: [...surfaces], body: this.bodies.get(id) ?? '' };
   }
 
   /** 人工精选目录（curated 标记），与 GitHub 实时搜索区分。 */
@@ -565,8 +662,8 @@ export class SkillService implements OnModuleInit {
   /** 校验来源：repo 必须 owner/repo；ref/subdir 若写成 URL 也走白名单，禁止路径穿越。 */
   private validateInput(dto: InstallSkillDto) {
     if (dto.source !== 'github') throw new BadRequestException('仅支持 GitHub 来源');
-    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(dto.repo ?? '')) {
-      throw new BadRequestException('repo 必须是 owner/repo 格式');
+    if (!parseGithubRepo(dto.repo ?? '')) {
+      throw new BadRequestException('无法识别 GitHub 来源，请粘贴仓库链接或 owner/repo');
     }
     for (const field of [dto.ref, dto.subdir]) {
       if (!field) continue;
@@ -580,7 +677,7 @@ export class SkillService implements OnModuleInit {
   /** 保留原有模拟安装：不上网、不改变其它调用方行为。真实拉取走 installFromGithub。 */
   install(dto: InstallSkillDto): Skill {
     this.validateInput(dto);
-    const [owner, repo] = dto.repo.split('/');
+    const { owner, repo } = parseGithubRepo(dto.repo)!;
     const m = mockManifest(owner, repo, dto.subdir);
     const sub = dto.subdir?.replace(/[^A-Za-z0-9-]+/g, '-').toLowerCase();
     const id = `gh-${owner}-${repo}${sub ? `-${sub}` : ''}`.toLowerCase();
@@ -596,6 +693,7 @@ export class SkillService implements OnModuleInit {
       enabled: true,
       mountedSurfaces: [],
       sha256: m.sha256,
+      displayName: this.skills.get(id)?.displayName,
       installedAt: now(),
     };
     this.skills.set(id, skill);
@@ -633,12 +731,12 @@ export class SkillService implements OnModuleInit {
    * 失败返回 { ok:false, message }，不抛 500。安装后默认 enabled:false（用户自己启用）。
    */
   async installFromGithub(dto: InstallGithubDto): Promise<InstallGithubResult> {
-    const repoStr = (dto?.repo ?? '').trim();
-    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoStr)) {
-      return { ok: false, message: 'repo 必须是 owner/repo 格式' };
+    const parsed = parseGithubRepo(dto?.repo ?? '');
+    if (!parsed) {
+      return { ok: false, message: '无法识别 GitHub 来源，请粘贴仓库链接（如 https://github.com/owner/repo）或 owner/repo' };
     }
-    const ref = (dto.ref ?? '').trim();
-    const subdir = (dto.subdir ?? '').trim();
+    const ref = (dto.ref ?? '').trim() || parsed.ref || '';
+    const subdir = (dto.subdir ?? '').trim() || parsed.subdir || '';
     for (const field of [ref, subdir]) {
       if (!field) continue;
       if (field.includes('..') || field.startsWith('/')) {
@@ -646,7 +744,7 @@ export class SkillService implements OnModuleInit {
       }
     }
 
-    const [owner, repo] = repoStr.split('/');
+    const { owner, repo } = parsed;
     const cleanSub = subdir.replace(/^\/+|\/+$/g, '');
     // 顺序：{ref||main} → {ref||master} → 指定 subdir → 仓库根目录
     const refs = ref ? [ref, ref === 'main' ? 'master' : 'main'] : ['main', 'master'];
@@ -700,6 +798,7 @@ export class SkillService implements OnModuleInit {
       enabled: false, // 「灵活选用」：装完不自动生效
       mountedSurfaces: [],
       sha256: digest,
+      displayName: this.skills.get(id)?.displayName,
       installedAt: now(),
       manifestPath: manifest.path,
     };
@@ -719,17 +818,46 @@ export class SkillService implements OnModuleInit {
 
   // ───────────────────────────── 状态变更 ─────────────────────────────
 
-  setEnabled(id: string, enabled: boolean): Skill | null {
+  /** 改显示名：只动 display_name，id 与原始 name 标识不变；空 = 恢复原始名。 */
+  rename(id: string, displayName?: string, ownerWs?: string): Skill | null {
     const s = this.skills.get(id);
-    if (!s) return null;
+    if (!s || !this.writable(s, ownerWs)) return null;
+    const next = String(displayName ?? '').trim().slice(0, 80);
+    s.displayName = next || undefined;
+    this.persist(s);
+    return { ...s, mountedSurfaces: [...s.mountedSurfaces] };
+  }
+
+  /** 详情/编辑保存：显示名、描述、正文可改；id 与原始 name 标识不变。 */
+  update(id: string, patch: { displayName?: string; description?: string; body?: string; name?: string; surfaces?: string[]; enabled?: boolean }, ownerWs?: string): Skill | null {
+    const s = this.skills.get(id);
+    if (!s || !this.writable(s, ownerWs)) return null;
+    if (patch.name !== undefined && s.ownerWorkspaceId) s.name = String(patch.name).trim().slice(0, 80) || s.name;
+    if (patch.enabled !== undefined) s.enabled = !!patch.enabled;
+    if (patch.surfaces !== undefined) {
+      const surfaces = patch.surfaces.filter(isSkillSurface);
+      for (const [key, m] of this.mountStore) if (m.skillId === id) { this.mountStore.delete(key); this.persistMount(id, m.surface, false); }
+      s.mountedSurfaces = [...surfaces];
+      for (const surface of surfaces) { this.mountStore.set(`${id}::${surface}`, { skillId: id, surface, enabled: true }); this.persistMount(id, surface, true); }
+    }
+    if (patch.displayName !== undefined) s.displayName = String(patch.displayName).trim().slice(0, 80) || undefined;
+    if (patch.description !== undefined) s.description = String(patch.description).trim().slice(0, 1000);
+    if (patch.body !== undefined) this.bodies.set(id, String(patch.body).slice(0, 524288));
+    this.persist(s);
+    return { ...s, mountedSurfaces: [...s.mountedSurfaces], body: this.bodies.get(id) ?? '' };
+  }
+
+  setEnabled(id: string, enabled: boolean, ownerWs?: string): Skill | null {
+    const s = this.skills.get(id);
+    if (!s || !this.writable(s, ownerWs)) return null;
     s.enabled = !!enabled;
     this.persist(s);
     return { ...s, mountedSurfaces: [...s.mountedSurfaces] };
   }
 
-  remove(id: string): Skill | null {
+  remove(id: string, ownerWs?: string): Skill | null {
     const s = this.skills.get(id);
-    if (!s) return null;
+    if (!s || !this.writable(s, ownerWs)) return null;
     this.skills.delete(id);
     this.bodies.delete(id);
     for (const [key, m] of this.mountStore) if (m.skillId === id) this.mountStore.delete(key);
@@ -742,9 +870,9 @@ export class SkillService implements OnModuleInit {
     return { ...s, mountedSurfaces: [...s.mountedSurfaces] };
   }
 
-  setMount(id: string, surface: SkillSurface, enabled: boolean): Skill | null {
+  setMount(id: string, surface: SkillSurface, enabled: boolean, ownerWs?: string): Skill | null {
     const s = this.skills.get(id);
-    if (!s) return null;
+    if (!s || !this.writable(s, ownerWs)) return null;
     if (!isSkillSurface(surface)) throw new BadRequestException(`未知环节：${surface}`);
     const key = `${id}::${surface}`;
     if (enabled) this.mountStore.set(key, { skillId: id, surface, enabled: true });
@@ -833,16 +961,16 @@ export class SkillService implements OnModuleInit {
   }
 
   /** 渐进披露第一步：只给 name + description，不注入正文。global 对所有环节生效。 */
-  context(surface?: string): SkillContextItem[] {
+  context(surface?: string, workspaceId = ''): SkillContextItem[] {
     const out: SkillContextItem[] = [];
     const seen = new Set<string>();
     for (const m of this.mountStore.values()) {
       if (!m.enabled) continue;
       if (surface && m.surface !== surface && m.surface !== 'global') continue;
       const s = this.skills.get(m.skillId);
-      if (!s || !s.enabled || seen.has(s.id)) continue;
+      if (!s || !s.enabled || seen.has(s.id) || !this.visible(s, workspaceId)) continue;
       seen.add(s.id);
-      out.push({ name: s.name, description: s.description });
+      out.push({ name: s.displayName || s.name, description: s.description });
     }
     return out;
   }

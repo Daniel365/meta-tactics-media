@@ -16,6 +16,8 @@ export interface GenerateOptions {
   avoid?: string[];
   /** 用户在成稿页显式勾选的技能 id：命中即注入正文（渐进披露第二层） */
   skills?: string[];
+  /** 用户在成稿页显式选的文本模型 key；空 = 走 writing 路由 */
+  model?: string;
   ip?: string;
   track?: string;
 }
@@ -78,9 +80,9 @@ export class AiService {
    * 1) 环节已挂载的技能只给 name+description（渐进披露，省 token）；
    * 2) 用户在页面上显式勾选的技能给全文（SKILL.md body），真正按它的方法改稿。
    */
-  skillSystem(surface: SkillSurface | string, picked: string[] = []): string {
+  skillSystem(surface: SkillSurface | string, picked: string[] = [], workspaceId = ''): string {
     try {
-      return this.skills.injectPreview(surface, picked);
+      return this.skills.injectPreview(surface, picked, workspaceId);
     } catch {
       return '';
     }
@@ -103,7 +105,7 @@ export class AiService {
   ): Promise<string> {
     // 技能注入由路由键的能力声明决定，不再靠 isSkillSurface() 静默兜底
     if (ROUTE_KEY_SPEC[routeKey]?.skillInjected !== false) {
-      system += this.skillSystem(routeKey as SkillSurface, picked);
+      system += this.skillSystem(routeKey as SkillSurface, picked, workspaceId);
     }
     const out = await this.registry.chat({
       routeKey,
@@ -180,7 +182,7 @@ export class AiService {
     surface: SkillSurface = 'writing',
     workspaceId = '',
   ): Promise<{ title: string; body: string; changelog: string[] }> {
-    const live = await this.chat(this.promptFor(opts), undefined, surface, opts.skills ?? [], workspaceId);
+    const live = await this.chat(this.promptFor(opts), undefined, surface, opts.skills ?? [], workspaceId, opts.model ?? '');
     if (live) {
       const [first, ...rest] = live.split(/\n{2,}/);
       return { title: (first || '').replace(/^#+\s*/, '').slice(0, 40), body: rest.join('\n\n') || live, changelog: ['模型直出'] };
@@ -278,8 +280,8 @@ export class AiService {
     };
   }
 
-  async variants(opts: GenerateOptions) {
-    const base = await this.write(opts, 'writing');
+  async variants(opts: GenerateOptions, workspaceId = '') {
+    const base = await this.write(opts, 'writing', workspaceId);
     const cuts = ['从反常识切入', '从个人经历切入', '从具体数字切入'];
     return cuts.map((cut, i) => ({
       label: `版本 ${i + 1} · ${cut}`,

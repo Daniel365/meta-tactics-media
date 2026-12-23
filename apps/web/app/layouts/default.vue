@@ -144,6 +144,7 @@ const STAGE_MAP: Record<string, string> = {
   '/styles': 'IP 风格',
   '/production': '成片',
   '/plugins': '插件中心',
+  '/skills': '技能中心',
   '/distribute': '发布',
 };
 const title = computed(() => STAGE_MAP[route.path] ?? '今天从哪开始');

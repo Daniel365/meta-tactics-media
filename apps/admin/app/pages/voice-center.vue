@@ -2,8 +2,11 @@
 import { Pause, Play, Plus, RefreshCw } from 'lucide-vue-next'
 import { fmtDate, num } from '~/utils/format'
 import {
+  optionLabel,
   VOICE_ENABLED_OPTIONS,
+  VOICE_ENGINE_OPTIONS,
   VOICE_GENDER_OPTIONS,
+  VOICE_LOCALE_OPTIONS,
   VOICE_SOURCE_OPTIONS,
 } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -38,8 +41,10 @@ const genderCounts = computed(() => ({
 }))
 const genderFilterOptions = computed(() => [
   { value: '', label: `全部（${genderCounts.value.all}）` },
-  { value: 'male', label: `男声（${genderCounts.value.male}）` },
-  { value: 'female', label: `女声（${genderCounts.value.female}）` },
+  ...(['male', 'female'] as const).map((g) => ({
+    value: g,
+    label: `${optionLabel(VOICE_GENDER_OPTIONS, g)}（${genderCounts.value[g]}）`,
+  })),
 ])
 const filteredVoices = computed(() =>
   genderFilter.value
@@ -268,9 +273,9 @@ async function remove(row: Row) {
           @retry="load"
         />
         <div v-if="!loading && !error && voices.length && !filteredVoices.length" class="grid justify-items-center gap-2 py-10 text-center">
-          <p class="text-sm font-medium">{{ genderFilter === 'male' ? '暂无男声音色' : '暂无女声音色' }}</p>
+          <p class="text-sm font-medium">暂无{{ optionLabel(VOICE_GENDER_OPTIONS, genderFilter) }}音色</p>
           <p class="max-w-md text-[13px] text-muted-foreground">
-            当前没有标注为{{ genderFilter === 'male' ? '男声' : '女声' }}的全局音色；未标注性别的音色不会算进来，可切回「全部」查看，或新增音色时选择性别。
+            当前没有标注为{{ optionLabel(VOICE_GENDER_OPTIONS, genderFilter) }}的全局音色；未标注性别的音色不会算进来，可切回「全部」查看，或新增音色时选择性别。
           </p>
           <Button variant="outline" size="sm" @click="genderFilter = ''">查看全部音色</Button>
         </div>
@@ -290,7 +295,7 @@ async function remove(row: Row) {
                 <p v-if="v.description" class="text-[12px] text-muted-foreground">{{ v.description }}</p>
               </TableCell>
               <TableCell><OptionLabel :options="VOICE_GENDER_OPTIONS" :value="normalizeGender(v.gender)" fallback="未标注" /></TableCell>
-              <TableCell class="text-muted-foreground">{{ v.locale }} · {{ v.engine }}</TableCell>
+              <TableCell class="text-muted-foreground"><OptionLabel :options="VOICE_LOCALE_OPTIONS" :value="v.locale" /> · <OptionLabel :options="VOICE_ENGINE_OPTIONS" :value="v.engine" /></TableCell>
               <TableCell><OptionLabel :options="VOICE_SOURCE_OPTIONS" :value="v.source" badge /></TableCell>
               <TableCell>{{ v.sort_order }}</TableCell>
               <TableCell><OptionLabel :options="VOICE_ENABLED_OPTIONS" :value="v.enabled ? '1' : '0'" badge /></TableCell>

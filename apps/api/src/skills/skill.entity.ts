@@ -28,7 +28,13 @@ export const isSkillSurface = (v: unknown): v is SkillSurface =>
 
 export interface Skill {
   id: string;
+  /** 原始标识名（SKILL.md frontmatter name），改名不改它 */
   name: string;
+  /** 管理员自定义显示名；空 = 显示原始 name */
+  displayName?: string;
+  /** 空 = 平台内置（管理端提供）；非空 = 该工作台用户自加，隔离可见 */
+  ownerWorkspaceId?: string;
+  scope?: 'platform' | 'workspace';
   description: string;
   source: SkillSource;
   owner?: string;

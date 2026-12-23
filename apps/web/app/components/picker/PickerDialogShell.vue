@@ -77,7 +77,7 @@
           </Button>
         </div>
         <p v-else-if="total" class="pt-0.5 text-center text-[11px] text-muted-foreground">
-          已加载 {{ shown }} / {{ total }} · 点击卡片即选用
+          已加载 {{ shown }} / {{ total }} · {{ footerHint }}
         </p>
       </div>
     </div>
@@ -109,8 +109,11 @@ const props = withDefaults(
     emptyDescription: string;
     /** 触发选择框元素：面板锚定其正下方、宽度对齐；不传则居中 */
     anchor?: HTMLElement | null;
+    /** 面板最小宽度（选择框较窄时如页头技能按钮，面板可比选择框宽，左缘仍对齐并钳制在视口内） */
+    minWidth?: number;
+    footerHint?: string;
   }>(),
-  { description: '', anchor: null },
+  { description: '', anchor: null, minWidth: 0, footerHint: '点击卡片即选用' },
 );
 
 const emit = defineEmits<{
@@ -141,7 +144,7 @@ const updatePosition = () => {
     return;
   }
   const rect = anchor.getBoundingClientRect();
-  const width = Math.min(rect.width, vw - 16);
+  const width = Math.min(Math.max(rect.width, props.minWidth || 0), vw - 16);
   const left = Math.min(Math.max(8, rect.left), Math.max(8, vw - width - 8));
   const below = vh - rect.bottom - 12;
   const above = rect.top - 12;

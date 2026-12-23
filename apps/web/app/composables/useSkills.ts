@@ -1,4 +1,4 @@
-/** 技能市场：列表/安装/启停/挂载/卸载/context 摘要 + GitHub 搜索。全局单例，与 workspace 无关。 */
+/** 技能：平台内置（管理端提供）+ 本工作台自加，隔离可见/可写，同音色/数字人定位。 */
 export type SkillSource = 'builtin' | 'github' | 'local';
 
 /** 全链路 9 个挂载环节，与后端 skill.entity.ts 的 SKILL_SURFACES 保持一致 */
@@ -36,6 +36,9 @@ export const STAGE_SURFACES = SKILL_SURFACES.filter((s) => s !== 'global') as Sk
 export interface SkillItem {
   id: string;
   name: string;
+  displayName?: string;
+  ownerWorkspaceId?: string;
+  scope?: 'platform' | 'workspace';
   description: string;
   source: SkillSource;
   owner?: string;
@@ -161,8 +164,19 @@ export const importFilePrecheck = (files: File[]): string | null => {
 export const useSkills = () => {
   const api = useApi();
 
-  const list = (surface?: SkillSurface | string) =>
-    api.get<{ skills: SkillItem[] }>(`/skills${surface ? `?surface=${encodeURIComponent(surface)}` : ''}`);
+  const list = (surface?: SkillSurface | string, workspaceId?: string) => {
+    const qs = new URLSearchParams();
+    if (surface) qs.set('surface', surface);
+    if (workspaceId) qs.set('workspace_id', workspaceId);
+    const suffix = qs.toString();
+    return api.get<{ skills: SkillItem[] }>(`/skills${suffix ? `?${suffix}` : ''}`);
+  };
+  const createMine = (body: Record<string, any>) => api.post<{ skill: SkillItem }>('/skills/mine', body);
+  const updateMine = (id: string, body: Record<string, any>) => api.post<{ skill: SkillItem | null }>(`/skills/mine/${id}/update`, body);
+  const setMineEnabled = (id: string, enabled: boolean, workspaceId: string) =>
+    api.post<{ skill: SkillItem | null }>(`/skills/mine/${id}/${enabled ? 'enable' : 'disable'}`, { workspace_id: workspaceId });
+  const removeMine = (id: string, workspaceId: string) =>
+    api.del<{ skill: SkillItem | null }>(`/skills/mine/${id}?workspace_id=${encodeURIComponent(workspaceId)}`);
   const market = () => api.get<{ items: MarketSkill[] }>('/skills/market');
   const mounts = () => api.get<{ mounts: SkillMount[] }>('/skills/mounts');
   const context = (surface: SkillSurface | string) =>
@@ -219,6 +233,10 @@ export const useSkills = () => {
 
   return {
     list,
+    createMine,
+    updateMine,
+    setMineEnabled,
+    removeMine,
     market,
     mounts,
     context,

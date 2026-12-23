@@ -1,8 +1,8 @@
 <template>
   <!--
     模型选择下拉（统一封装，锚定选择框）：左侧供应商、右侧模型，点击模型卡片即选用。
-    供应商由分组派生：内置→即梦，本地引擎分组原名，自定义按 provider 拆分，
-    「字幕断句（文本）· X」还原为供应商 X + 文本徽标。搜索/用途筛选/已选与
+    供应商读结构化字段 providerSlug/providerLabel/origin（modelOptionGroups 产出），
+    不再从组名反解析；仅旧分组缺结构化字段时走组名兜底。搜索/用途筛选/已选与
     数字人、音色选择同一形态（PickerDialogShell）。
   -->
   <PickerDialogShell
@@ -80,7 +80,7 @@ import type { ModelOptionGroup } from '~/constants/catalog';
 
 const props = withDefaults(defineProps<{
   modelValue: boolean;
-  /** 模型分组（modelOptionGroups 产物）：组名即供应商来源，组件内派生左侧供应商列 */
+  /** 模型分组（modelOptionGroups 产物）：结构化 providerSlug/providerLabel 派生左侧供应商列 */
   groups: ModelOptionGroup[];
   selectedKey: string;
   title?: string;
@@ -112,20 +112,27 @@ interface PickerModel {
   searchText: string;
 }
 
-/** 分组 → 供应商：内置即梦 / 引擎分组 / 自定义按 provider / 字幕断句前缀还原 */
+/** 分组 → 供应商：结构化 providerSlug 分组，providerLabel 展示，origin 判自定义徽标 */
 const allItems = computed<PickerModel[]>(() => {
   const items: PickerModel[] = [];
   for (const g of props.groups) {
     for (const o of g.options) {
-      let providerLabel = g.label;
-      let isCustom = false;
-      if (g.label === '内置') providerLabel = '即梦';
-      else if (g.label === '自定义') { providerLabel = o.hint || '自建'; isCustom = true; }
-      else if (g.label.startsWith('字幕断句（文本）· ')) providerLabel = g.label.slice('字幕断句（文本）· '.length);
+      // 结构化字段优先；旧分组（无 providerSlug）才走组名兜底解析
+      let providerLabel = o.providerLabel || g.providerLabel || '';
+      let providerKey = o.providerSlug || g.providerSlug || '';
+      const origin = o.origin || g.origin || '';
+      if (!providerLabel) {
+        providerLabel = g.label;
+        if (g.label === '内置') providerLabel = '即梦';
+        else if (g.label === '自定义') providerLabel = o.hint || '自建';
+        else if (g.label.startsWith('字幕断句（文本）· ')) providerLabel = g.label.slice('字幕断句（文本）· '.length);
+      }
+      if (!providerKey) providerKey = providerLabel;
+      const isCustom = origin ? !['platform', 'template'].includes(origin) : g.label === '自定义';
       items.push({
         key: o.key,
         label: o.label,
-        providerKey: providerLabel,
+        providerKey,
         providerLabel,
         usage: o.usage,
         description: o.description,

@@ -302,6 +302,26 @@ export class ModelRegistry {
     };
   }
 
+  /** 显式指定模型的计费倍率（成稿页选模型）：与 multiplierFor 同口径，byok/bridge 为 0 */
+  multiplierForModel(modelKey: string, workspaceId = ''): {
+    multiplier: number;
+    mode: ModelMode | null;
+    modelKey: string;
+    valid: boolean;
+    reason?: string;
+  } {
+    const row = this.findModel(modelKey, workspaceId);
+    if (!row) return { multiplier: 1, mode: null, modelKey: '', valid: false, reason: `模型 ${modelKey} 不存在` };
+    if (!row.enabled) return { multiplier: 1, mode: row.mode, modelKey: row.key, valid: false, reason: `模型 ${row.label} 已停用` };
+    if ((row as any).kind && (row as any).kind !== 'text') {
+      return { multiplier: 1, mode: row.mode, modelKey: row.key, valid: false, reason: `模型 ${row.label} 不是文本模型` };
+    }
+    if (row.mode === 'byok' || row.mode === 'bridge') {
+      return { multiplier: 0, mode: row.mode, modelKey: row.key, valid: true };
+    }
+    return { multiplier: Number(row.credit_multiplier) || 1, mode: row.mode, modelKey: row.key, valid: true };
+  }
+
   /** 显式指定模型（对话内临时切换）：同样受能力约束 */
   resolveExplicit(modelKey: string, workspaceId = ''): ResolvedRoute {
     const row = this.findModel(modelKey, workspaceId);

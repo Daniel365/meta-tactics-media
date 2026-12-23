@@ -120,6 +120,84 @@ export const VOICE_ENABLED_OPTIONS: OptionItem[] = [
   { label: '已停用', value: '0', tone: 'secondary' },
 ]
 
+/** 全局音色语言（tts_voices.locale 自由填写，常见值映射，未知回退原值） */
+export const VOICE_LOCALE_OPTIONS: OptionItem[] = [
+  { label: '简体中文（中国大陆）', value: 'zh_CN' },
+  { label: '繁体中文（台湾）', value: 'zh_TW' },
+  { label: '繁体中文（香港）', value: 'zh_HK' },
+  { label: '英语（美国）', value: 'en_US' },
+  { label: '英语（英国）', value: 'en_GB' },
+  { label: '日语', value: 'ja_JP' },
+  { label: '韩语', value: 'ko_KR' },
+]
+
+/** 全局音色引擎（tts_voices.engine；当前只有 macOS say，未知回退原值） */
+export const VOICE_ENGINE_OPTIONS: OptionItem[] = [
+  { label: 'macOS say', value: 'say' },
+]
+
+/** 技能来源（后端 SkillSource：builtin / github / local） */
+export const SKILL_SOURCE_OPTIONS: OptionItem[] = [
+  { label: '平台内置', value: 'builtin', tone: 'secondary' },
+  { label: 'GitHub 安装', value: 'github', tone: 'outline' },
+  { label: '本地导入', value: 'local', tone: 'default' },
+]
+
+/** 技能挂载环节（后端 SKILL_SURFACES 全 9 环节；列表切换/注入预览/详情徽章共用） */
+export const SKILL_SURFACE_OPTIONS: OptionItem[] = [
+  { label: '选题', value: 'sources' },
+  { label: '成稿', value: 'writing' },
+  { label: '成片', value: 'production' },
+  { label: '封面', value: 'cover' },
+  { label: '一稿多吃', value: 'repurpose' },
+  { label: '发布复盘', value: 'publish' },
+  { label: '副驾', value: 'copilot' },
+  { label: '智能体规划', value: 'agentic' },
+  { label: '全局', value: 'global' },
+]
+
+/** 技能启停（enabled 以字符串值映射；详情状态展示用） */
+export const SKILL_ENABLED_OPTIONS: OptionItem[] = [
+  { label: '已启用', value: '1', tone: 'success' },
+  { label: '未启用', value: '0', tone: 'secondary' },
+]
+
+/** 技能导入预览候选状态（后端 ImportCandidate.status） */
+export const SKILL_IMPORT_STATUS_OPTIONS: OptionItem[] = [
+  { label: '可导入', value: 'ok', tone: 'success' },
+  { label: '冲突 · 将存副本', value: 'conflict', tone: 'warning' },
+  { label: '无效', value: 'invalid', tone: 'destructive' },
+]
+
+/** 技能导入提交结果（后端 import commit status） */
+export const SKILL_IMPORT_RESULT_OPTIONS: OptionItem[] = [
+  { label: '全部成功', value: 'ok', tone: 'success' },
+  { label: '部分成功', value: 'partial', tone: 'warning' },
+  { label: '失败', value: 'failed', tone: 'destructive' },
+]
+
+/** 数字人库别（gateway_assets.basic 派生：basic=基础库 / member=会员全库） */
+export const DIGITAL_HUMAN_TIER_OPTIONS: OptionItem[] = [
+  { label: '基础库', value: 'basic', tone: 'secondary' },
+  { label: '会员全库', value: 'member', tone: 'outline' },
+]
+
+/** 数字人驱动方式（capabilities/meta.drive_mode，未知回退原值） */
+export const DIGITAL_HUMAN_DRIVE_MODE_OPTIONS: OptionItem[] = [
+  { label: '形象合成 · 非真口型', value: 'local_composite' },
+  { label: '真口型驱动', value: 'lip_sync' },
+  { label: '真口型驱动', value: 'realtime' },
+  { label: '真口型驱动（MuseTalk）', value: 'musetalk_mlx' },
+]
+
+/** 数字人来源（gateway_assets.provider/source；自有网关说人话，第三方名回退原值） */
+export const DIGITAL_HUMAN_SOURCE_OPTIONS: OptionItem[] = [
+  { label: '元弈网关供给', value: 'meta-tactics-gateway' },
+  { label: '元弈网关供给', value: 'gateway' },
+  { label: '平台内置', value: 'builtin' },
+  { label: '平台内置数字人', value: 'builtin-digital-human' },
+]
+
 /**
  * 订单状态：后端 OrderStatus 状态机
  * pending -> paid -> refunding -> refunded/partial_refunded；pending -> closed/failed。
@@ -242,4 +320,52 @@ export const RISK_PUNISHMENT_STATUS_OPTIONS: OptionItem[] = [
 export const RISK_SOURCE_OPTIONS: OptionItem[] = [
   { label: '网关拉取', value: 'pull', tone: 'outline' },
   { label: 'Webhook 推送', value: 'webhook', tone: 'outline' },
+]
+
+/* ---- 供应商注册表四轴（与 contracts/provider.ts 同值，三端共用，勿改值只改 label） ---- */
+export const PROVIDER_ORIGIN_OPTIONS: OptionItem[] = [
+  { label: '平台供给', value: 'platform' },
+  { label: '内置供应商', value: 'template' },
+  { label: '自定义供应商', value: 'custom' },
+  { label: '自带 Key', value: 'byok' },
+  { label: '本地引擎', value: 'local_engine' },
+  { label: '插件提供', value: 'plugin' },
+]
+export const PROVIDER_AUTH_KIND_OPTIONS: OptionItem[] = [
+  { label: 'API Key', value: 'api_key' },
+  { label: '订阅登录', value: 'subscription' },
+  { label: '授权登录', value: 'oauth' },
+  { label: '无需凭证', value: 'none' },
+]
+export const PROVIDER_PROTOCOL_OPTIONS: OptionItem[] = [
+  { label: 'OpenAI 兼容（Chat）', value: 'openai_chat' },
+  { label: 'OpenAI Responses', value: 'openai_responses' },
+  { label: 'Anthropic 兼容', value: 'anthropic' },
+  { label: 'Gemini 兼容', value: 'gemini' },
+  { label: '火山方舟', value: 'volcengine' },
+  { label: '媒体 HTTP', value: 'media_http' },
+  { label: '本地引擎进程', value: 'local_cli' },
+]
+export const MODEL_CAPABILITY_OPTIONS: OptionItem[] = [
+  { label: '对话', value: 'chat' },
+  { label: '图像', value: 'image' },
+  { label: '视频', value: 'video' },
+  { label: '语音合成', value: 'tts' },
+  { label: '语音识别', value: 'stt' },
+  { label: '向量嵌入', value: 'embedding' },
+  { label: '重排序', value: 'rerank' },
+  { label: '决策', value: 'decision' },
+  { label: '数字人', value: 'digital_human' },
+  { label: '音色', value: 'voice' },
+]
+export const PROVIDER_TEMPLATE_CATEGORY_OPTIONS: OptionItem[] = [
+  { label: '模型厂商 API', value: 'vendor_api' },
+  { label: '中转聚合', value: 'relay' },
+  { label: '订阅登录', value: 'subscription' },
+  { label: '本地引擎', value: 'local' },
+  { label: '媒体专项', value: 'media' },
+]
+export const PROVIDER_INSTANCE_STATUS_OPTIONS: OptionItem[] = [
+  { label: '已启用', value: 'enabled', tone: 'success' },
+  { label: '已停用', value: 'disabled', tone: 'secondary' },
 ]

@@ -113,13 +113,12 @@
                 <span class="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-rose-500/15 text-[15px] font-semibold text-rose-600">{{ voiceLabel(form.voice).slice(0, 1) }}</span>
                 <span class="grid min-w-0 flex-1 gap-0.5">
                   <strong class="truncate text-[13.5px] font-semibold">{{ voiceLabel(form.voice) }}</strong>
-                  <small class="truncate text-[11px] text-muted-foreground">{{ selectedVoice?.description || '可先试听再选用' }}</small>
+                  <small class="truncate text-[11px] text-muted-foreground">{{ selectedVoice?.description || '点击选择音色' }}</small>
                 </span>
-                <Button size="sm" variant="ghost" type="button" @click.stop="toggleVoicePreview">{{ previewingVoice ? '停止试听' : '试听' }}</Button>
                 <ChevronDown class="h-4 w-4 shrink-0 text-muted-foreground transition-transform" :class="voicePickerOpen ? 'rotate-180' : ''" />
               </div>
             </Label>
-            <p class="text-[11px] leading-relaxed text-muted">本机 macOS say 合成语音；声音不可用时自动降级为静音并在结果里标注。试听为浏览器试听，与成片音色不完全一致，不扣积分。</p>
+            <p class="text-[11px] leading-relaxed text-muted">本机 macOS say 合成语音；声音不可用时自动降级为静音并在结果里标注。</p>
             <Label label="字幕">
               <Segmented
                 :model-value="form.visual === 'avatar' || form.subtitles ? 'on' : 'off'"
@@ -453,7 +452,7 @@ const tts = useTtsVoices();
 const selectedVoice = computed(() => tts.selectable.value.find((v) => v.key === form.voice));
 const voicePickerOpen = ref(false);
 const voiceFieldRef = ref<HTMLElement | null>(null);
-const pickVoice = (v: TtsVoice) => { form.voice = v.key; voiceTouched.value = true; stopVoicePreview(); };
+const pickVoice = (v: TtsVoice) => { form.voice = v.key; voiceTouched.value = true; };
 const voiceLabel = tts.voiceLabel;
 
 /** 表单默认值来自工作台有效场景（platform_config.scene.defaults）；URL ratio 预填仅在场景允许时生效 */
@@ -498,36 +497,6 @@ const subtitleOptions = computed(() => {
   ];
 });
 
-/**
- * 音色试听：后端 tts-voices 只有列表/默认/CRUD，没有试听合成接口，
- * 故用浏览器 speechSynthesis 念一句固定文案（不触发任何扣积分合成）。
- * 尽量按所选音色名匹配浏览器音色，匹配不到就用中文音色；与成片音色不完全一致（页面已标注）。
- */
-const VOICE_PREVIEW_TEXT = '你好，这是音色试听。欢迎使用元弈梦媒。';
-const previewingVoice = ref(false);
-const stopVoicePreview = () => {
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
-  previewingVoice.value = false;
-};
-const toggleVoicePreview = () => {
-  if (previewingVoice.value) { stopVoicePreview(); return; }
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    notify('当前浏览器不支持语音试听，可直接生成成片听实际音色。');
-    return;
-  }
-  window.speechSynthesis.cancel();
-  const utter = new SpeechSynthesisUtterance(VOICE_PREVIEW_TEXT);
-  utter.lang = 'zh-CN';
-  const baseName = String(form.voice ?? '').replace(/[（(].*$/, '').trim().toLowerCase();
-  const voices = window.speechSynthesis.getVoices();
-  utter.voice = voices.find((v) => baseName && v.name.toLowerCase().includes(baseName))
-    ?? voices.find((v) => v.lang?.toLowerCase().startsWith('zh'))
-    ?? null;
-  utter.onend = () => { previewingVoice.value = false; };
-  utter.onerror = () => { previewingVoice.value = false; };
-  previewingVoice.value = true;
-  window.speechSynthesis.speak(utter);
-};
 /** 用户手改后不再被规则覆盖 */
 const ratioTouched = ref(false);
 const resolutionTouched = ref(false);
@@ -976,5 +945,5 @@ onMounted(() => {
     if (jobs.value.some((j) => j.status === 'queued' || j.status === 'running')) void reload();
   }, 3000);
 });
-onUnmounted(() => { if (timer) clearInterval(timer); stopVoicePreview(); });
+onUnmounted(() => { if (timer) clearInterval(timer); });
 </script>

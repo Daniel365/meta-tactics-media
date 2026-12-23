@@ -194,6 +194,15 @@ export const NAV_TREE: NavNode[] = [
         keywords: ['音色', '音色管理', 'voices', 'tts', 'say'],
       },
       {
+        key: 'skills',
+        label: '技能中心',
+        path: '/skills',
+        icon: 'sparkles',
+        matchPrefix: true,
+        subtitle: '平台内置技能与我的技能，挂载到创作环节',
+        keywords: ['技能', '技能中心', '我的技能', 'skills', 'skill'],
+      },
+      {
         key: 'plugins',
         label: '插件中心',
         path: '/plugins',

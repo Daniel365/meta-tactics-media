@@ -1,97 +1,70 @@
 <template>
-  <!-- variant=button：PageHeader 入口按钮 + 抽屉 -->
-  <template v-if="variant === 'button'">
-    <Button size="sm" variant="outline" data-skill-quick-open @click="drawerOpen = true">
-      <Sparkles class="h-3.5 w-3.5" />
-      {{ label || '技能' }}
-      <span class="font-mono text-[10.5px] opacity-70">{{ selectedIds.length }}/{{ skills.length }}</span>
-    </Button>
-
-    <SideDrawer
-      v-model="drawerOpen"
-      :size="size"
-      :title="drawerTitle"
-      description="勾选即挂载：这一步生成时会按这些技能的写法来做，不额外扣积分。"
-    >
-      <div data-skill-quick-picker class="grid gap-2">
-        <div v-if="!loading && skills.length" class="flex items-center justify-between text-[11.5px] text-muted-foreground">
-          <span data-skill-quick-count>已选 {{ selectedIds.length }} / 共 {{ skills.length }}</span>
-          <span class="flex items-center gap-2.5">
-            <button type="button" class="text-accent hover:underline" @click="selectAll">全选</button>
-            <button type="button" class="text-accent hover:underline" @click="clearAll">清空</button>
-          </span>
-        </div>
-
-        <div v-if="loading" class="space-y-2">
-          <div v-for="i in 3" :key="i" class="h-11 animate-pulse rounded-md border border-border bg-secondary/40" />
-        </div>
-
-        <div v-else-if="!skills.length" class="rounded-md border border-dashed border-border px-3 py-8 text-center">
-          <p class="text-[12.5px] text-muted-foreground">{{ surfaceLabel }} 环节还没有挂载任何已启用技能。</p>
-          <p class="mt-2 text-[12.5px] text-muted-foreground">请联系管理员在后台「技能中心」启用或安装。</p>
-        </div>
-
-        <!-- ChipGroup 不支持 per-chip 属性透传：每个 skill 单独一个 ChipGroup，外层 wrapper 挂 data-skill-id / data-skill-enabled -->
-        <div v-else class="flex flex-wrap gap-1.5" data-skill-list>
-          <div
-            v-for="s in skills"
-            :key="s.id"
-            :data-skill-id="s.id"
-            :data-skill-enabled="s.enabled ? '1' : '0'"
-          >
-            <ChipGroup
-              multiple
-              :model-value="selectedIds"
-              :options="[{ key: s.id, label: s.name, hint: s.description }]"
-              :aria-label="`技能 ${s.name}`"
-              @update:model-value="onChipsChange"
-            />
-          </div>
-        </div>
-      </div>
-
-      <template #footer>
-        <Button size="sm" variant="secondary" @click="drawerOpen = false">完成</Button>
-      </template>
-    </SideDrawer>
-  </template>
-
-  <!-- variant=inline：直接铺在页面里（如 writing「更多改稿选项」内部） -->
-  <div v-else class="grid gap-1.5" data-skill-inline>
+  <!--
+    技能选择（参考模型选择）：选择框 + 锚定其下方的下拉面板（SkillPickerDialog，
+    左来源右技能、搜索/筛选、点击卡片勾选多选）。variant=button 为页头紧凑框，
+    variant=inline 为页面内整宽框；两者同一选择形态，不再用抽屉/平铺 chips。
+  -->
+  <div v-if="variant === 'inline'" class="grid gap-1.5" data-skill-inline>
     <div class="flex flex-wrap items-center gap-2 text-[12px] text-muted">
       {{ label || '技能' }}
       <span class="font-mono text-[10.5px] opacity-70">{{ selectedIds.length }}/{{ skills.length }}</span>
     </div>
-
-    <div v-if="loading" class="space-y-2">
-      <div v-for="i in 2" :key="i" class="h-6 animate-pulse rounded-md border border-border bg-secondary/40" />
-    </div>
-
-    <div v-else-if="!skills.length" class="text-[11.5px] text-muted">
-      {{ surfaceLabel }} 环节还没有可用技能，请联系管理员在后台「技能中心」启用或安装。
-    </div>
-
-    <div v-else class="flex flex-wrap gap-1.5" data-skill-list>
-      <div
-        v-for="s in skills"
-        :key="s.id"
-        :data-skill-id="s.id"
-        :data-skill-enabled="s.enabled ? '1' : '0'"
-      >
-        <ChipGroup
-          multiple
-          :model-value="selectedIds"
-          :options="[{ key: s.id, label: s.name, hint: s.description }]"
-          :aria-label="`技能 ${s.name}`"
-          @update:model-value="onChipsChange"
-        />
-      </div>
+    <div
+      ref="fieldRef"
+      class="flex cursor-pointer items-center gap-3 rounded-[12px] border border-border p-2.5 transition-colors hover:border-primary/50"
+      :class="open ? 'border-primary/60 ring-2 ring-primary/20' : ''"
+      role="button"
+      tabindex="0"
+      aria-haspopup="dialog"
+      :aria-expanded="open"
+      data-skill-picker-field
+      @click="open = !open"
+      @keydown.enter.prevent="open = !open"
+      @keydown.space.prevent="open = !open"
+    >
+      <span class="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] bg-primary/10 text-primary"><Sparkles class="h-4 w-4" /></span>
+      <span class="grid min-w-0 flex-1 gap-0.5">
+        <strong class="truncate text-[13.5px] font-semibold">{{ summaryTitle }}</strong>
+        <small class="truncate text-[11px] text-muted-foreground">{{ summaryHint }}</small>
+      </span>
+      <ChevronDown class="h-4 w-4 shrink-0 text-muted-foreground transition-transform" :class="open ? 'rotate-180' : ''" />
     </div>
   </div>
+
+  <div
+    v-else
+    ref="fieldRef"
+    class="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[10px] border border-border bg-background px-3 text-[12.5px] transition-colors hover:border-primary/50"
+    :class="open ? 'border-primary/60 ring-2 ring-primary/20' : ''"
+    role="button"
+    tabindex="0"
+    aria-haspopup="dialog"
+    :aria-expanded="open"
+    data-skill-quick-open
+    @click="open = !open"
+    @keydown.enter.prevent="open = !open"
+    @keydown.space.prevent="open = !open"
+  >
+    <Sparkles class="h-3.5 w-3.5" />
+    {{ label || '技能' }}
+    <span class="font-mono text-[10.5px] opacity-70">{{ selectedIds.length }}/{{ skills.length }}</span>
+    <ChevronDown class="h-3.5 w-3.5 text-muted-foreground transition-transform" :class="open ? 'rotate-180' : ''" />
+  </div>
+
+  <SkillPickerDialog
+    v-model="open"
+    :skills="skills"
+    :selected-ids="selectedIds"
+    :title="`${surfaceLabel}环节技能（已选 ${selectedIds.length} / 共 ${skills.length} 个）`"
+    :anchor="fieldRef"
+    @update:selected-ids="selectedIds = $event"
+    @select-all="selectAll"
+    @clear-all="clearAll"
+  />
 </template>
 
 <script setup lang="ts">
-import { Sparkles } from 'lucide-vue-next';
+import { ChevronDown, Sparkles } from 'lucide-vue-next';
 import { SURFACE_LABEL, type SkillItem, type SkillSurface } from '~/composables/useSkills';
 
 const props = withDefaults(
@@ -119,13 +92,30 @@ const selectedIds = computed<string[]>({
 });
 
 const api = useSkills();
-const drawerOpen = ref(false);
+const open = ref(false);
+const fieldRef = ref<HTMLElement | null>(null);
 const loading = ref(false);
 const skills = ref<SkillItem[]>([]);
 const initialized = ref(false);
 
 const surfaceLabel = computed(() => SURFACE_LABEL[props.surface] ?? props.surface);
-const drawerTitle = computed(() => `${surfaceLabel.value} 环节技能`);
+const selectedNames = computed(() =>
+  selectedIds.value
+    .map((id) => skills.value.find((s) => s.id === id))
+    .filter(Boolean)
+    .map((s) => (s as SkillItem).displayName || (s as SkillItem).name),
+);
+const summaryTitle = computed(() => {
+  if (loading.value) return '技能加载中…';
+  if (!skills.value.length) return `${surfaceLabel.value}环节还没有可用技能`;
+  if (!selectedNames.value.length) return '未挂载技能';
+  return selectedNames.value.slice(0, 3).join('、') + (selectedNames.value.length > 3 ? ` 等 ${selectedNames.value.length} 个` : '');
+});
+const summaryHint = computed(() =>
+  skills.value.length
+    ? '点击选择框从下拉里勾选，勾选即挂载'
+    : '请联系管理员在后台「技能中心」启用或安装',
+);
 
 async function load() {
   loading.value = true;
@@ -166,8 +156,5 @@ function selectAll() {
 }
 function clearAll() {
   selectedIds.value = [];
-}
-function onChipsChange(v: string | string[]) {
-  selectedIds.value = Array.isArray(v) ? v : v ? [v] : [];
 }
 </script>

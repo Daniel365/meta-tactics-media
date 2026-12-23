@@ -81,22 +81,18 @@
                     <span class="text-[10.5px] opacity-70">已挂载 {{ activeSkills.length }}/{{ writingSkills.length }}</span>
                   </div>
                   <p class="text-[11.5px] leading-relaxed text-muted">勾选即挂载：生成时会按这些技能的写法来写，不额外扣积分，消耗按下方显示的本次消耗计。</p>
-                  <ChipGroup
-                    v-if="writingSkills.length"
-                    v-model="activeSkills"
-                    multiple
-                    :options="writingSkills.map((s) => ({ key: s.id, label: s.name, hint: s.description }))"
-                    aria-label="改稿技能"
-                  />
-                  <p v-else class="text-[11.5px] text-muted">
-                    成稿环节还没有可用技能，请联系管理员在后台「技能中心」启用或安装。
-                  </p>
+                  <SkillSelector v-model:skills="activeSkills" surface="writing" variant="inline" label="改稿技能" :no-default="true" />
                 </div>
                 <label class="flex items-center gap-1.5 text-[12px]"><input v-model="useIp" type="checkbox" class="accent-[var(--accent)]" @change="useIpTouched = true" />结合个人 IP 素材 · {{ useIp ? '已启用' : '未启用' }}</label>
                 <Label label="换案例（可选）"><Input v-model="swapCase" placeholder="例如：把健身案例换成职场案例" smart target-id="writing.swapCase" field-hint="换案例要求" ai-mode="polish" /></Label>
                 <Label label="指定规避词"><Input v-model="avoid" placeholder="逗号或换行分隔，可选" smart target-id="writing.avoid" :supports-ai="false" field-hint="规避词表" @input="avoidTouched = true" /></Label>
               </div>
             </details>
+            <Label label="模型">
+              <!-- 成稿模型选择：文本模型下拉（左供应商右模型），不选跟随成稿默认路由 -->
+              <ModelPickerField :groups="writingModelGroups" :selected-key="writingModel" title="选择成稿模型" description="左侧选供应商，点击模型卡片即选用；选「跟随成稿默认路由」则按后台模型路由走。" @select="pickWritingModel" />
+              <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">只列文本模型；自带 Key / 本机桥接模型不扣平台积分，报价随所选模型实时重算（后端核对）。</p>
+            </Label>
             <Label label="补充修改要求（可选）"><Textarea v-model="extra" rows="3" maxlength="2000" placeholder="还有别的想强调的点" smart target-id="writing.extra" field-hint="补充修改要求" ai-mode="polish" /></Label>
             <div v-if="durationConflict && conflictPromptOpen" class="grid gap-2 rounded-[10px] border border-warning/50 bg-warning/10 px-3 py-2.5" role="alert" data-duration-conflict>
               <p class="text-[12px] leading-relaxed">
@@ -320,6 +316,35 @@ const skillApi = useSkills();
 const writingSkills = ref<SkillItem[]>([]);
 /** 勾选的技能 id，随请求以 skills[] 传给后端注入 SKILL.md 正文；页头 SkillSelector 与正文 ChipGroup 共用这一份状态 */
 const activeSkills = ref<string[]>([]);
+/** 成稿模型：'' = 跟随成稿默认路由；选了则随请求传 model，后端按该模型生成并计费 */
+const writingModel = ref('');
+const modelsApi = useModels();
+const writingModelGroups = computed(() => {
+  const groupLabel = new Map(modelsApi.groups.value.map((g) => [g.key, g.label]));
+  const byProvider = new Map<string, { label: string; options: any[] }>();
+  const push = (label: string, option: any) => {
+    const g = byProvider.get(label) ?? { label, options: [] };
+    g.options.push(option);
+    byProvider.set(label, g);
+  };
+  push('默认', { key: '', label: '跟随成稿默认路由', usage: 'text', description: '按后台模型路由的成稿环节配置' });
+  for (const m of modelsApi.modelsOfKind('text', writingModel.value)) {
+    const provider = (m.group_key && groupLabel.get(m.group_key)) || m.provider || MODE_LABEL[m.mode] || '文本模型';
+    push(provider, {
+      key: m.key,
+      label: m.label,
+      usage: 'text',
+      hint: provider,
+      description: `${MODE_LABEL[m.mode] ?? m.mode}${m.enabled ? '' : ' · 已停用'}`,
+    });
+  }
+  return [...byProvider.values()];
+});
+const pickWritingModel = (key: string) => { writingModel.value = key; };
+const loadWritingModels = async () => {
+  const ws = await ensureWorkspace().catch(() => null);
+  await modelsApi.load(ws?.id ?? '').catch(() => {});
+};
 const loadSkills = async () => {
   try {
     writingSkills.value = ((await skillApi.list('writing')).skills ?? []).filter((s) => s.enabled);
@@ -406,7 +431,7 @@ const draftFields = () => ({
   mode: mode.value, sourceMode: sourceMode.value, pickedContent: pickedContent.value,
   draftText: draftText.value, topic: topic.value, goal: goal.value, length: length.value,
   extra: extra.value, swapCase: swapCase.value, avoid: avoid.value, useIp: useIp.value,
-  activeSkills: activeSkills.value,
+  activeSkills: activeSkills.value, writingModel: writingModel.value,
 });
 const fmtDraftTime = (t: number) =>
   new Date(t).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
@@ -462,6 +487,7 @@ const applyDraft = (d: any, savedAt: number) => {
   if (typeof d.avoid === 'string' && d.avoid) { avoid.value = d.avoid; avoidTouched.value = true; }
   if (typeof d.useIp === 'boolean') { useIp.value = d.useIp; useIpTouched.value = true; }
   if (Array.isArray(d.activeSkills) && d.activeSkills.length) activeSkills.value = d.activeSkills;
+  if (typeof d.writingModel === 'string') writingModel.value = d.writingModel;
   draftRestored.value = true;
   if (savedAt) {
     localDraftSavedAt = savedAt;
@@ -518,7 +544,7 @@ const restoreRemoteDraft = async () => {
   }
 };
 
-watch([mode, sourceMode, pickedContent, draftText, topic, goal, length, extra, swapCase, avoid, useIp, activeSkills], () => {
+watch([mode, sourceMode, pickedContent, draftText, topic, goal, length, extra, swapCase, avoid, useIp, activeSkills, writingModel], () => {
   topicError.value = '';
   draftError.value = '';
   if (!draftHydrated) { draftDirtyBeforeHydrate = true; return; }
@@ -727,6 +753,7 @@ const payload = (variants = false) => ({
   use_ip: useIp.value,
   avoid: avoid.value.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean),
   skills: activeSkills.value,
+  model: writingModel.value || undefined,
   // 只传选择意图；预估价仅供后端核对，实际扣费后端重算
   expected_credits: variants ? variantQuote.value?.credits : cart.total.value ?? undefined,
   idempotency_key: crypto.randomUUID(),
@@ -1146,12 +1173,13 @@ const loadRouteSource = async () => {
   }
 };
 
-watch([mode, goal, length, useIp, swapCase, avoid, extra, pickedContent, draftText, activeSkills], refreshQuote);
+watch([mode, goal, length, useIp, swapCase, avoid, extra, pickedContent, draftText, activeSkills, writingModel], refreshQuote);
 watch(() => workspace.value?.id, async () => {
   if (!draftRestored.value) restoreDraft();
   await restoreRemoteDraft();
   try { await loadWorkspaceSettings(workspace.value?.id); } catch { /* 规则加载失败时用默认值 */ }
   await loadSkills();
+  await loadWritingModels();
   await loadContents();
   await refreshQuote();
   await resumeRunningJob();
@@ -1164,6 +1192,7 @@ onMounted(async () => {
   await loadContents();
   await loadRouteSource();
   await loadSkills();
+  await loadWritingModels();
   await refreshQuote();
   await resumeRunningJob();
 });

@@ -1170,6 +1170,10 @@ export interface CustomModelDef {
   provider: string;
   /** 本地引擎分组展示名（Codex CLI / OpenCode / CodeBuddy Code …）；工作台自建模型不带 */
   group?: string;
+  /** 结构化来源轴（与网关注册表同值）：platform/template/custom/byok/local_engine/plugin */
+  origin?: string;
+  /** 结构化供应商 slug（注册表实例 slug；弹窗左列按它分组，不再解析组名） */
+  providerSlug?: string;
   capabilities: CustomModelCapabilities;
   builtin: false;
   created_at: string;
@@ -1272,15 +1276,26 @@ export function resolveModelDef(key: string, custom: readonly CustomModelDef[] =
 export interface ModelOptionItem {
   key: string;
   label: string;
-  /** 仅「自定义」组用：来源提示（provider / 自建） */
+  /** 仅「自定义」组用：来源提示（provider / 自建）；新代码用 providerLabel */
   hint?: string;
   /** 用途（模型选择弹窗筛选/徽标） */
   usage?: ModelUsage;
   /** 一句描述（模型选择弹窗卡片副标题，内置模型有） */
   description?: string;
+  /** 结构化供应商（弹窗左列分组依据，禁止从组名反解析） */
+  providerSlug?: string;
+  providerLabel?: string;
+  /** 来源轴：platform/template/custom/byok/local_engine/plugin */
+  origin?: string;
+  /** 模型类型轴：chat/image/video/tts/stt/…（usage 的能力口径） */
+  capability?: string;
 }
 export interface ModelOptionGroup {
   label: string;
+  /** 结构化供应商 slug/名/来源（与组内 option 一致；label 仅展示） */
+  providerSlug?: string;
+  providerLabel?: string;
+  origin?: string;
   options: ModelOptionItem[];
 }
 
@@ -1293,36 +1308,55 @@ export function modelOptionGroups(
   custom: readonly CustomModelDef[] = [],
 ): ModelOptionGroup[] {
   const groups: ModelOptionGroup[] = [];
-  const bucket = (label: string): ModelOptionGroup => {
-    let g = groups.find((x) => x.label === label);
+  const bucket = (
+    label: string, providerSlug: string, providerLabel: string, origin: string,
+  ): ModelOptionGroup => {
+    let g = groups.find((x) => x.providerSlug === providerSlug);
     if (!g) {
-      g = { label, options: [] };
+      g = { label, providerSlug, providerLabel, origin, options: [] };
       groups.push(g);
     }
     return g;
   };
+  const capabilityOf = (usage?: ModelUsage) =>
+    usage === 'text' ? 'chat' : usage;
   for (const key of keys) {
     const def = resolveModelDef(key, custom);
     const isCustom = def ? (def as any).builtin === false : false;
     const label = def ? def.label : modelLabel(key);
     const usage = def?.usage;
     const description = (def as any)?.description as string | undefined;
+    const capability = capabilityOf(usage);
     if (!isCustom) {
-      bucket('内置').options.push({ key, label, usage, description });
+      bucket('内置', 'jimeng', '即梦', 'platform').options.push({
+        key, label, usage, description, capability,
+        providerSlug: 'jimeng', providerLabel: '即梦', origin: 'platform',
+      });
       continue;
     }
     const group = String((def as any).group ?? '').trim();
+    const origin = String((def as any).origin ?? (group ? 'local_engine' : 'custom'));
     if (group) {
-      bucket(group).options.push({ key, label, usage, description });
+      const slug = String((def as any).providerSlug ?? group);
+      bucket(group, slug, group, origin).options.push({
+        key, label, usage, description, capability,
+        providerSlug: slug, providerLabel: group, origin,
+      });
       continue;
     }
     const provider = String((def as any).provider ?? '');
-    bucket('自定义').options.push({
+    const providerLabel = provider && !['jimeng', ''].includes(provider) ? provider : '自建';
+    const slug = String((def as any).providerSlug ?? providerLabel);
+    bucket('自定义', slug, providerLabel, origin).options.push({
       key,
       label,
-      hint: provider && !['jimeng', ''].includes(provider) ? provider : '自建',
+      hint: providerLabel,
       usage,
       description,
+      capability,
+      providerSlug: slug,
+      providerLabel,
+      origin,
     });
   }
   return groups;

@@ -1,4 +1,4 @@
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { SKILL_SURFACES } from '../skill.entity';
 
@@ -6,10 +6,9 @@ export class InstallSkillDto {
   @IsIn(['github'])
   source!: 'github';
 
+  /** owner/repo 或完整 GitHub 仓库链接，服务层 parseGithubRepo 统一解析 */
   @IsString()
-  @Matches(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, {
-    message: 'repo 必须是 owner/repo 格式（仅字母、数字、_ . -）',
-  })
+  @MaxLength(500)
   repo!: string;
 
   @IsOptional()
@@ -23,10 +22,9 @@ export class InstallSkillDto {
 
 /** 真实联网安装：从 raw.githubusercontent.com 拉 SKILL.md */
 export class InstallGithubDto {
+  /** owner/repo 或完整 GitHub 仓库链接，服务层 parseGithubRepo 统一解析 */
   @IsString()
-  @Matches(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, {
-    message: 'repo 必须是 owner/repo 格式（仅字母、数字、_ . -）',
-  })
+  @MaxLength(500)
   repo!: string;
 
   @IsOptional()
@@ -38,6 +36,30 @@ export class InstallGithubDto {
   @IsString()
   @MaxLength(240)
   subdir?: string;
+}
+
+export class RenameSkillDto {
+  /** 显示名；空字符串 = 清除自定义、恢复原始 name。id/name 标识不变。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  displayName?: string;
+}
+
+export class UpdateSkillDto {
+  @IsOptional() @IsString() @MaxLength(80) displayName?: string;
+  @IsOptional() @IsString() @MaxLength(1000) description?: string;
+  @IsOptional() @IsString() @MaxLength(524288) body?: string;
+}
+
+export class CreateUserSkillDto {
+  @IsString() @MaxLength(80) name!: string;
+  @IsOptional() @IsString() @MaxLength(1000) description?: string;
+  @IsOptional() @IsString() @MaxLength(524288) body?: string;
+  @IsOptional() @IsBoolean() enabled?: boolean;
+  @IsOptional() @IsArray() @ArrayMaxSize(9)
+  @IsIn(SKILL_SURFACES as unknown as string[], { each: true }) surfaces?: string[];
+  @IsOptional() @IsString() @MaxLength(120) workspace_id?: string;
 }
 
 export class EnableSkillDto {

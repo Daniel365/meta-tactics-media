@@ -56,11 +56,12 @@ const selected = computed(() => {
 });
 const summary = computed(() => {
   if (!selected.value) return '点击选择框从下拉里选用';
-  const provider = selected.value.groupLabel === '内置'
-    ? '即梦'
-    : selected.value.groupLabel === '自定义'
-      ? (selected.value.hint || '自建')
-      : selected.value.groupLabel.replace(/^字幕断句（文本）· /, '');
+  const provider = selected.value.providerLabel
+    || (selected.value.groupLabel === '内置'
+      ? '即梦'
+      : selected.value.groupLabel === '自定义'
+        ? (selected.value.hint || '自建')
+        : selected.value.groupLabel.replace(/^字幕断句（文本）· /, ''));
   const usage = selected.value.usage ? USAGE_LABEL[selected.value.usage] || selected.value.usage : '';
   return [provider, usage].filter(Boolean).join(' · ') || '点击选择框更换';
 });

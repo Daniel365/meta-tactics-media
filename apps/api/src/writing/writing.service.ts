@@ -25,6 +25,8 @@ export interface WritingDto {
   requirements?: string;
   avoid?: string[];
   skills?: string[];
+  /** 成稿页显式选的文本模型 key；空/不传 = 跟随 writing 路由 */
+  model?: string;
   use_ip?: boolean;
   variants?: boolean;
   /** 兼容前端历史参数：P0 不建独立 StyleProfile 表，习惯从 workspace_settings/ip_materials 解析。 */
@@ -120,7 +122,11 @@ export class WritingService {
     // 扣分表 + 权益求值（会员价/每日免费额度）+ 旗舰档位系数；
     // 注册表倍率跟着 writing 环节实际生效模型走：byok/bridge 为 0（用户自己付过钱），
     // 与档位系数取较大者避免双重翻倍。报价与 start 扣分同源。
-    const m = this.registry.multiplierFor('writing', workspaceId, 'text');
+    const picked = String(dto.model ?? '').trim();
+    const m = picked
+      ? this.registry.multiplierForModel(picked, workspaceId)
+      : this.registry.multiplierFor('writing', workspaceId, 'text');
+    if (picked && !(m as any).valid) throw new BadRequestException((m as any).reason ?? '所选模型不可用');
     const owner = this.billing.ownerOfWorkspace(workspaceId);
     return quoteForUser(this.db, owner, kind, { skills: dto.skills ?? [] }, {
       scene: 'writing',
@@ -214,7 +220,7 @@ export class WritingService {
       type: dto.variants ? 'writing_variants' : 'writing',
       label,
       credits: q.credits,
-      payload: { mode: dto.mode, title: sourceTitle, contentId, sourceId: dto.source_id },
+      payload: { mode: dto.mode, title: sourceTitle, contentId, sourceId: dto.source_id, model: dto.model || undefined },
       run: async () => {
         if (dto.variants) {
           const out = await this.ai.variants({
@@ -226,7 +232,8 @@ export class WritingService {
             requirements: habitInput.requirements,
             avoid: habitInput.avoid,
             skills: dto.skills,
-          });
+            model: dto.model,
+          }, workspaceId);
           return { variants: out };
         }
         const out = await this.ai.write({
@@ -238,6 +245,7 @@ export class WritingService {
           requirements: habitInput.requirements,
           avoid: habitInput.avoid,
           skills: dto.skills,
+          model: dto.model,
         }, 'writing', workspaceId);
         // 复用空线时不能再次 INSERT（主键冲突），改为 UPDATE 同一条线，进度随 patchThread 自动重算
         if (existing) {

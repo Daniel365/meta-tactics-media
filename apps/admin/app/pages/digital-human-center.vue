@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { Play, RefreshCw, RefreshCcw, ScanFace, Square } from 'lucide-vue-next'
 import { fenToYuan, fmtDate, num, pick, toPaged } from '~/utils/format'
-import { ASSET_STATUS_OPTIONS, DIGITAL_HUMAN_GENDER_OPTIONS, GENDER_FILTER_OPTIONS } from '~/utils/options'
+import {
+  optionLabel,
+  ASSET_STATUS_OPTIONS,
+  DIGITAL_HUMAN_DRIVE_MODE_OPTIONS,
+  DIGITAL_HUMAN_GENDER_OPTIONS,
+  DIGITAL_HUMAN_SOURCE_OPTIONS,
+  DIGITAL_HUMAN_TIER_OPTIONS,
+  GENDER_FILTER_OPTIONS,
+} from '~/utils/options'
 import type { Row } from '~/types/admin'
 
 /**
@@ -70,7 +78,7 @@ const shown = computed(() => {
     if (statusFilter.value && String(h.status ?? '') !== statusFilter.value) return false
     if (genderFilter.value && genderOf(h) !== genderFilter.value) return false
     if (!kw) return true
-    return [h.name, h.external_id, h.provider].join(' ').toLowerCase().includes(kw)
+    return [h.name, h.external_id, h.provider, optionLabel(DIGITAL_HUMAN_SOURCE_OPTIONS, h.provider, '')].join(' ').toLowerCase().includes(kw)
   })
 })
 
@@ -83,13 +91,11 @@ function previewOf(h: Row): string {
 function onImageError(h: Row) {
   brokenImages.value = new Set(brokenImages.value).add(String(h.external_id ?? h.id))
 }
+/** 驱动方式原值，展示走 OptionLabel + DIGITAL_HUMAN_DRIVE_MODE_OPTIONS */
 function driveModeOf(h: Row): string {
   const meta = (h.meta ?? {}) as Row
   const caps = (h.capabilities ?? {}) as Row
-  const raw = String(pick(meta, ['drive_mode']) || pick(caps, ['drive_mode']) || '')
-  if (raw === 'local_composite') return '形象合成 · 非真口型'
-  if (raw === 'lip_sync' || raw === 'realtime') return '真口型驱动'
-  return raw
+  return String(pick(meta, ['drive_mode']) || pick(caps, ['drive_mode']) || '')
 }
 
 /** 试看：有样片视频播视频；否则预览图动效（呼吸缩放/推近）+ 浏览器 TTS 样例，明确标注非真口型 */
@@ -231,8 +237,7 @@ onBeforeUnmount(stopTrial)
                 <span class="text-[12px]">暂无预览图</span>
               </div>
               <div class="absolute left-2 top-2 flex gap-1">
-                <Badge v-if="h.basic" variant="secondary">基础库</Badge>
-                <Badge v-else variant="outline" class="bg-background/80">会员全库</Badge>
+                <OptionLabel :options="DIGITAL_HUMAN_TIER_OPTIONS" :value="h.basic ? 'basic' : 'member'" badge :class="h.basic ? '' : 'bg-background/80'" />
               </div>
               <div class="absolute right-2 top-2">
                 <OptionLabel :options="ASSET_STATUS_OPTIONS" :value="h.status ?? 'available'" badge />
@@ -253,8 +258,8 @@ onBeforeUnmount(stopTrial)
               </p>
               <p class="font-mono text-[11px] text-muted-foreground">{{ pick(h, ['external_id', 'asset_id', 'id']) }}</p>
               <p class="text-[12px] text-muted-foreground">
-                来源 {{ pick(h, ['source', 'provider'], 'meta-tactics-gateway') }}
-                <span v-if="driveModeOf(h)"> · {{ driveModeOf(h) }}</span>
+                来源 <OptionLabel :options="DIGITAL_HUMAN_SOURCE_OPTIONS" :value="pick(h, ['source', 'provider'], 'meta-tactics-gateway')" />
+                <span v-if="driveModeOf(h)"> · <OptionLabel :options="DIGITAL_HUMAN_DRIVE_MODE_OPTIONS" :value="driveModeOf(h)" /></span>
               </p>
               <p class="text-[12px] text-muted-foreground">
                 倍率 ×{{ h.multiplier ?? 1 }}

@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, Optional, Param, Post, Query, Req, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Optional, Param, Post, Query, Req, UnauthorizedException, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
 import { AdminGuard, RequirePermission } from '../admin/admin.guard';
 import { ADMIN_COOKIE, AdminService } from '../admin/admin.service';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { SkillService } from './skill.service';
 import { SkillImportService } from './skill-import.service';
-import { CommitImportDto, GithubSearchQueryDto, InstallGithubDto, InstallSkillDto, MountSkillDto } from './dto/skill.dto';
+import { CommitImportDto, CreateUserSkillDto, GithubSearchQueryDto, InstallGithubDto, InstallSkillDto, MountSkillDto, RenameSkillDto, UpdateSkillDto } from './dto/skill.dto';
+import { AuthService } from '../auth/auth.service';
 
 /** 单文件 640KB：给用户留出「超过 512KB」的中文错误，而不是 multer 直接 413 英文。 */
 const IMPORT_MULTIPART_LIMIT = 640 * 1024;
@@ -13,15 +14,11 @@ const IMPORT_MAX_FILES = 20;
 /**
  * Skill 运行时 HTTP 入口，与插件管理独立。全局路由，不绑 workspace。
  *
- * 隔离模型（边界项 2，2026-12-21 核查结论）：
- * - skills 表无 workspace_id/user_id/scope 列（owner 是 GitHub 作者，非归属），
- *   全部技能均为系统技能；不存在「个人技能」实体，前台个人入口是创作页
- *   SkillSelector 的只读勾选（skills[] 随请求注入，不落库、不改系统技能）。
- * - 因此全部写接口（install/import/enable/disable/mount/uninstall）一律
- *   AdminGuard + skills:write，普通用户无任何写路径；后台维护走
- *   /api/admin/skill-center（同权限点 + 审计）。
- * - 读接口保持前台可用（list/context/mounts/market），但 detail 正文
- *   仅管理员（skills:read）可见，非管理员只回元数据 + bodyLength。
+ * 定位同音色/数字人：管理端提供平台内置技能（owner_workspace_id 空），
+ * 用户在自己工作台新增私有技能（owner_workspace_id=工作台），隔离可见/可写。
+ * - 平台技能写接口一律 AdminGuard + skills:write，后台维护走 /api/admin/skill-center。
+ * - 用户技能走 /skills/mine*，必须登录且为该工作台成员，只能动本工作台技能。
+ * - 读接口返回平台 + 本工作台；detail 正文仅管理员或技能所属工作台可见。
  */
 @Controller('skills')
 export class SkillController {
@@ -29,7 +26,38 @@ export class SkillController {
     private readonly svc: SkillService,
     private readonly imports: SkillImportService,
     @Optional() private readonly adminSvc?: AdminService,
+    @Optional() private readonly auth?: AuthService,
   ) {}
+
+  private sid(req: any): string {
+    if (req?.cookies?.sid) return req.cookies.sid;
+    for (const part of String(req?.headers?.cookie ?? '').split(';')) {
+      const [name, ...rest] = part.trim().split('=');
+      if (name === 'sid') return decodeURIComponent(rest.join('='));
+    }
+    return '';
+  }
+
+  /** 校验登录用户对工作台的成员资格；claimed 为空取其默认工作台，未登录返回 '' */
+  private verifiedWorkspace(req: any, claimed?: string): string {
+    const sid = this.sid(req);
+    if (!sid || !this.auth) return '';
+    try {
+      const me = this.auth.me(sid, claimed || undefined);
+      const wsId = me?.workspace?.id ?? '';
+      if (claimed && wsId !== claimed) throw new ForbiddenException('只能访问本工作台的技能');
+      return wsId;
+    } catch (e) {
+      if (e instanceof ForbiddenException) throw e;
+      return '';
+    }
+  }
+
+  private requireWorkspace(req: any, claimed?: string): string {
+    const ws = this.verifiedWorkspace(req, claimed);
+    if (!ws) throw new UnauthorizedException('请先登录并选择工作台');
+    return ws;
+  }
 
   /** 当前请求是否为具备 skills:read 的管理员（cookie admin_sid） */
   private isSkillAdmin(req: any): boolean {
@@ -47,8 +75,46 @@ export class SkillController {
 
   /** ?surface=writing 时只返回该环节可用（已启用 + 已挂载，含 global）的技能 */
   @Get()
-  list(@Query('surface') surface?: string) {
-    return { skills: this.svc.list(surface) };
+  list(@Req() req: any, @Query('surface') surface?: string, @Query('workspace_id') workspaceId?: string) {
+    return { skills: this.svc.list(surface, this.verifiedWorkspace(req, workspaceId)) };
+  }
+
+  /* ---- 用户自加技能（本工作台隔离） ---- */
+
+  @Post('mine')
+  createMine(@Req() req: any, @Body() dto: CreateUserSkillDto) {
+    const ws = this.requireWorkspace(req, dto?.workspace_id);
+    return { skill: this.svc.createWorkspaceSkill(ws, dto) };
+  }
+
+  @Post('mine/:id/update')
+  updateMine(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const ws = this.requireWorkspace(req, body?.workspace_id);
+    return { skill: this.svc.update(id, body ?? {}, ws) };
+  }
+
+  @Post('mine/:id/enable')
+  enableMine(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const ws = this.requireWorkspace(req, body?.workspace_id);
+    return { skill: this.svc.setEnabled(id, true, ws) };
+  }
+
+  @Post('mine/:id/disable')
+  disableMine(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const ws = this.requireWorkspace(req, body?.workspace_id);
+    return { skill: this.svc.setEnabled(id, false, ws) };
+  }
+
+  @Post('mine/:id/mount')
+  mountMine(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const ws = this.requireWorkspace(req, body?.workspace_id);
+    return { skill: this.svc.setMount(id, body?.surface, body?.enabled !== false, ws) };
+  }
+
+  @Delete('mine/:id')
+  removeMine(@Req() req: any, @Param('id') id: string, @Query('workspace_id') workspaceId?: string) {
+    const ws = this.requireWorkspace(req, workspaceId);
+    return { skill: this.svc.remove(id, ws) };
   }
 
   /** 人工精选目录（curated: true）。实时搜索走 GET /skills/github/search。 */
@@ -68,8 +134,8 @@ export class SkillController {
 
   /** ai.service.ts 注入用：?surface=writing 返回 name+description 摘要 */
   @Get('context')
-  context(@Query('surface') surface?: string) {
-    return { skills: this.svc.context(surface) };
+  context(@Req() req: any, @Query('surface') surface?: string, @Query('workspace_id') workspaceId?: string) {
+    return { skills: this.svc.context(surface, this.verifiedWorkspace(req, workspaceId)) };
   }
 
   /**
@@ -77,28 +143,32 @@ export class SkillController {
    * 让「技能是否真的生效」从阅读代码变成可断言的事实。
    */
   @Get('inject-preview')
-  @UseGuards(AdminGuard)
-  @RequirePermission('skills:read')
-  injectPreview(@Query('surface') surface?: string, @Query('ids') ids?: string) {
+  injectPreview(@Req() req: any, @Query('surface') surface?: string, @Query('ids') ids?: string, @Query('workspace_id') workspaceId?: string) {
+    const ws = this.verifiedWorkspace(req, workspaceId);
+    if (!ws && !this.isSkillAdmin(req)) throw new UnauthorizedException('请先登录');
     const picked = String(ids ?? '')
       .split(',')
       .map((x) => x.trim())
       .filter(Boolean);
-    const text = this.svc.injectPreview(surface ?? 'writing', picked);
+    const text = this.svc.injectPreview(surface ?? 'writing', picked, ws);
     return { surface: surface ?? 'writing', picked, length: text.length, text };
   }
 
   @Get('mounts')
-  mounts() {
-    return { mounts: this.svc.mounts() };
+  mounts(@Req() req: any, @Query('workspace_id') workspaceId?: string) {
+    const ws = this.verifiedWorkspace(req, workspaceId);
+    const visibleIds = new Set(this.svc.list(undefined, ws).map((s) => s.id));
+    return { mounts: this.svc.mounts().filter((m) => visibleIds.has(m.skillId)) };
   }
 
   @Get(':id')
-  detail(@Req() req: any, @Param('id') id: string) {
-    const skill = this.svc.detail(id);
+  detail(@Req() req: any, @Param('id') id: string, @Query('workspace_id') workspaceId?: string) {
+    const ws = this.verifiedWorkspace(req, workspaceId);
+    const skill = this.svc.detail(id, ws);
     if (!skill) return { skill: null };
-    // 正文是系统技能的注入内容：非管理员只给元数据，避免未登录直读 SKILL.md 全文
-    if (!this.isSkillAdmin(req)) {
+    // 平台技能正文仅管理员；本工作台技能正文所属成员可见
+    const ownBody = !!skill.ownerWorkspaceId && skill.ownerWorkspaceId === ws;
+    if (!this.isSkillAdmin(req) && !ownBody) {
       const { body, ...meta } = skill as typeof skill & { body?: string };
       return { skill: { ...meta, bodyLength: (body ?? '').length } };
     }
@@ -139,6 +209,20 @@ export class SkillController {
   @RequirePermission('skills:write')
   installGithub(@Body() dto: InstallGithubDto) {
     return this.svc.installFromGithub(dto);
+  }
+
+  @Post(':id/rename')
+  @UseGuards(AdminGuard)
+  @RequirePermission('skills:write')
+  rename(@Param('id') id: string, @Body() dto: RenameSkillDto) {
+    return { skill: this.svc.rename(id, dto?.displayName) };
+  }
+
+  @Post(':id/update')
+  @UseGuards(AdminGuard)
+  @RequirePermission('skills:write')
+  update(@Param('id') id: string, @Body() dto: UpdateSkillDto) {
+    return { skill: this.svc.update(id, dto ?? {}) };
   }
 
   @Post(':id/enable')

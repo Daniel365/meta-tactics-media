@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { Plus, RefreshCw } from 'lucide-vue-next'
 import { fmtDate } from '~/utils/format'
+import {
+  ASSET_STATUS_OPTIONS, MODEL_CAPABILITY_OPTIONS, PROVIDER_ORIGIN_OPTIONS,
+} from '~/utils/options'
 
 /**
  * 模型中心（自前台 /models 迁入）：平台模型列表/启停/编辑、场景路由矩阵、
@@ -17,6 +20,20 @@ const models = ref<any[]>([])
 const groups = ref<any[]>([])
 const routes = ref<any[]>([])
 const q = ref('')
+/* 网关供给（只读）：供应商 CRUD 在 3302，本页看供给 + 配场景路由 */
+const gatewaySupply = ref<any[]>([])
+const gatewaySupplyError = ref('')
+function supplyMeta(a: any) {
+  try { return typeof a.meta_json === 'string' ? JSON.parse(a.meta_json || '{}') : (a.meta ?? a.capabilities ?? {}) }
+  catch { return {} }
+}
+const gatewayModels = computed(() => gatewaySupply.value
+  .filter((a) => ['model', 'chat', 'image', 'video', 'tts', 'stt'].includes(String(a.kind ?? 'model')))
+  .map((a) => ({ ...a, meta: supplyMeta(a) })))
+/** 本地 mode → 来源轴（与网关 origin 同口径展示） */
+const modeOrigin = (mode: string) =>
+  mode === 'byok' ? 'byok' : mode === 'bridge' ? 'local_engine' : 'platform'
+const kindCapability = (k: string) => k === 'text' ? 'chat' : k
 
 async function load() {
   loading.value = true
@@ -26,6 +43,14 @@ async function load() {
     models.value = data?.models ?? []
     groups.value = data?.groups ?? []
     routes.value = data?.routes ?? []
+    try {
+      const gw = await api.get('/gateway-assets', { silent: true })
+      gatewaySupply.value = gw?.items ?? gw?.assets ?? []
+      gatewaySupplyError.value = ''
+    } catch (e: any) {
+      gatewaySupply.value = []
+      gatewaySupplyError.value = e?.message ?? '网关供给读取失败'
+    }
   } catch (e: any) {
     error.value = e?.status === 403 ? '无权限查看模型中心（需要 models:read）' : (e?.message ?? '加载失败')
   } finally {
@@ -177,6 +202,43 @@ async function attachGroup() {
 
     <Card>
       <CardHeader>
+        <CardTitle>网关供给（只读）</CardTitle>
+        <p class="text-[13px] text-muted-foreground">
+          供应商与模型维护在网关后台 3302「供给管理」；这里看同步过来的供给，
+          场景用哪个模型在下方场景路由矩阵绑定。引用已失效的资产会标状态，不静默消失。
+        </p>
+      </CardHeader>
+      <CardContent class="p-0 pb-2">
+        <p v-if="gatewaySupplyError" class="px-4 py-4 text-[13px] text-muted-foreground">{{ gatewaySupplyError }}</p>
+        <div v-else-if="!gatewayModels.length" class="py-6 text-center text-sm text-muted-foreground">
+          暂无网关模型供给：在 3302 添加供应商并勾选模型后，到「网关监控」同步。
+        </div>
+        <Table v-else>
+          <TableHeader>
+            <TableRow>
+              <TableHead>模型</TableHead><TableHead>供应商</TableHead><TableHead>来源</TableHead>
+              <TableHead>类型</TableHead><TableHead>倍率</TableHead><TableHead>状态</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="a in gatewayModels" :key="String(a.id ?? a.external_id)">
+              <TableCell>
+                <p class="font-medium">{{ a.name ?? a.external_id }}</p>
+                <p class="font-mono text-[11px] text-muted-foreground">{{ a.meta.model_ref ?? a.external_id }}</p>
+              </TableCell>
+              <TableCell>{{ a.meta.provider_name ?? a.provider ?? '—' }}</TableCell>
+              <TableCell><OptionLabel :options="PROVIDER_ORIGIN_OPTIONS" :value="a.meta.origin ?? 'platform'" badge /></TableCell>
+              <TableCell><OptionLabel :options="MODEL_CAPABILITY_OPTIONS" :value="a.meta.capability ?? a.kind" badge tone="secondary" /></TableCell>
+              <TableCell>×{{ a.multiplier ?? 1 }}</TableCell>
+              <TableCell><OptionLabel :options="ASSET_STATUS_OPTIONS" :value="a.status ?? 'available'" badge /></TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+
+    <Card>
+      <CardHeader>
         <CardTitle>平台模型</CardTitle>
         <div class="pt-2"><Input v-model="q" class="max-w-sm" placeholder="按名称 / key / 供应商搜索" /></div>
       </CardHeader>
@@ -196,8 +258,10 @@ async function attachGroup() {
                 <p class="font-medium">{{ m.label }} <Badge v-if="m.builtin" variant="secondary">内置</Badge></p>
                 <p class="font-mono text-[11px] text-muted-foreground">{{ m.key }}<span v-if="m.secret_hint"> · 密钥 …{{ m.secret_hint }}</span></p>
               </TableCell>
-              <TableCell>{{ m.mode }}</TableCell>
-              <TableCell>{{ (m.kinds ?? []).join(' / ') }}</TableCell>
+              <TableCell><OptionLabel :options="PROVIDER_ORIGIN_OPTIONS" :value="modeOrigin(m.mode)" badge /></TableCell>
+              <TableCell>
+                <OptionLabel v-for="k in (m.kinds ?? [])" :key="k" :options="MODEL_CAPABILITY_OPTIONS" :value="kindCapability(k)" badge tone="secondary" class="mr-1" />
+              </TableCell>
               <TableCell class="text-muted-foreground">{{ m.provider || '—' }}</TableCell>
               <TableCell>×{{ m.credit_multiplier ?? 1 }}</TableCell>
               <TableCell><Switch :model-value="!!m.enabled" @update:model-value="toggleModel(m)" /></TableCell>
