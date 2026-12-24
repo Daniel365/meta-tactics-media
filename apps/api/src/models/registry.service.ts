@@ -59,25 +59,22 @@ export class ModelRegistry {
    * 无 owner 上下文的旧内部调用：平台行优先；无平台行且该 key 只有一个用户行时回落该行
    * （单用户存量兼容），多用户同 key 时不猜、返回 undefined 防串号。
    */
-  findModel(key: string, workspaceId = '', ownerUserId = ''): LlmModelRow | undefined {
+  findModel(key: string, workspaceId = '', ownerUserId = '', ownerType: 'user' | 'admin' = 'user'): LlmModelRow | undefined {
     if (!key) return undefined;
     if (ownerUserId) {
       const mine = this.db.get<LlmModelRow>(
-        "SELECT * FROM llm_models WHERE owner_type='user' AND owner_user_id=? AND key=?",
-        ownerUserId, key,
+        'SELECT * FROM llm_models WHERE owner_type=? AND owner_user_id=? AND key=?',
+        ownerType, ownerUserId, key,
       );
       if (mine) return mine;
     }
-    if (workspaceId) {
+    if (workspaceId && ownerType === 'user') {
+      // 工作台共享只认 user/platform 行：管理员资产永不经工作台共享漏到用户端
       const shared = this.db.get<LlmModelRow>(
-        "SELECT * FROM llm_models WHERE workspace_id=? AND key=? ORDER BY CASE owner_type WHEN 'user' THEN 0 ELSE 1 END LIMIT 1",
+        "SELECT * FROM llm_models WHERE workspace_id=? AND key=? AND owner_type IN ('user','platform') ORDER BY CASE owner_type WHEN 'user' THEN 0 ELSE 1 END LIMIT 1",
         workspaceId, key,
       );
-      if (shared && (shared.owner_type === 'platform' || ownerUserId)) return shared;
-      if (shared && !ownerUserId && shared.owner_type === 'user') {
-        // 无用户上下文但明确给了工作台：工作台共享行可解析（成员校验在上层）
-        return shared;
-      }
+      if (shared) return shared;
     }
     const platform = this.db.get<LlmModelRow>(
       "SELECT * FROM llm_models WHERE owner_type='platform' AND workspace_id='' AND key=?",
@@ -94,17 +91,23 @@ export class ModelRegistry {
   }
 
   /** 可见集：平台行 ∪ 本人行 ∪ 共享给我工作台的行；同 key 本人>共享>平台 */
-  listModels(workspaceId = '', ownerUserId = ''): LlmModelRow[] {
+  listModels(workspaceId = '', ownerUserId = '', ownerType: 'user' | 'admin' = 'user'): LlmModelRow[] {
+    // 可见集：平台 ∪ 本人（user/admin 各自）∪（仅 user）共享给我工作台的 user 行
     const rows = this.db.all<LlmModelRow>(
       `SELECT * FROM llm_models
        WHERE owner_type='platform'
-          OR (?<>'' AND owner_type='user' AND owner_user_id=?)
-          OR (?<>'' AND owner_type='user' AND workspace_id=?)
+          OR (?<>'' AND owner_type=? AND owner_user_id=?)
+          OR (?='user' AND ?<>'' AND owner_type='user' AND workspace_id=?)
        ORDER BY sort_order, key`,
-      ownerUserId || '', ownerUserId || '', workspaceId || '', workspaceId || '',
+      ownerUserId || '', ownerType, ownerUserId || '',
+      ownerType, workspaceId || '', workspaceId || '',
     );
     const rank = (r: LlmModelRow) =>
-      ownerUserId && r.owner_user_id === ownerUserId ? 0 : r.owner_type === 'user' ? 1 : 2;
+      ownerUserId && r.owner_type === ownerType && r.owner_user_id === ownerUserId
+        ? 0
+        : r.owner_type === 'user'
+          ? 1
+          : 2;
     const byKey = new Map<string, LlmModelRow>();
     for (const r of rows) {
       const cur = byKey.get(r.key);
@@ -115,7 +118,8 @@ export class ModelRegistry {
 
   private routeRow(workspaceId: string, surface: TextRouteKey, kind: ModelKind): string {
     const row = this.db.get<{ model_key: string }>(
-      'SELECT model_key FROM llm_scene_routes WHERE workspace_id=? AND surface=? AND kind=?',
+      // 管理员个人路由（owner_type='admin'）不参与用户端解析
+      "SELECT model_key FROM llm_scene_routes WHERE workspace_id=? AND surface=? AND kind=? AND owner_type IN ('platform','user')",
       workspaceId || '',
       surface,
       kind,

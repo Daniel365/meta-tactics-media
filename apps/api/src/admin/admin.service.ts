@@ -13,6 +13,7 @@ import {
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
+import { setAllDisabledEngines } from '../plugins/local-engines';
 
 const now = () => new Date().toISOString();
 export const ADMIN_COOKIE = 'admin_sid';
@@ -72,7 +73,7 @@ export interface AdminInfo {
   role_code: string;
   status: string;
   must_change_password: boolean;
-  /** 绑定的用户端账号 id（插件中心在后台内以该用户身份操作；模型 owner 仍是该用户） */
+  /** 已废弃：管理员独立插件中心不再绑定用户端账号，恒为 null（列保留兼容存量库） */
   linked_user_id: string | null;
   last_login_at: string | null;
   created_at: string | null;
@@ -142,10 +143,12 @@ const SEED_MENUS = [
   { id: 'menu_system_users', parent_id: null, type: 'menu', name: '系统用户', path: '/system-users', permission: 'system-users:read', sort_order: 25, visible: 1 },
   { id: 'menu_risk_alerts', parent_id: null, type: 'menu', name: '风控告警', path: '/risk-alerts', permission: 'risk:read', sort_order: 26, visible: 1 },
   { id: 'menu_digital_human_center', parent_id: null, type: 'menu', name: '数字人中心', path: '/digital-human-center', permission: 'gateway:read', sort_order: 27, visible: 1 },
-  // 管理端插件（surface=admin）：管理员自己装的管理插件，不是用户插件管控（用户插件中心在 3100）
-  { id: 'menu_admin_plugins', parent_id: null, type: 'menu', name: '管理插件', path: '/plugins', permission: 'admin-plugins:read', sort_order: 28, visible: 1 },
-  // 插件中心：后台内绑定本人用户账号直接使用（模型 owner 仍是该用户）+ 只读聚合；不管控其他用户插件
-  { id: 'menu_plugin_center_entry', parent_id: null, type: 'menu', name: '插件中心', path: '/plugin-center', permission: 'models:read', sort_order: 29, visible: 1 },
+  // 运维插件（surface=admin）：巡检/异常研判/积分异常，系统线，与管理员个人插件中心分开
+  { id: 'menu_admin_plugins', parent_id: null, type: 'menu', name: '运维插件', path: '/plugins', permission: 'admin-plugins:read', sort_order: 28, visible: 1 },
+  // 我的插件：管理员自己的插件中心（owner_type='admin'），与用户端 3100 不互通、不绑定用户账号
+  { id: 'menu_plugin_center_entry', parent_id: null, type: 'menu', name: '我的插件', path: '/plugin-center', permission: 'my-plugins:read', sort_order: 29, visible: 1 },
+  // 我的模型：管理员自己的 BYOK + 本地桥接组 + 平台供给只读
+  { id: 'menu_my_models', parent_id: null, type: 'menu', name: '我的模型', path: '/my-models', permission: 'my-plugins:read', sort_order: 30, visible: 1 },
   // ---- 旧目录（保留兼容，visible=0） ----
   { id: 'dir_system', parent_id: null, type: 'directory', name: '系统管理', path: null, permission: null, sort_order: 110, visible: 0 },
   { id: 'dir_orders', parent_id: null, type: 'directory', name: '订单管理', path: null, permission: null, sort_order: 120, visible: 0 },
@@ -194,6 +197,8 @@ const SEED_MENUS = [
   { id: 'perm_risk_ban', parent_id: 'dir_users', type: 'permission', name: '风控封禁账号', path: null, permission: 'risk:ban', sort_order: 281, visible: 0 },
   { id: 'perm_admin_plugins_read', parent_id: 'dir_system', type: 'permission', name: '管理插件查看', path: null, permission: 'admin-plugins:read', sort_order: 282, visible: 0 },
   { id: 'perm_admin_plugins_write', parent_id: 'dir_system', type: 'permission', name: '管理插件安装与运行', path: null, permission: 'admin-plugins:write', sort_order: 283, visible: 0 },
+  { id: 'perm_my_plugins_read', parent_id: 'dir_system', type: 'permission', name: '我的插件/模型查看', path: null, permission: 'my-plugins:read', sort_order: 284, visible: 0 },
+  { id: 'perm_my_plugins_write', parent_id: 'dir_system', type: 'permission', name: '我的插件/模型维护', path: null, permission: 'my-plugins:write', sort_order: 285, visible: 0 },
 ];
 
 /**
@@ -244,6 +249,7 @@ export class AdminService implements OnModuleInit {
   private readonly logger = new Logger(AdminService.name);
   private tableReady = false;
   private seeded = false;
+  private ownerMigrationDone = false;
 
   constructor(
     private readonly db: StorageService,
@@ -328,7 +334,7 @@ export class AdminService implements OnModuleInit {
       if (!cols.some((c) => c.name === 'email')) {
         this.db.db.exec('ALTER TABLE admin_users ADD COLUMN email TEXT');
       }
-      // 存量库迁移：admin_users 补 linked_user_id（后台插件中心绑定的用户端账号），幂等
+      // 存量库迁移：admin_users 补 linked_user_id（已废弃列，保留兼容；独立插件中心不再绑定）
       if (!cols.some((c) => c.name === 'linked_user_id')) {
         this.db.db.exec('ALTER TABLE admin_users ADD COLUMN linked_user_id TEXT');
       }
@@ -344,6 +350,129 @@ export class AdminService implements OnModuleInit {
       this.seed();
       this.seeded = true;
     }
+    if (!this.ownerMigrationDone) {
+      this.ownerMigrationDone = true;
+      try {
+        this.migrateAdminPluginAssets();
+      } catch (e) {
+        this.logger.warn(`管理员插件资产迁移失败: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  /**
+   * 管理员独立插件中心资产迁移（2026-12-24 定版，幂等）：
+   * test@metadream.local 名下的桥接组/模型/BYOK/插件与引擎状态一次性迁到
+   * 当前 super_admin（owner_type='admin'），并解绑 linked_user_id。
+   * admin_owner_migrations 标记防重跑——迁移后 test 在用户端重新接入的
+   * 资产是他自己的，后续重启绝不再迁、不串户。
+   */
+  private migrateAdminPluginAssets() {
+    this.db.db.exec(`CREATE TABLE IF NOT EXISTS admin_owner_migrations (
+      id TEXT PRIMARY KEY, admin_id TEXT, source_user_id TEXT, detail TEXT, created_at TEXT
+    )`);
+    const done = this.db.get<any>(
+      "SELECT id FROM admin_owner_migrations WHERE id='admin-plugin-center-20261224'",
+    );
+    // 解绑恒执行（废弃绑定关系），与资产迁移标记无关
+    try {
+      this.db.run('UPDATE admin_users SET linked_user_id=NULL WHERE linked_user_id IS NOT NULL');
+    } catch { /* linked 列未建时忽略 */ }
+    if (done) return;
+    const admin = this.db.get<any>(
+      "SELECT id,username FROM admin_users WHERE role_code='super_admin' AND COALESCE(status,'active')='active' ORDER BY created_at, id LIMIT 1",
+    );
+    const test = this.db.get<any>(
+      "SELECT id FROM users WHERE email='test@metadream.local' LIMIT 1",
+    );
+    if (!admin?.id || !test?.id) {
+      this.logger.warn('管理员插件资产迁移跳过：无 super_admin 或无 test 用户（不猜目标）');
+      return;
+    }
+    const adminId = String(admin.id);
+    const testId = String(test.id);
+    const count = (sql: string, ...args: any[]) =>
+      Number(this.db.get<{ n: number }>(sql, ...args)?.n ?? 0);
+    const before = {
+      groups: count("SELECT COUNT(*) n FROM llm_model_groups WHERE owner_type='user' AND owner_user_id=?", testId),
+      models: count("SELECT COUNT(*) n FROM llm_models WHERE owner_type='user' AND owner_user_id=?", testId),
+      shown: count("SELECT COUNT(*) n FROM llm_models WHERE owner_type='user' AND owner_user_id=? AND enabled=1", testId),
+      instances: count("SELECT COUNT(*) n FROM llm_provider_instances WHERE owner_type='user' AND owner_user_id=?", testId),
+      plugin_state: count("SELECT COUNT(*) n FROM plugin_user_state WHERE owner_type='user' AND owner_user_id=?", testId),
+      engine_state: count("SELECT COUNT(*) n FROM plugin_engine_state WHERE owner_type='user' AND owner_user_id=?", testId),
+      prefs: count("SELECT COUNT(*) n FROM user_engine_prefs WHERE owner_type='user' AND owner_user_id=?", testId),
+    };
+    let routesRemoved = 0;
+    this.db.tx(() => {
+      // 指向被迁模型的用户/平台路由先清（迁后用户端解析不到管理员模型，留着只会降级）
+      const keys = this.db
+        .all<{ key: string }>("SELECT key FROM llm_models WHERE owner_type='user' AND owner_user_id=?", testId)
+        .map((r) => r.key);
+      if (keys.length) {
+        const ph = keys.map(() => '?').join(',');
+        const res: any = this.db.run(
+          `DELETE FROM llm_scene_routes WHERE model_key IN (${ph}) AND owner_type IN ('user','platform')`,
+          ...keys,
+        );
+        routesRemoved = Number(res?.changes ?? 0);
+      }
+      this.db.run(
+        "UPDATE llm_model_groups SET owner_type='admin', owner_user_id=?, workspace_id='' WHERE owner_type='user' AND owner_user_id=?",
+        adminId, testId,
+      );
+      this.db.run(
+        "UPDATE llm_models SET owner_type='admin', owner_user_id=?, workspace_id='' WHERE owner_type='user' AND owner_user_id=?",
+        adminId, testId,
+      );
+      this.db.run(
+        "UPDATE llm_provider_instances SET owner_type='admin', owner_user_id=?, workspace_id='' WHERE owner_type='user' AND owner_user_id=?",
+        adminId, testId,
+      );
+      for (const table of ['plugin_user_state', 'plugin_engine_state', 'user_engine_prefs']) {
+        this.db.run(
+          `UPDATE OR IGNORE ${table} SET owner_type='admin', owner_user_id=? WHERE owner_type='user' AND owner_user_id=?`,
+          adminId, testId,
+        );
+        // 与管理员已有行冲突的残留行删除（管理员行优先，不留 test 副本）
+        this.db.run(`DELETE FROM ${table} WHERE owner_type='user' AND owner_user_id=?`, testId);
+      }
+      try {
+        this.db.run(
+          "UPDATE llm_secrets SET owner_type='admin', owner_id=? WHERE owner_type='user' AND owner_id=?",
+          adminId, testId,
+        );
+      } catch { /* secrets owner 列未迁移时忽略 */ }
+      this.db.run('UPDATE admin_users SET linked_user_id=NULL WHERE linked_user_id IS NOT NULL');
+      this.db.run(
+        'INSERT INTO admin_owner_migrations (id,admin_id,source_user_id,detail,created_at) VALUES (?,?,?,?,?)',
+        'admin-plugin-center-20261224', adminId, testId,
+        JSON.stringify({ before, routes_removed: routesRemoved }), now(),
+      );
+    });
+    const after = {
+      groups: count("SELECT COUNT(*) n FROM llm_model_groups WHERE owner_type='admin' AND owner_user_id=?", adminId),
+      models: count("SELECT COUNT(*) n FROM llm_models WHERE owner_type='admin' AND owner_user_id=?", adminId),
+      shown: count("SELECT COUNT(*) n FROM llm_models WHERE owner_type='admin' AND owner_user_id=? AND enabled=1", adminId),
+      instances: count("SELECT COUNT(*) n FROM llm_provider_instances WHERE owner_type='admin' AND owner_user_id=?", adminId),
+      plugin_state: count("SELECT COUNT(*) n FROM plugin_user_state WHERE owner_type='admin' AND owner_user_id=?", adminId),
+      engine_state: count("SELECT COUNT(*) n FROM plugin_engine_state WHERE owner_type='admin' AND owner_user_id=?", adminId),
+      test_groups_left: count("SELECT COUNT(*) n FROM llm_model_groups WHERE owner_type='user' AND owner_user_id=?", testId),
+      test_models_left: count("SELECT COUNT(*) n FROM llm_models WHERE owner_type='user' AND owner_user_id=?", testId),
+    };
+    // 引擎禁用集内存同步到新 owner（plugin.service 启动载入可能早于本次迁移）
+    try {
+      const rows = this.db.all<{ owner_type: string; owner_user_id: string; engine_id: string }>(
+        "SELECT owner_type,owner_user_id,engine_id FROM plugin_engine_state WHERE plugin_id='local-agent-bridge' AND enabled=0",
+      );
+      setAllDisabledEngines(rows);
+    } catch { /* 忽略：下次启停会同步 */ }
+    this.audit(adminId, 'plugin_center:admin_owner_migration', testId, {
+      owner_type: 'admin', owner_id: adminId, source_user_id: testId, before, after,
+      routes_removed: routesRemoved,
+    });
+    this.logger.log(
+      `管理员插件资产迁移完成：groups ${before.groups}->${after.groups} models ${before.models}->${after.models} shown ${before.shown}->${after.shown}`,
+    );
   }
 
   private seed() {
@@ -373,7 +502,7 @@ export class AdminService implements OnModuleInit {
       // 退役菜单清理（2026-12-23 定版）：插件中心回用户端，管理端不管插件。
       // 只删菜单/权限点行与角色授权，插件数据（plugins 表/config）原样保留兼容。
       // 存量库菜单改名同步（种子只插入缺失行）
-      this.db.run("UPDATE admin_menus SET name='管理插件' WHERE id='menu_admin_plugins'");
+      this.db.run("UPDATE admin_menus SET name='运维插件' WHERE id='menu_admin_plugins'");
       for (const retiredId of ['menu_plugin_center', 'perm_plugins_read', 'perm_plugins_write']) {
         this.db.run('DELETE FROM admin_role_menus WHERE menu_id = ?', retiredId);
         this.db.run('DELETE FROM admin_menus WHERE id = ?', retiredId);
@@ -761,58 +890,9 @@ export class AdminService implements OnModuleInit {
     });
   }
 
-  /* -------------------- 插件中心：绑定用户端账号 -------------------- */
-
-  /** 可绑定的用户端账号（只回 id/邮箱/名称/状态，不回任何凭据）；users 表未建时回空 */
-  linkableUsers(): Array<{ id: string; email: string | null; name: string | null; status: string }> {
-    this.ensureReady();
-    try {
-      return this.db.all(
-        `SELECT u.id,u.email,u.name,COALESCE(u.status,'active') AS status
-         FROM users u
-         LEFT JOIN llm_models m ON m.owner_type='user' AND m.owner_user_id=u.id
-         WHERE COALESCE(u.status,'active') NOT IN ('disabled','deleted')
-         GROUP BY u.id
-         ORDER BY COUNT(m.id) DESC, u.created_at, u.id LIMIT 200`,
-      );
-    } catch {
-      return [];
-    }
-  }
-
-  /** 当前管理员绑定的用户端账号；未绑定或绑定用户已失效回 null（不假装可用） */
-  linkedUser(adminId: string): { id: string; email: string | null; name: string | null; status: string } | null {
-    this.ensureReady();
-    const row = this.db.get<{ linked_user_id: string | null; email: string | null }>(
-      'SELECT linked_user_id,email FROM admin_users WHERE id = ?', adminId,
-    );
-    let uid = row?.linked_user_id ?? null;
-    // 管理员邮箱与用户邮箱一致时自动认领绑定（同一人两套账号），记审计
-    if (!uid && row?.email) {
-      const match = this.linkableUsers().find(
-        (u) => u.email && u.email.toLowerCase() === String(row.email).toLowerCase(),
-      );
-      if (match) {
-        this.db.run('UPDATE admin_users SET linked_user_id = ? WHERE id = ?', match.id, adminId);
-        this.audit(adminId, 'plugin_center:auto_bind', match.id, { owner_user_id: match.id, via: 'email_match' });
-        uid = match.id;
-      }
-    }
-    if (!uid) return null;
-    return this.linkableUsers().find((u) => u.id === uid) ?? null;
-  }
-
-  /** 绑定/解绑用户端账号（userId 空 = 解绑）；目标必须存在且未禁用 */
-  bindLinkedUser(adminId: string, userId: string | null) {
-    this.ensureReady();
-    const uid = userId ? String(userId).trim() : null;
-    if (uid && !this.linkableUsers().some((u) => u.id === uid)) {
-      throw new BadRequestException('要绑定的用户账号不存在或已禁用');
-    }
-    this.db.run('UPDATE admin_users SET linked_user_id = ? WHERE id = ?', uid, adminId);
-    this.audit(adminId, uid ? 'plugin_center:bind' : 'plugin_center:unbind', uid ?? '', { owner_user_id: uid });
-    return this.linkedUser(adminId);
-  }
+  /* -------------------- 我的插件：管理员独立作用域 -------------------- */
+  // 不再绑定用户端账号：插件/引擎/模型资产 owner_type='admin'、owner=管理员本人，
+  // 与用户端互不可见。旧 linkedUser/bindLinkedUser 已移除（接口层 410）。
 
   /* ------------------------------ 审计 ------------------------------ */
 

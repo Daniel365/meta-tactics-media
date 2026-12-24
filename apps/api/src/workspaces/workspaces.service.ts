@@ -4,7 +4,7 @@ import { ContentRepository } from '../content/content.repository';
 import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
 import { MODELS, RATIOS, RESOLUTIONS, SCENE_CONFIG, allowedModelsForScene, effectiveScene, modelAllowsRatioFor, modelAllowsResolutionFor, normalizePlatform, normalizePlatformConfig, resolutionLabel, resolveModelDef, type CustomModelDef, type EffectiveScene, type RatioKey, type ResolutionKey, type SceneKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
 import { parseKinds } from '../common/catalog/model-kinds';
-import { engineLabel, isEngineDisabled } from '../plugins/local-engines';
+import { engineLabel, isEngineDisabled, ownerScopeKey } from '../plugins/local-engines';
 import { runtimeConfigString } from '../config-center/runtime-config';
 
 const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
@@ -699,7 +699,7 @@ export class WorkspacesService {
     for (const r of rows) {
       // 引擎整体停用（插件中心开关）→ 其模型不进成片/封面/图卡/规则的模型选择；
       // 与单模型展示开关（enabled=1 才进上面 SQL）是两层，任一关掉都不出现
-      if (r.group_key?.startsWith('engine:') && isEngineDisabled(r.group_key.slice('engine:'.length), r.owner_user_id || '')) continue;
+      if (r.group_key?.startsWith('engine:') && isEngineDisabled(r.group_key.slice('engine:'.length), ownerScopeKey('user', r.owner_user_id || ''))) continue;
       if (seen.has(r.key)) continue;
       seen.add(r.key);
       let caps: any = {};

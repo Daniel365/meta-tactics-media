@@ -851,7 +851,7 @@ CREATE TABLE IF NOT EXISTS llm_models (
   source TEXT NOT NULL DEFAULT 'manual',
   -- 所属模型分组（llm_model_groups.key）；'' = 未分组（预置 / 手建 / BYOK）
   group_key TEXT NOT NULL DEFAULT '',
-  -- 归属：platform=平台供给；user=用户自加资产（桥接/BYOK 挂人，不挂工作台/管理员）
+  -- 归属：platform=平台供给；user=用户自加；admin=管理员个人（owner_user_id 存 admin_users.id，两边互不可见）
   owner_type TEXT NOT NULL DEFAULT 'platform',
   owner_user_id TEXT NOT NULL DEFAULT '',
   instance_id TEXT NOT NULL DEFAULT '',
@@ -902,21 +902,23 @@ CREATE INDEX IF NOT EXISTS idx_llm_provider_instances_owner ON llm_provider_inst
 
 -- 断开展示偏好快照：重接按快照恢复展示集
 CREATE TABLE IF NOT EXISTS user_engine_prefs (
+  owner_type TEXT NOT NULL DEFAULT 'user',
   owner_user_id TEXT NOT NULL,
   engine_id TEXT NOT NULL,
   shown_model_ids TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT,
-  PRIMARY KEY (owner_user_id, engine_id)
+  PRIMARY KEY (owner_type, owner_user_id, engine_id)
 );
 
 -- 用户插件接入状态（插件目录全局只读，接入开关/config 按用户）
 CREATE TABLE IF NOT EXISTS plugin_user_state (
+  owner_type TEXT NOT NULL DEFAULT 'user',
   owner_user_id TEXT NOT NULL,
   plugin_id TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
   config TEXT NOT NULL DEFAULT '{}',
   updated_at TEXT,
-  PRIMARY KEY (owner_user_id, plugin_id)
+  PRIMARY KEY (owner_type, owner_user_id, plugin_id)
 );
 
 -- 音色中心：目前只有 macos say 一个引擎，一条记录 = 一个 say -v 可用的音色名。
@@ -988,26 +990,31 @@ CREATE TABLE IF NOT EXISTS llm_secrets (
   iv TEXT NOT NULL,
   tag TEXT NOT NULL,
   hint TEXT NOT NULL DEFAULT '',
-  created_at TEXT
+  created_at TEXT,
+  owner_type TEXT NOT NULL DEFAULT '',
+  owner_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS plugin_engine_state (
+  owner_type TEXT NOT NULL DEFAULT 'user',
   owner_user_id TEXT NOT NULL DEFAULT '',
   plugin_id TEXT NOT NULL,
   engine_id TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT,
-  PRIMARY KEY (owner_user_id, plugin_id, engine_id)
+  PRIMARY KEY (owner_type, owner_user_id, plugin_id, engine_id)
 );
 
 -- 场景路由：哪个环节用哪个模型。global 也是这里的普通一行，不是硬编码兜底
 CREATE TABLE IF NOT EXISTS llm_scene_routes (
+  owner_type TEXT NOT NULL DEFAULT 'platform',
+  owner_id TEXT NOT NULL DEFAULT '',
   workspace_id TEXT NOT NULL DEFAULT '',
   surface TEXT NOT NULL,
   kind TEXT NOT NULL,
   model_key TEXT NOT NULL,
   updated_at TEXT,
-  PRIMARY KEY (workspace_id, surface, kind)
+  PRIMARY KEY (owner_type, owner_id, workspace_id, surface, kind)
 );
 `;
 
@@ -1106,6 +1113,96 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       this.logger.warn(`migrate llm_models failed: ${(e as Error).message}`);
     }
+    // 管理员独立插件中心（2026-12-24）：状态表 PK 加 owner_type 重建 + 密钥/路由 owner 列。
+    // 幂等：已有 owner_type 列直接跳过；重建在事务内，失败整表回滚不丢行。
+    try {
+      const rebuildWithOwner = (
+        table: string,
+        createSql: string,
+        copyCols: string,
+        selectExpr: string,
+      ) => {
+        const existing = cols(table).map((c) => c.name);
+        if (!existing.length || existing.includes('owner_type')) return;
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          this.db.exec(createSql);
+          this.db.exec(`INSERT OR IGNORE INTO ${table}_new(${copyCols}) SELECT ${selectExpr} FROM ${table}`);
+          this.db.exec(`DROP TABLE ${table}`);
+          this.db.exec(`ALTER TABLE ${table}_new RENAME TO ${table}`);
+          this.db.exec('COMMIT');
+          this.logger.log(`migrate: ${table} rebuilt with owner_type`);
+        } catch (e) {
+          try { this.db.exec('ROLLBACK'); } catch { /* noop */ }
+          throw e;
+        }
+      };
+      rebuildWithOwner(
+        'plugin_user_state',
+        `CREATE TABLE plugin_user_state_new (
+          owner_type TEXT NOT NULL DEFAULT 'user', owner_user_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL DEFAULT '{}', updated_at TEXT,
+          PRIMARY KEY (owner_type, owner_user_id, plugin_id))`,
+        'owner_type,owner_user_id,plugin_id,enabled,config,updated_at',
+        "'user',owner_user_id,plugin_id,enabled,config,updated_at",
+      );
+      rebuildWithOwner(
+        'plugin_engine_state',
+        `CREATE TABLE plugin_engine_state_new (
+          owner_type TEXT NOT NULL DEFAULT 'user', owner_user_id TEXT NOT NULL DEFAULT '',
+          plugin_id TEXT NOT NULL, engine_id TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1, updated_at TEXT,
+          PRIMARY KEY (owner_type, owner_user_id, plugin_id, engine_id))`,
+        'owner_type,owner_user_id,plugin_id,engine_id,enabled,updated_at',
+        "'user',owner_user_id,plugin_id,engine_id,enabled,updated_at",
+      );
+      rebuildWithOwner(
+        'user_engine_prefs',
+        `CREATE TABLE user_engine_prefs_new (
+          owner_type TEXT NOT NULL DEFAULT 'user', owner_user_id TEXT NOT NULL, engine_id TEXT NOT NULL,
+          shown_model_ids TEXT NOT NULL DEFAULT '[]', updated_at TEXT,
+          PRIMARY KEY (owner_type, owner_user_id, engine_id))`,
+        'owner_type,owner_user_id,engine_id,shown_model_ids,updated_at',
+        "'user',owner_user_id,engine_id,shown_model_ids,updated_at",
+      );
+      rebuildWithOwner(
+        'llm_scene_routes',
+        `CREATE TABLE llm_scene_routes_new (
+          owner_type TEXT NOT NULL DEFAULT 'platform', owner_id TEXT NOT NULL DEFAULT '',
+          workspace_id TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL, kind TEXT NOT NULL,
+          model_key TEXT NOT NULL, updated_at TEXT,
+          PRIMARY KEY (owner_type, owner_id, workspace_id, surface, kind))`,
+        'owner_type,owner_id,workspace_id,surface,kind,model_key,updated_at',
+        "CASE WHEN workspace_id='' THEN 'platform' ELSE 'user' END,'',workspace_id,surface,kind,model_key,updated_at",
+      );
+      // llm_secrets 补 owner 列并按引用方回填（实例优先，其次模型行）
+      const secretCols = cols('llm_secrets').map((c) => c.name);
+      if (secretCols.length && !secretCols.includes('owner_type')) {
+        this.db.exec("ALTER TABLE llm_secrets ADD COLUMN owner_type TEXT NOT NULL DEFAULT ''");
+        this.db.exec("ALTER TABLE llm_secrets ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''");
+        this.logger.log('migrate: llm_secrets owner columns added');
+      }
+      if (secretCols.length) {
+        this.db.exec(`UPDATE llm_secrets SET
+          owner_type=COALESCE((SELECT owner_type FROM llm_provider_instances WHERE secret_ref=llm_secrets.id AND secret_ref<>'' LIMIT 1), owner_type),
+          owner_id=COALESCE((SELECT owner_user_id FROM llm_provider_instances WHERE secret_ref=llm_secrets.id AND secret_ref<>'' LIMIT 1), owner_id)
+          WHERE owner_type=''`);
+        this.db.exec(`UPDATE llm_secrets SET
+          owner_type=COALESCE((SELECT owner_type FROM llm_models WHERE secret_ref=llm_secrets.id AND secret_ref<>'' LIMIT 1), owner_type),
+          owner_id=COALESCE((SELECT owner_user_id FROM llm_models WHERE secret_ref=llm_secrets.id AND secret_ref<>'' LIMIT 1), owner_id)
+          WHERE owner_type=''`);
+      }
+      // BYOK 实例防同名重复：同 owner+kind+模板+名称唯一
+      try {
+        this.db.exec(
+          'CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_provider_instances_owner_name ON llm_provider_instances(owner_type, owner_user_id, kind, template_slug, name)',
+        );
+      } catch (e) {
+        this.logger.warn(`migrate provider instance unique index skipped (存量重名?): ${(e as Error).message}`);
+      }
+    } catch (e) {
+      this.logger.warn(`migrate admin owner isolation failed: ${(e as Error).message}`);
+    }
     // 插件中心/模型归属（2026-12-24）：owner 列 + 实例/偏好/用户插件态 + 存量全局桥接/BYOK 归人。
     // 存量目标：test@metadream.local 存在则归它；否则保留 legacy owner 明示，不猜邮箱、不丢数据。
     try {
@@ -1166,26 +1263,29 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         WHERE owner_type='platform'`).run(legacyOwner);
       this.db.prepare(`UPDATE plugin_engine_state SET owner_user_id=? WHERE owner_user_id=''`).run(legacyOwner);
       const hasPlugins = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='plugins'").get() as any;
-      if (testUser?.id && hasPlugins) {
+      // 只在状态表全空时复制存量全局开关：管理员资产迁移后 test 行已迁走，
+      // 若每启动都复制会把 test 插件中心重新填回来，破坏不互通。
+      const stateCount = (this.db.prepare('SELECT COUNT(*) AS n FROM plugin_user_state').get() as any)?.n ?? 0;
+      if (testUser?.id && hasPlugins && Number(stateCount) === 0) {
         // 存量全局插件开关/config 复制为目标用户的接入状态（原样保留体验）
         const legacyPlugins = this.db.prepare('SELECT id,enabled,config FROM plugins').all() as any[];
-        const ins = this.db.prepare(`INSERT OR IGNORE INTO plugin_user_state(owner_user_id,plugin_id,enabled,config,updated_at)
-          VALUES (?,?,?,?,?)`);
+        const ins = this.db.prepare(`INSERT OR IGNORE INTO plugin_user_state(owner_type,owner_user_id,plugin_id,enabled,config,updated_at)
+          VALUES ('user',?,?,?,?,?)`);
         for (const r of legacyPlugins) ins.run(legacyOwner, r.id, r.enabled ?? 1, r.config ?? '{}', ts);
       }
       // 存量 BYOK 聚合成供应商实例（按 owner/provider/endpoint/secret_ref），回填 instance_id
       const byokRows = this.db.prepare(`SELECT * FROM llm_models WHERE mode='byok' AND (instance_id='' OR instance_id IS NULL)`).all() as any[];
       const instByKey = new Map<string, string>();
       for (const r of byokRows) {
-        const k = [r.owner_user_id, r.provider, r.endpoint, r.secret_ref].join('|');
+        const k = [r.owner_type || 'user', r.owner_user_id, r.provider, r.endpoint, r.secret_ref].join('|');
         let instId = instByKey.get(k);
         if (!instId) {
           instId = 'inst_' + uid();
           instByKey.set(k, instId);
           this.db.prepare(`INSERT INTO llm_provider_instances
             (id,owner_type,owner_user_id,workspace_id,kind,template_slug,name,icon,endpoint,secret_ref,advanced_json,status,sort_order,created_at,updated_at)
-            VALUES (?,'user',?,?,'byok',?,?, '',?,?, '{}','enabled',100,?,?)`)
-            .run(instId, r.owner_user_id || legacyOwner, r.workspace_id || '', r.provider || 'custom', r.provider || '我的供应商', r.endpoint || '', r.secret_ref || '', ts, ts);
+            VALUES (?,?,?,?,'byok',?,?, '',?,?, '{}','enabled',100,?,?)`)
+            .run(instId, r.owner_type === 'admin' ? 'admin' : 'user', r.owner_user_id || legacyOwner, r.workspace_id || '', r.provider || 'custom', r.provider || '我的供应商', r.endpoint || '', r.secret_ref || '', ts, ts);
         }
         this.db.prepare('UPDATE llm_models SET instance_id=? WHERE id=?').run(instId, r.id);
       }

@@ -68,9 +68,11 @@ export const NAV_GROUPS: NavGroup[] = [
       { path: '/compliance', name: '合规规则库', icon: 'ShieldAlert', description: '敏感词规则、分类与命中动作', permissions: ['compliance:read'] },
       { path: '/help-content', name: '帮助手册', icon: 'BookOpenText', description: '前台帮助与产品手册内容', permissions: ['help:read'] },
       { path: '/system-ops', name: '系统运维', icon: 'Wrench', description: '环境配置、采集通道与自动采集调度', permissions: ['system:read'] },
-      // 管理端插件：管理员自己装的管理插件（巡检/研判/积分异常），与用户插件中心（3100）分离，不含用户插件管控
-      { path: '/plugins', name: '管理插件', icon: 'Blocks', description: '管理员自装的管理插件：巡检、研判、积分异常', permissions: ['admin-plugins:read'] },
-      { path: '/plugin-center', name: '插件中心', icon: 'Plug', description: '绑定本人用户账号后在后台直接使用插件生态', permissions: ['models:read'] },
+      // 运维插件：系统运维线（巡检/研判/积分异常），与管理员个人插件中心（我的插件/我的模型）分离，避免混淆
+      { path: '/plugins', name: '运维插件', icon: 'Blocks', description: '系统运维插件：巡检、异常研判、积分异常检测', permissions: ['admin-plugins:read'] },
+      // 管理员独立插件中心：自己的插件/引擎/模型，与用户端 3100 不互通，不绑定普通用户账号
+      { path: '/plugin-center', name: '我的插件', icon: 'Plug', description: '管理员自己的插件与本地引擎，与用户端不互通', permissions: ['models:read'] },
+      { path: '/my-models', name: '我的模型', icon: 'Boxes', description: '管理员自己的 BYOK 供应商、本地桥接与平台供给', permissions: ['models:read'] },
       { path: '/task-center', name: '任务中心', icon: 'ListTodo', description: '跨工作台任务查询与取消', permissions: ['tasks:read'] },
       { path: '/storage', name: '存储治理', icon: 'HardDrive', description: '文件用量、配额与临时文件清理', permissions: ['storage:read'] },
       { path: '/audit', name: '审计日志', icon: 'ScrollText', description: '管理员操作留痕查询', permissions: ['audit:read', 'system:read'] },

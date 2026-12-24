@@ -423,28 +423,35 @@ export function startBridgeAgentInstall(id: string): BridgeInstallStart {
  */
 const disabledByOwner = new Map<string, Set<string>>();
 
-/** 由 plugin.service 同步某用户的禁用集（owner='' 为旧全局兼容桶） */
-export function setDisabledEngines(ids: string[], ownerUserId = ''): void {
-  disabledByOwner.set(ownerUserId || '', new Set(ids));
+/** 引擎启停的 owner 作用域键：user/admin 同 id 也不会串（'' 为旧全局兼容桶） */
+export function ownerScopeKey(ownerType: string, ownerId: string): string {
+  return ownerId ? `${ownerType || 'user'}:${ownerId}` : '';
 }
 
-/** 启动时全量载入：owner -> 禁用引擎 */
-export function setAllDisabledEngines(rows: Array<{ owner_user_id: string; engine_id: string }>): void {
+/** 由 plugin.service 同步某 owner 的禁用集（key=ownerScopeKey，'' 为旧全局兼容桶） */
+export function setDisabledEngines(ids: string[], ownerKey = ''): void {
+  disabledByOwner.set(ownerKey || '', new Set(ids));
+}
+
+/** 启动时全量载入：owner 作用域 -> 禁用引擎 */
+export function setAllDisabledEngines(
+  rows: Array<{ owner_type?: string; owner_user_id: string; engine_id: string }>,
+): void {
   disabledByOwner.clear();
   for (const r of rows) {
-    const k = r.owner_user_id || '';
+    const k = ownerScopeKey(r.owner_type || 'user', r.owner_user_id || '');
     if (!disabledByOwner.has(k)) disabledByOwner.set(k, new Set());
     disabledByOwner.get(k)!.add(r.engine_id);
   }
 }
 
-export function disabledEngineIds(ownerUserId = ''): string[] {
-  return [...(disabledByOwner.get(ownerUserId || '') ?? [])];
+export function disabledEngineIds(ownerKey = ''): string[] {
+  return [...(disabledByOwner.get(ownerKey || '') ?? [])];
 }
 
-/** 该引擎是否被该用户禁用；未传 owner 时只看旧全局桶（兼容无用户上下文的旧调用） */
-export function isEngineDisabled(id: string, ownerUserId?: string): boolean {
-  return disabledByOwner.get(ownerUserId ?? '')?.has(id) ?? false;
+/** 该引擎是否被该 owner 禁用（key=ownerScopeKey）；未传时只看旧全局桶 */
+export function isEngineDisabled(id: string, ownerKey?: string): boolean {
+  return disabledByOwner.get(ownerKey ?? '')?.has(id) ?? false;
 }
 
 /** 按 id 取引擎规格（纯数据，不探测） */
@@ -457,9 +464,9 @@ export function engineLabel(id: string): string {
   return engineSpec(id)?.label ?? id;
 }
 
-export async function detectBridgeAgents(force = false, ownerUserId = ''): Promise<BridgeAgentStatus[]> {
+export async function detectBridgeAgents(force = false, ownerKey = ''): Promise<BridgeAgentStatus[]> {
   const overlay = (list: BridgeAgentStatus[]) =>
-    list.map((a) => ({ ...a, enabled: !isEngineDisabled(a.id, ownerUserId) }));
+    list.map((a) => ({ ...a, enabled: !isEngineDisabled(a.id, ownerKey) }));
   if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return overlay(cached.list);
 
   const list = await Promise.all(

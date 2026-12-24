@@ -181,118 +181,282 @@ export class AdminOpsController {
     };
   }
 
-  /* ================= 插件中心（后台内可用） =================
-   * 管理员绑定本人用户端账号后，在后台直接使用插件生态：所有读写都按绑定用户
-   * 作用域执行（owner 仍是该用户，永不出现 owner=管理员的模型），审计同时记
-   * actor 管理员与 owner_user_id。不看、不动其他用户的插件/Key。 */
+  /* ================= 我的插件 / 我的模型（管理员独立插件中心） =================
+   * 管理员拥有自己的一套插件/引擎/模型/BYOK：owner_type='admin'、owner=管理员本人，
+   * 与用户端 3100 互不可见、互不可操作，不再绑定 test 等普通用户账号。
+   * 业务逻辑复用 PluginService/ModelsService 核心服务，只换 owner 作用域；
+   * 写操作审计同时记 actor 管理员与 owner。权限点 my-plugins:read/write 独立于平台模型维护。 */
 
-  private linkedUid(req: any): string {
-    const linked = this.adminSvc.linkedUser(this.admin(req).id);
-    if (!linked) {
-      throw new BadRequestException('尚未绑定用户端账号：先在本页绑定你的用户账号，再使用插件中心');
-    }
-    return linked.id;
+  private auditPlugin(req: any, action: string, target: string, detail: unknown = {}) {
+    const admin = this.admin(req);
+    this.audit(req, action, target, {
+      ...(detail as object),
+      owner_type: 'admin',
+      owner_id: admin.id,
+    });
   }
 
-  private auditPlugin(req: any, action: string, target: string, ownerUid: string, detail: unknown = {}) {
-    this.audit(req, action, target, { ...(detail as object), owner_user_id: ownerUid });
-  }
-
-  @RequirePermission('models:read')
+  @RequirePermission('my-plugins:read')
   @Get('plugin-center')
   async pluginCenter(@Req() req: any) {
     const admin = this.admin(req);
-    const linked = this.adminSvc.linkedUser(admin.id);
-    const canWrite = this.adminSvc.hasPermission(admin.id, 'models:write');
+    const canWrite = this.adminSvc.hasPermission(admin.id, 'my-plugins:write');
     return {
+      owner: { owner_type: 'admin', owner_id: admin.id, username: admin.username },
       aggregate: this.models.aggregateStats(),
       byok: this.models.byokStats(),
-      linked_user: linked,
+      linked_user: null,
       can_write: canWrite,
-      candidates: canWrite ? this.adminSvc.linkableUsers() : [],
-      // 只列用户插件；surface=admin 的管理插件在 /plugins，不混进插件中心
-      plugins: linked ? (await this.plugins.list(linked.id)).filter((p: any) => p.surface !== 'admin') : [],
-      engines: linked ? ((await this.plugins.engines('local-agent-bridge', false, linked.id)) ?? []) : [],
+      candidates: [],
+      // 只列用户插件形态；surface=admin 的运维插件在 /plugins，不混进我的插件
+      plugins: (await this.plugins.list(admin.id, 'admin')).filter((p: any) => p.surface !== 'admin'),
+      engines: (await this.plugins.engines('local-agent-bridge', false, admin.id, 'admin')) ?? [],
     };
   }
 
-  @RequirePermission('models:write')
+  @RequirePermission('my-plugins:write')
   @Post('plugin-center/bind')
-  bindPluginCenterUser(@Req() req: any, @Body() body: any) {
-    const linked = this.adminSvc.bindLinkedUser(this.admin(req).id, body?.user_id ?? null);
-    return { linked_user: linked };
+  bindPluginCenterUser() {
+    throw new GoneException('管理员独立插件中心已上线：不再绑定用户端账号，插件与模型直接挂管理员本人');
   }
 
-  @RequirePermission('models:write')
+  @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/toggle')
-  async toggleLinkedPlugin(@Req() req: any, @Param('id') id: string, @Body() body: any) {
-    const uid = this.linkedUid(req);
-    const plugin = await this.plugins.toggle(id, !!body?.enabled, uid);
+  async toggleMyPlugin(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const admin = this.admin(req);
+    const plugin = await this.plugins.toggle(id, !!body?.enabled, admin.id, 'admin');
     if (!plugin) throw new NotFoundException(`插件不存在：${id}`);
-    this.auditPlugin(req, 'plugin_center:plugin_toggle', id, uid, { enabled: !!body?.enabled });
+    this.auditPlugin(req, 'plugin_center:plugin_toggle', id, { enabled: !!body?.enabled });
     return { plugin };
   }
 
-  @RequirePermission('models:write')
+  @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/probe')
-  async probeLinkedPlugin(@Req() req: any, @Param('id') id: string) {
-    const uid = this.linkedUid(req);
-    return { probe: await this.plugins.probe(id, uid) };
+  async probeMyPlugin(@Req() req: any, @Param('id') id: string) {
+    return { probe: await this.plugins.probe(id, this.admin(req).id, 'admin') };
   }
 
-  @RequirePermission('models:read')
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/plugins/:id/config')
+  async saveMyPluginConfig(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const plugin = await this.plugins.saveConfig(id, body?.config ?? {}, this.admin(req).id, 'admin');
+    if (!plugin) throw new NotFoundException(`插件不存在：${id}`);
+    this.auditPlugin(req, 'plugin_center:plugin_config', id, { keys: Object.keys(body?.config ?? {}) });
+    return { plugin };
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/plugins/:id/settings')
+  async saveMyPluginSettings(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const values = (body?.settings ?? body ?? {}) as Record<string, any>;
+    delete (values as any).settings;
+    const result = await this.plugins.saveSettings(id, values, this.admin(req).id, 'admin');
+    this.auditPlugin(req, 'plugin_center:plugin_settings', id, {
+      keys: Object.keys(values),
+      errors: result.errors?.length ?? 0,
+    });
+    return result;
+  }
+
+  @RequirePermission('my-plugins:read')
   @Get('plugin-center/plugins/:id/engines')
-  async linkedEngines(@Req() req: any, @Param('id') id: string, @Query('refresh') refresh?: string) {
-    const uid = this.linkedUid(req);
-    const engines = await this.plugins.engines(id, refresh === '1' || refresh === 'true', uid);
+  async myEngines(@Req() req: any, @Param('id') id: string, @Query('refresh') refresh?: string) {
+    const engines = await this.plugins.engines(id, refresh === '1' || refresh === 'true', this.admin(req).id, 'admin');
     if (engines === null) throw new NotFoundException(`插件不存在：${id}`);
     return { engines, observedAt: new Date().toISOString() };
   }
 
-  @RequirePermission('models:write')
+  @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/engines/:engineId/toggle')
-  async toggleLinkedEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string, @Body() body: any) {
-    const uid = this.linkedUid(req);
-    const result = await this.plugins.setEngineEnabled(id, engineId, body?.enabled !== false, uid);
-    this.auditPlugin(req, 'plugin_center:engine_toggle', `${id}/${engineId}`, uid, { enabled: body?.enabled !== false });
+  async toggleMyEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string, @Body() body: any) {
+    const result = await this.plugins.setEngineEnabled(id, engineId, body?.enabled !== false, this.admin(req).id, 'admin');
+    this.auditPlugin(req, 'plugin_center:engine_toggle', `${id}/${engineId}`, { enabled: body?.enabled !== false });
     return result;
   }
 
-  @RequirePermission('models:write')
+  @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/engines/:engineId/models/:modelRowId/toggle')
-  async toggleLinkedEngineModel(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string, @Param('modelRowId') modelRowId: string, @Body() body: any) {
-    const uid = this.linkedUid(req);
-    const result = await this.plugins.setEngineModelEnabled(id, engineId, modelRowId, body?.enabled !== false, uid);
-    this.auditPlugin(req, 'plugin_center:model_toggle', `${id}/${engineId}/${modelRowId}`, uid, { enabled: body?.enabled !== false });
+  async toggleMyEngineModel(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string, @Param('modelRowId') modelRowId: string, @Body() body: any) {
+    const result = await this.plugins.setEngineModelEnabled(id, engineId, modelRowId, body?.enabled !== false, this.admin(req).id, 'admin');
+    this.auditPlugin(req, 'plugin_center:model_toggle', `${id}/${engineId}/${modelRowId}`, { enabled: body?.enabled !== false });
     return result;
   }
 
-  @RequirePermission('models:write')
+  @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/engines/:engineId/attach')
-  async attachLinkedEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string) {
-    const uid = this.linkedUid(req);
-    const engines = await this.plugins.engines(id, false, uid);
+  async attachMyEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string, @Body() body: any) {
+    const admin = this.admin(req);
+    const engines = await this.plugins.engines(id, false, admin.id, 'admin');
     if (engines === null) throw new NotFoundException(`插件不存在：${id}`);
-    const result = await this.models.attachEngine(engineId, '', null, uid);
-    this.auditPlugin(req, 'plugin_center:engine_attach', `${id}/${engineId}`, uid);
+    const enabledModelIds = Array.isArray(body?.models) ? body.models.map(String) : null;
+    const result = await this.models.attachEngine(engineId, '', enabledModelIds, admin.id, 'admin');
+    this.auditPlugin(req, 'plugin_center:engine_attach', `${id}/${engineId}`, {
+      added: (result as any)?.added, removed: (result as any)?.removed,
+    });
     return result;
   }
 
-  @RequirePermission('models:write')
+  @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/engines/:engineId/sync')
-  async syncLinkedEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string) {
-    const uid = this.linkedUid(req);
-    const result = await this.models.syncGroup(`engine:${engineId}`, uid);
-    this.auditPlugin(req, 'plugin_center:engine_sync', `${id}/${engineId}`, uid);
+  async syncMyEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string) {
+    const result = await this.models.syncGroup(`engine:${engineId}`, this.admin(req).id, 'admin');
+    this.auditPlugin(req, 'plugin_center:engine_sync', `${id}/${engineId}`, {
+      added: (result as any)?.added, removed: (result as any)?.removed,
+    });
     return result;
   }
 
-  @RequirePermission('models:write')
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/plugins/:id/engines/:engineId/detach-preview')
+  async detachMyEnginePreview(@Req() req: any, @Param('engineId') engineId: string) {
+    return this.models.detachPreview(`engine:${engineId}`, this.admin(req).id, 'admin');
+  }
+
+  @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/engines/:engineId/detach')
-  async detachLinkedEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string, @Body() body: any) {
-    const uid = this.linkedUid(req);
-    const result = await this.models.detachGroup(`engine:${engineId}`, uid, { clearPrefs: !!body?.clear_prefs });
-    this.auditPlugin(req, 'plugin_center:engine_detach', `${id}/${engineId}`, uid);
+  async detachMyEngine(@Req() req: any, @Param('id') id: string, @Param('engineId') engineId: string, @Body() body: any) {
+    const result = await this.models.detachGroup(
+      `engine:${engineId}`, this.admin(req).id, { clearPrefs: !!body?.clear_prefs }, 'admin',
+    );
+    this.auditPlugin(req, 'plugin_center:engine_detach', `${id}/${engineId}`, {
+      removed_models: (result as any)?.removed_models,
+      affected_routes: (result as any)?.affected_routes,
+    });
+    return result;
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/plugins/:id/detach-all')
+  async detachAllMyEngines(@Req() req: any, @Param('id') id: string) {
+    const result = await this.models.removeGroupsByPlugin(id, this.admin(req).id, 'admin');
+    this.auditPlugin(req, 'plugin_center:detach_all', id, { ...result });
+    return result;
+  }
+
+  /* ---- 我的模型：BYOK 供应商卡 + 桥接组 + 平台只读（镜像用户端 /my/models） ---- */
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/models/instances')
+  async myModelInstances(@Req() req: any) {
+    const admin = this.admin(req);
+    const data = await this.models.myInstances(admin.id, 'admin');
+    return { ...data, can_write: this.adminSvc.hasPermission(admin.id, 'my-plugins:write') };
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/models/instances')
+  async createMyModelInstance(@Req() req: any, @Body() body: any) {
+    const result: any = await this.models.createMyInstance(this.admin(req).id, body ?? {}, 'admin');
+    this.auditPlugin(req, 'plugin_center:byok_create', String(result?.id ?? ''), {
+      name: result?.name, template_slug: result?.template_slug, model_count: result?.model_count,
+    });
+    return result;
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Put('plugin-center/models/instances/:id')
+  updateMyModelInstance(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const result: any = this.models.updateMyInstance(this.admin(req).id, id, body ?? {}, 'admin');
+    this.auditPlugin(req, 'plugin_center:byok_update', id, {
+      name: result?.name, model_count: result?.model_count,
+      secret_replaced: !!String(body?.api_key ?? '').trim(),
+    });
+    return result;
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/models/instances/:id/delete-preview')
+  myModelInstanceDeletePreview(@Req() req: any, @Param('id') id: string) {
+    return this.models.myInstanceDeletePreview(this.admin(req).id, id, 'admin');
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Delete('plugin-center/models/instances/:id')
+  deleteMyModelInstance(@Req() req: any, @Param('id') id: string) {
+    const result: any = this.models.deleteMyInstance(this.admin(req).id, id, 'admin');
+    this.auditPlugin(req, 'plugin_center:byok_delete', id, {
+      removed_models: result?.removed_models, affected_routes: result?.affected_routes,
+    });
+    return result;
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/models/templates')
+  myModelTemplates() {
+    return this.models.providerTemplates();
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/models/detect-protocol')
+  detectMyModelProtocol(@Req() req: any, @Body() body: any) {
+    return this.models.detectProtocol(this.admin(req).id, body ?? {}, 'admin');
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/models/test')
+  async testMyModelProvider(@Req() req: any, @Body() body: any) {
+    const result: any = await this.models.testMyProvider(this.admin(req).id, body ?? {}, 'admin');
+    this.auditPlugin(req, 'plugin_center:byok_test', String(body?.template_slug ?? body?.provider ?? 'custom'), {
+      ok: result?.ok, model_id: body?.model_id ?? '',
+    });
+    return result;
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/models/discover')
+  discoverMyModels(@Req() req: any, @Body() body: any) {
+    return this.models.discoverMy(this.admin(req).id, body ?? {}, 'admin');
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/models/instances/:id/probe')
+  async probeMyModelInstance(@Req() req: any, @Param('id') id: string) {
+    const result: any = await this.models.probeMyInstance(this.admin(req).id, id, 'admin');
+    this.auditPlugin(req, 'plugin_center:byok_probe', id, { ok: result?.probe?.ok });
+    return result;
+  }
+
+  /* ---- 我的模型展示开关（BYOK/桥接模型行）与个人场景路由 ---- */
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/models/:modelRowId/toggle')
+  toggleMyModel(@Req() req: any, @Param('modelRowId') modelRowId: string, @Body() body: any) {
+    const admin = this.admin(req);
+    // 桥接模型走引擎行内开关同一核心校验；BYOK 模型按本人实例行校验
+    const detail = this.models.detail(modelRowId, admin.id, 'admin');
+    if (detail.owner_type !== 'admin') {
+      throw new BadRequestException('平台供给模型只读，不能在我的模型里开关');
+    }
+    const result = this.models.setMyModelEnabled(admin.id, modelRowId, body?.enabled !== false, 'admin');
+    this.auditPlugin(req, 'plugin_center:model_toggle', modelRowId, { enabled: body?.enabled !== false });
+    return result;
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/scene-routes')
+  mySceneRoutes(@Req() req: any) {
+    return { routes: this.models.adminSceneRoutes(this.admin(req).id) };
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Put('plugin-center/scene-routes')
+  setMySceneRoute(@Req() req: any, @Body() body: any) {
+    const admin = this.admin(req);
+    const result = this.models.setSceneRoute('', body?.surface, body?.kind, body?.model_key ?? '', {
+      ownerType: 'admin', ownerId: admin.id,
+    });
+    this.auditPlugin(req, 'plugin_center:scene_route', `${body?.surface}/${body?.kind}`, {
+      model_key: body?.model_key ?? '',
+    });
+    return result;
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Delete('plugin-center/scene-routes/:surface/:kind')
+  clearMySceneRoute(@Req() req: any, @Param('surface') surface: string, @Param('kind') kind: string) {
+    const admin = this.admin(req);
+    const result = this.models.setSceneRoute('', surface, kind, '', { ownerType: 'admin', ownerId: admin.id });
+    this.auditPlugin(req, 'plugin_center:scene_route_clear', `${surface}/${kind}`);
     return result;
   }
 
@@ -357,19 +521,19 @@ export class AdminOpsController {
   @RequirePermission('models:write')
   @Post('model-center/groups')
   attachGroup() {
-    throw new GoneException('桥接组属用户本人：请到用户端插件中心以本人账号接入，后台不管用户插件');
+    throw new GoneException('桥接组属本人：管理员请到我的插件接入，用户组后台不管');
   }
 
   @RequirePermission('models:write')
   @Post('model-center/groups/:key/sync')
   syncGroup() {
-    throw new GoneException('桥接组属用户本人：同步请到用户端插件中心/我的模型');
+    throw new GoneException('桥接组属本人：同步请到我的插件/我的模型');
   }
 
   @RequirePermission('models:write')
   @Delete('model-center/groups/:key')
   removeGroup() {
-    throw new GoneException('桥接组属用户本人：断开请到用户端插件中心/我的模型，后台不删用户组');
+    throw new GoneException('桥接组属本人：断开请到我的插件/我的模型，后台不删用户组');
   }
 
   /* ================= 技能中心 ================= */

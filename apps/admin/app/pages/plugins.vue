@@ -39,7 +39,7 @@ async function load() {
     proposals.value = data?.proposals ?? []
     runs.value = data?.runs ?? []
   } catch (e: any) {
-    error.value = e?.status === 403 ? '无权限查看管理插件' : (e?.message ?? '加载失败')
+    error.value = e?.status === 403 ? '无权限查看运维插件' : (e?.message ?? '加载失败')
   } finally {
     loading.value = false
   }
@@ -200,7 +200,7 @@ function statusText(p: any) {
 
 <template>
   <div class="grid gap-5">
-    <PageHeader title="插件" desc="管理员自己装的管理插件，只对本后台生效；不含用户插件管控（用户插件中心在 3100）">
+    <PageHeader title="运维插件" desc="系统运维插件（巡检、异常研判、积分异常检测），只对本后台生效；管理员个人插件在「我的插件」，用户插件中心在 3100">
       <template #actions>
         <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button size="sm" @click="ghOpen = true"><Github />从 GitHub 安装</Button>
@@ -219,7 +219,7 @@ function statusText(p: any) {
       </CardContent>
     </Card>
 
-    <DataState :loading="loading" :error="error" :empty="!loading && !error && !plugins.length" empty-text="暂无管理插件" @retry="load" />
+    <DataState :loading="loading" :error="error" :empty="!loading && !error && !plugins.length" empty-text="暂无运维插件" @retry="load" />
 
     <Card v-if="!loading && !error && plugins.length">
       <CardContent class="grid divide-y divide-line-subtle p-0">
@@ -421,7 +421,7 @@ function statusText(p: any) {
     <!-- GitHub 安装弹窗 -->
     <Dialog
       v-model:open="ghOpen"
-      title="从 GitHub 安装管理插件"
+      title="从 GitHub 安装运维插件"
       desc="只认自家 GitHub 账号；先预览 manifest 与 sha256，逐项确认权限后安装。只装 manifest，宿主不执行任意代码。"
       class="max-w-xl"
     >

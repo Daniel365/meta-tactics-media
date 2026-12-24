@@ -41,8 +41,9 @@ export class SecretsService {
     return this.masterKey() !== null;
   }
 
-  /** 存入一把明文 key，返回 secret id。密钥不可用时抛错，绝不明文落库。 */
-  put(rawKey: string): string {
+  /** 存入一把明文 key，返回 secret id。密钥不可用时抛错，绝不明文落库。
+   * owner 随行落库（user/admin 隔离）：删供应商级联销毁与审计按 owner 校验，防搬记录串户。 */
+  put(rawKey: string, ownerType = '', ownerId = ''): string {
     const plain = String(rawKey ?? '').trim();
     if (!plain) throw new Error('API Key 不能为空');
     const key = this.masterKey();
@@ -54,15 +55,27 @@ export class SecretsService {
     const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     const id = `sec_${randomUUID().replace(/-/g, '')}`;
-    this.db.run(
-      'INSERT INTO llm_secrets (id,ciphertext,iv,tag,hint,created_at) VALUES (?,?,?,?,?,?)',
-      id,
-      enc.toString('base64'),
-      iv.toString('base64'),
-      tag.toString('base64'),
-      plain.length > 4 ? plain.slice(-4) : '****',
-      new Date().toISOString(),
-    );
+    try {
+      this.db.run(
+        'INSERT INTO llm_secrets (id,ciphertext,iv,tag,hint,created_at,owner_type,owner_id) VALUES (?,?,?,?,?,?,?,?)',
+        id,
+        enc.toString('base64'),
+        iv.toString('base64'),
+        tag.toString('base64'),
+        plain.length > 4 ? plain.slice(-4) : '****',
+        new Date().toISOString(),
+        ownerType || '',
+        ownerId || '',
+      );
+    } catch (e) {
+      // 存量库尚未跑 owner 列迁移时回落旧列集（迁移在 storage 启动时补列，正常不会走到）
+      if (!/owner_type|owner_id/.test((e as Error).message)) throw e;
+      this.db.run(
+        'INSERT INTO llm_secrets (id,ciphertext,iv,tag,hint,created_at) VALUES (?,?,?,?,?,?)',
+        id, enc.toString('base64'), iv.toString('base64'), tag.toString('base64'),
+        plain.length > 4 ? plain.slice(-4) : '****', new Date().toISOString(),
+      );
+    }
     return id;
   }
 
@@ -92,9 +105,19 @@ export class SecretsService {
     return row?.hint ?? '';
   }
 
-  /** 删除引用计数归零的密钥（模型被删时调用） */
-  drop(id: string) {
+  /** 删除密钥（模型/供应商被删时调用）。给了 owner 就只删本人的，防串户误删；
+   * 存量无 owner 的行（owner_type=''）允许被其引用方清理。 */
+  drop(id: string, ownerType = '', ownerId = '') {
     if (!id) return;
+    if (ownerType && ownerId) {
+      try {
+        this.db.run(
+          "DELETE FROM llm_secrets WHERE id=? AND (owner_type='' OR (owner_type=? AND owner_id=?))",
+          id, ownerType, ownerId,
+        );
+        return;
+      } catch { /* owner 列未迁移时回落按 id 删 */ }
+    }
     this.db.run('DELETE FROM llm_secrets WHERE id=?', id);
   }
 }

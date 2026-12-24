@@ -5,6 +5,11 @@ export type ModelMode = 'builtin' | 'byok' | 'bridge';
 
 export type { ModelKind };
 
+/** 资产归属：platform=平台供给两边只读；user=普通用户；admin=管理员个人（与用户端互不可见） */
+export type OwnerType = 'platform' | 'user' | 'admin';
+/** 个人资产作用域（owner_user_id 列存 owner id：user 时为 users.id，admin 时为 admin_users.id） */
+export type PersonalOwnerType = 'user' | 'admin';
+
 /** llm_models 行（sqlite 原样，数值字段是 0/1） */
 export interface LlmModelRow {
   id: string;
@@ -36,7 +41,7 @@ export interface LlmModelRow {
   source: string;
   /** 所属模型分组（llm_model_groups.key）；'' = 未分组（预置 / 手建 / BYOK） */
   group_key: string;
-  owner_type: 'platform' | 'user';
+  owner_type: OwnerType;
   owner_user_id: string;
   instance_id: string;
   created_at: string;
@@ -56,7 +61,7 @@ export interface LlmModelGroupRow {
   /** 由哪个插件产生（本地 agent 模式关闭时按它删组）：'local-agent-bridge' */
   plugin_id: string;
   workspace_id: string;
-  owner_type: 'platform' | 'user';
+  owner_type: OwnerType;
   owner_user_id: string;
   sort_order: number;
   created_at: string;
@@ -71,7 +76,7 @@ export interface LlmModelGroupView {
   provider: string;
   plugin_id: string;
   workspace_id: string;
-  owner_type?: 'platform' | 'user';
+  owner_type?: OwnerType;
   sort_order: number;
   installed: boolean;
   /** 是否启用（false = 已安装但被用户在本地桥接里手动禁用） */
@@ -85,6 +90,9 @@ export interface LlmModelGroupView {
 
 /** llm_scene_routes 行 */
 export interface SceneRouteRow {
+  /** platform=平台默认；user=工作台路由；admin=管理员个人路由（owner_id=admin_users.id） */
+  owner_type: OwnerType;
+  owner_id: string;
   workspace_id: string;
   surface: string;
   kind: ModelKind;
@@ -116,7 +124,7 @@ export interface LlmModelView {
   builtin: boolean;
   /** 所属分组 key（来自本地引擎的模型）；'' = 未分组 */
   group_key: string;
-  owner_type: 'platform' | 'user';
+  owner_type: OwnerType;
   instance_id: string;
   /** byok 才有：密钥末四位 */
   secret_hint?: string;
