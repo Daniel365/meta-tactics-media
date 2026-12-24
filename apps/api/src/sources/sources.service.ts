@@ -91,13 +91,16 @@ export class SourcesService {
       const n = Number(v);
       return Number.isFinite(n) && n >= 0 ? n : null;
     };
+    // 粉丝/播放的 0 是「采集链没取到」不是真零（存量行大量写 0），按未取得处理，
+    // 与入库层口径一致；否则卡片显示「粉 0 / 播 0」、数据分析还以为取到了。
+    const pickPos = (v: any): number | null => { const n = pick(v); return n != null && n > 0 ? n : null; };
     return {
       likes: pick(r.likes),
       collects: pick(r.collects),
       comments: pick(r.comments),
       shares: pick(r.shares),
-      plays: pick(r.plays),
-      fans: pick(r.fans),
+      plays: pickPos(r.plays),
+      fans: pickPos(r.fans),
     };
   }
 
@@ -115,7 +118,8 @@ export class SourcesService {
    */
   private dataAnalysis(r: any, m: Record<string, number | null>, minLikes: number) {
     const missing = Object.keys(SourcesService.METRIC_LABEL).filter(
-      (k) => (m as any)[k] === null && (k !== 'plays' || r.platform === 'douyin'),
+      (k) => (m as any)[k] === null
+        && (k !== 'plays' || ['douyin', 'xiaohongshu', 'shipinhao'].includes(r.platform)),
     );
     const ratio = this.ratioOf(m);
     const signals: string[] = [];
@@ -136,8 +140,8 @@ export class SourcesService {
 
     if (m.plays !== null && m.plays > 0 && m.likes !== null) {
       signals.push(`赞播比 ${((m.likes / m.plays) * 100).toFixed(2)}%（点赞 ÷ 播放）。`);
-    } else if (r.platform === 'douyin') {
-      limits.push('播放量未取得，赞播比算不出来；该指标只有平台侧后台或专门接口才有。');
+    } else if (['douyin', 'xiaohongshu', 'shipinhao'].includes(r.platform)) {
+      limits.push('播放量未取得，赞播比算不出来；搜索接口不回传该指标，需详情接口补采或平台侧后台数据。');
     }
 
     if (missing.includes('collects') || missing.includes('comments')) {
@@ -211,15 +215,17 @@ export class SourcesService {
       // gateway 没有旧「稳定上游 id」概念，字段保留给旧前端形状
       upstream_id: '',
       video_ready: Boolean(r.aweme_id || r.video_url),
-      /** 视频时长（秒）；素材行不存，按 aweme_id 去视频情报取。缺就是 null，不补 0 */
+      /** 视频时长（秒）；优先素材行自存的 duration，老行回落 video_intel。缺就是 null，不补 0 */
       duration: this.durationOf(r),
       /** 这条到底有没有正文，前端「提取全文 / 查看全文」靠它切文案 */
       has_fulltext: this.hasRealFulltext(r.fulltext),
     };
   }
 
-  /** 视频时长（秒）：sources 表没有这一列，按 aweme_id 去视频情报找最长的那条 */
+  /** 视频时长（秒）：本行 duration 优先（采集入库直接存），没有再按 aweme_id 去视频情报找 */
   private durationOf(r: any): number | null {
+    const own = Number(r?.duration);
+    if (Number.isFinite(own) && own > 0) return own;
     const aweme = String(r?.aweme_id ?? '').trim();
     if (!aweme) return null;
     const row = this.db.get(
@@ -469,34 +475,37 @@ export class SourcesService {
     for (const v of vids) {
       // 0 粉丝是「没取到」，不是「这个账号真的没有粉丝」——低粉爆款判定依赖这个区别
       const fans = Number(v.author_followers ?? 0) || null;
-      const exists = this.db.get('SELECT id FROM sources WHERE workspace_id=? AND aweme_id=?', workspaceId, v.aweme_id) as any;
+      const exists = this.db.get('SELECT * FROM sources WHERE workspace_id=? AND aweme_id=?', workspaceId, v.aweme_id) as any;
       const metrics = {
         likes: v.likes ?? null,
         comments: v.comments ?? null,
         collects: v.collects ?? null,
         shares: v.shares ?? null,
-        plays: v.plays ?? null,
+        // 播放 0 = 未取得，存 NULL 不存 0（与粉丝同口径）
+        plays: Number(v.plays ?? 0) > 0 ? Number(v.plays) : null,
+        duration: Number(v.duration ?? 0) > 0 ? Number(v.duration) : null,
       };
       if (exists) {
         // 情报行是持续刷新的，素材行跟上它；null 不覆盖已有真值
         const keep = (next: any, prev: any) => (next === null || next === undefined ? prev : next);
         this.db.run(
-          'UPDATE sources SET likes=?, fans=?, comments=?, collects=?, shares=?, plays=? WHERE id=?',
+          'UPDATE sources SET likes=?, fans=?, comments=?, collects=?, shares=?, plays=?, duration=? WHERE id=?',
           keep(metrics.likes, exists.likes), keep(fans, exists.fans),
           keep(metrics.comments, exists.comments), keep(metrics.collects, exists.collects),
           keep(metrics.shares, exists.shares), keep(metrics.plays, exists.plays),
+          keep(metrics.duration, exists.duration),
           exists.id,
         );
         continue;
       }
       const url = v.url || `https://www.douyin.com/video/${v.aweme_id}`;
       this.db.run(
-        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id,duration)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         uid(), workspaceId, 'douyin', v.title || '抖音视频', v.author_nickname || '抖音用户', url,
         'work',
         fans, metrics.likes, metrics.comments, metrics.collects, metrics.shares, metrics.plays,
-        v.fetched_at ?? now(), '', 0, now(), v.cover_url || '', v.aweme_id,
+        v.fetched_at ?? now(), '', 0, now(), v.cover_url || '', v.aweme_id, metrics.duration,
       );
       added++;
     }
@@ -536,7 +545,7 @@ export class SourcesService {
   create(workspaceId: string, body: any) {
     const id = uid();
     this.db.run(
-      'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at,cover_url,aweme_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at,cover_url,aweme_id,duration) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       id,
       workspaceId,
       body.platform ?? 'other',
@@ -552,6 +561,7 @@ export class SourcesService {
       now(),
       body.cover_url ?? '',
       body.aweme_id ?? '',
+      Number(body.duration ?? 0) > 0 ? Number(body.duration) : null,
     );
     // 配图单独成表：一条长文可能十几张图，塞进 sources 的列既撑爆行也不好查
     if (Array.isArray(body.images) && body.images.length) this.saveImages(body.images, id);
@@ -1505,7 +1515,9 @@ export class SourcesService {
       const comments = v.stats?.comments ?? null;
       const collects = v.stats?.collects ?? null;
       const shares = v.stats?.shares ?? null;
-      const plays = v.stats?.plays ?? null;
+      // 播放 0 = 搜索接口没给（gateway-item 折的 0），存 NULL 不冒充真零，与粉丝同口径
+      const plays = Number(v.stats?.plays ?? 0) > 0 ? Number(v.stats?.plays) : null;
+      const duration = Number(v.duration ?? 0) > 0 ? Number(v.duration) : null;
       // 0 粉丝是「没取到」，不是「这个账号真的没有粉丝」——低粉爆款判定依赖这个区别
       const fans = Number(v.author?.follower_count ?? 0) || null;
       const cover = v.cover_url ?? '';
@@ -1514,10 +1526,10 @@ export class SourcesService {
       if (exists) {
         const keep = (next: any, prev: any) => (next === null || next === undefined ? prev : next);
         this.db.run(
-          'UPDATE sources SET likes=?, fans=?, comments=?, collects=?, shares=?, plays=?, cover_url=CASE WHEN ?<>\'\' THEN ? ELSE cover_url END, aweme_id=CASE WHEN ?<>\'\' THEN ? ELSE aweme_id END WHERE id=?',
+          'UPDATE sources SET likes=?, fans=?, comments=?, collects=?, shares=?, plays=?, duration=?, cover_url=CASE WHEN ?<>\'\' THEN ? ELSE cover_url END, aweme_id=CASE WHEN ?<>\'\' THEN ? ELSE aweme_id END WHERE id=?',
           keep(likes, exists.likes), keep(fans, exists.fans),
           keep(comments, exists.comments), keep(collects, exists.collects),
-          keep(shares, exists.shares), keep(plays, exists.plays),
+          keep(shares, exists.shares), keep(plays, exists.plays), keep(duration, exists.duration),
           cover, cover, aweme, aweme,
           exists.id,
         );
@@ -1526,12 +1538,12 @@ export class SourcesService {
       }
       const ratio = likes !== null && fans !== null && fans > 0 ? likes / fans : null;
       this.db.run(
-        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id,duration)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         uid(), workspaceId, platform, v.title || `${platformLabel(platform as any)}作品`, v.author?.nickname || `${platformLabel(platform as any)}用户`, url,
         ratio !== null && ratio >= 1 && fans! <= 10000 ? 'hot' : 'work',
         fans, likes, comments, collects, shares, plays,
-        v.published_at ?? v.fetched_at ?? now(), '', 0, now(), cover, aweme,
+        v.published_at ?? v.fetched_at ?? now(), '', 0, now(), cover, aweme, duration,
       );
       added++;
     }

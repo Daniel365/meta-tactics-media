@@ -455,6 +455,8 @@ CREATE TABLE IF NOT EXISTS sources (
   comments INTEGER,
   shares INTEGER,
   plays INTEGER,
+  -- 视频时长（秒，可带小数）。采集入库直接存，不再只靠 video_intel 按 aweme_id 回查
+  duration REAL,
   -- 素材库自己的收藏位：与选题页的 saved（采用/收藏选题）语义分开，互不影响
   library_favorite INTEGER DEFAULT 0
 );
@@ -1335,6 +1337,10 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           this.db.exec(`ALTER TABLE sources ADD COLUMN ${col} INTEGER`);
           this.logger.log(`migrate: sources.${col} added`);
         }
+      }
+      if (srcCols.length && !srcCols.includes('duration')) {
+        this.db.exec('ALTER TABLE sources ADD COLUMN duration REAL');
+        this.logger.log('migrate: sources.duration added');
       }
       if (srcCols.length && !srcCols.includes('library_favorite')) {
         this.db.exec('ALTER TABLE sources ADD COLUMN library_favorite INTEGER DEFAULT 0');

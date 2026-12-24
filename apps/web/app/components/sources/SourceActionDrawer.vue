@@ -418,7 +418,7 @@
             <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">评论</dt><dd class="font-mono tabular-nums">{{ fmtNum(item?.comments) }}</dd></div>
             <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">分享</dt><dd class="font-mono tabular-nums">{{ fmtNum(item?.shares) }}</dd></div>
             <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">播放</dt><dd class="font-mono tabular-nums">{{ fmtNum(playsValue) }}</dd></div>
-            <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">粉丝</dt><dd class="font-mono tabular-nums">{{ fmtNum(item?.fans) }}</dd></div>
+            <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">粉丝</dt><dd class="font-mono tabular-nums">{{ fmtNum(fansValue) }}</dd></div>
           </dl>
           <p class="text-[11px] leading-relaxed text-muted-foreground">平台 {{ platformText }} · 类型 {{ item?.kind === 'image' ? '图文' : item?.kind === 'hot' ? '热点线索' : '视频' }}</p>
           <p v-if="dataAnalysis?.ratio !== null && dataAnalysis?.ratio !== undefined" class="text-[11px] text-muted-foreground">赞粉比 {{ Number(dataAnalysis.ratio).toFixed(2) }}（点赞 ÷ 粉丝）</p>
@@ -656,6 +656,11 @@ const excerpt = computed(() => {
 const playsValue = computed(() => {
   const p = Number(props.item?.metrics?.plays ?? props.item?.plays ?? 0);
   return Number.isFinite(p) && p > 0 ? p : null;
+});
+/* 粉丝 0 = 采集链未取得，显示「—」不显示 0（与播放同口径） */
+const fansValue = computed(() => {
+  const f = Number(props.item?.metrics?.fans ?? props.item?.fans ?? 0);
+  return Number.isFinite(f) && f > 0 ? f : null;
 });
 const dataAnalysis = computed(() => props.item?.data_analysis ?? null);
 const METRIC_LABEL: Record<string, string> = {

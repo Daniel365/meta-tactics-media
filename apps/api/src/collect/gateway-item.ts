@@ -16,20 +16,27 @@ import type { VideoItem, VideoSource } from '../video-intel/video-intel.adapter'
  *   media[0].cover_url               cover_url
  *   media[0].url                     video_url
  *   topics[].name                    hashtags
- *   media[0].duration_s              duration
+ *   duration_s（顶层优先）           duration
  *
  * 语义差异要注意的：
  *   - duration：gateway 是**秒**（已从毫秒转过），metadream 也存秒。直接搬。
  *   - video_url：gateway 的搜索接口不返回可播放直链（只有封面），
  *     所以这个字段会是空串。metadream 的 UI 靠它判断能否预览，
  *     空串 = 不可预览，比填一个会过期的假链更诚实。
- *   - plays：搜索接口不返回播放量，填 0 会污染统计（0 是真的零），
- *     所以下游要区分「0」和「未知」得看 source。
+ *   - plays / follower_count：搜索接口不返回时这里折成 0（VideoItem 类型是 number），
+ *     入库层（upsertRealSources）把 0 按「未取得」存 NULL，卡片显示「—」不显示 0。
  */
 export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoItem> = {}): VideoItem {
-  const m = Array.isArray(c.media) ? c.media[0] : null;
+  const media: any[] = Array.isArray(c.media) ? c.media : [];
   const stats = c.stats ?? {};
   const author = c.author ?? {};
+  // 时长：顶层 duration_s 优先（视频号/抖音都给），其次 media 里 video 项，
+  // 再其次任意 media 项。只取 media[0] 会在封面图排第一（小红书热作/视频号无直链）时丢时长。
+  const pos = (v: any) => (typeof v === 'number' && v > 0 ? v : null);
+  const duration = pos(c.duration_s)
+    ?? pos(media.find((x) => x?.type === 'video')?.duration_s)
+    ?? pos(media.find((x) => pos(x?.duration_s) != null)?.duration_s);
+  const cover = media.map((x) => x?.cover_url || x?.url).find((u) => typeof u === 'string' && u) ?? '';
 
   return {
     aweme_id: String(c.id ?? ''),
@@ -39,7 +46,7 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
     keyword: null,
     category: null,
     url: c.url ?? null,
-    cover_url: m?.cover_url ?? m?.url ?? '',
+    cover_url: cover,
     // 搜索/热榜接口不返回播放直链。留空串表示「不可播放」，
     // 而不是拼一个猜测的 URL 让前端去撞 403。
     video_url: '',
@@ -58,8 +65,8 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
       shares: typeof stats.share === 'number' ? stats.share : 0,
       collects: typeof stats.collect === 'number' ? stats.collect : 0,
     },
-    // gateway 已经把它转成秒；metadream 的 duration 也是秒
-    duration: typeof m?.duration_s === 'number' ? m.duration_s : null,
+    // gateway 已经把它转成秒；metadream 的 duration 也是秒。没取到是 null，不补 0
+    duration,
     hashtags: Array.isArray(c.topics) ? c.topics.map((t: any) => String(t.name ?? '')).filter(Boolean) : [],
     status: 'new',
     // 发布时间原样透传（可为 null）：丢掉它，采集的「近 N 天」过滤就无从判断，
