@@ -1,10 +1,36 @@
 <template>
   <!-- 助手 run 作为对话里的一轮：用户气泡 + 助手一句话 + 确认卡；过程默认收起 -->
   <article v-if="run || assistant.error.value" class="grid select-text gap-1.5" data-assistant-conversation>
-    <div v-if="run" class="flex items-start justify-end">
-      <div class="max-w-[86%] whitespace-pre-wrap break-words rounded-xl bg-primary px-3.5 py-2 text-[13px] leading-relaxed text-primary-foreground">
+    <!-- 用户目标气泡 + 下方工具栏，与普通 Agent 消息同一套 -->
+    <div v-if="run" class="grid justify-items-end gap-0.5">
+      <CopilotEditComposer
+        v-if="editingGoal"
+        class="w-full max-w-[86%]"
+        :message-id="`assistant-goal-${run.id}`"
+        :initial-text="run.goal"
+        placeholder="编辑目标后回车重新开始…"
+        @commit="commitEditGoal"
+        @cancel="editingGoal = false"
+      />
+      <div v-else class="max-w-[86%] whitespace-pre-wrap break-words rounded-xl bg-primary px-3.5 py-2 text-[13px] leading-relaxed text-primary-foreground">
         {{ run.goal || '助手任务' }}
       </div>
+      <CopilotMessageActions
+        v-if="!editingGoal"
+        class="opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100"
+        :message-id="`assistant-goal-${run.id}`"
+        variant="user"
+        label-suffix="用户消息"
+        :show-edit="isTerminal"
+        :show-resend="isTerminal"
+        :show-delete="isTerminal"
+        :disabled="!!assistant.busy.value"
+        @copy="copyText(run.goal)"
+        @edit="editingGoal = true"
+        @quote="emit('quote', run.goal)"
+        @resend="rerun(run.goal)"
+        @delete="assistant.reset()"
+      />
     </div>
 
     <p v-if="assistant.error.value" class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] leading-relaxed text-destructive" role="alert">
@@ -24,6 +50,22 @@
         <p class="min-w-0 flex-1 text-[13px] leading-relaxed">{{ headline }}</p>
       </div>
       <p v-if="assistant.notice.value" class="pl-6 text-[11.5px] leading-relaxed text-muted-foreground">{{ assistant.notice.value }}</p>
+      <!-- 助手这句话的工具栏：复制 / 引用常有，重新生成与删除等终态 -->
+      <div class="pl-6">
+        <CopilotMessageActions
+          class="opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100"
+          :message-id="`assistant-reply-${run.id}`"
+          variant="assistant"
+          label-suffix="助手回复"
+          :show-regenerate="isTerminal"
+          :show-delete="isTerminal"
+          :disabled="!!assistant.busy.value"
+          @copy="copyText(headline)"
+          @quote="emit('quote', headline)"
+          @regenerate="rerun(run.goal)"
+          @delete="assistant.reset()"
+        />
+      </div>
 
       <!-- 需要用户拍板的卡直接留在对话里，不收起 -->
       <div v-if="run.confirmations.length || awaitingStep" class="grid gap-2 pl-6">
@@ -138,17 +180,23 @@
 
 <script setup lang="ts">
 import { ChevronDown, CircleCheck, Loader2, Minus, Sparkles, XCircle } from 'lucide-vue-next';
+import CopilotMessageActions from './CopilotMessageActions.vue';
+import CopilotEditComposer from './CopilotEditComposer.vue';
+import { notify } from '~/composables/useSession';
 import {
   assistantArgsSummary, assistantExpertLabel, assistantStatusLabel, assistantToolLabel,
   isAssistantTerminal, useAssistantRun,
 } from '~/composables/useAssistantRun';
 
+const emit = defineEmits<{ (e: 'quote', text: string): void }>();
 const assistant = useAssistantRun();
+const editingGoal = ref(false);
 const run = computed(() => assistant.run.value);
 const processOpen = ref(false);
 const settingsOpen = ref(false);
 
 const busyCreating = computed(() => assistant.busy.value === 'create');
+const isTerminal = computed(() => !!run.value && isAssistantTerminal(run.value.status));
 const doneCount = computed(() => run.value?.steps.filter((s) => s.status === 'succeeded').length ?? 0);
 const awaitingStep = computed(() => {
   const r = run.value;
@@ -204,6 +252,41 @@ function statusTone(status: string): string {
   if (status === 'failed_final' || status === 'failed') return 'text-destructive';
   if (status === 'running' || status === 'waiting_external') return 'text-primary';
   return 'text-muted-foreground';
+}
+
+
+async function copyText(text: string) {
+  const value = (text ?? '').trim();
+  if (!value) { notify('这条内容还没生成完，暂时没有可复制的文字'); return; }
+  try {
+    if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(value);
+    else {
+      const ta = document.createElement('textarea');
+      ta.value = value; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove();
+    }
+    notify('已复制');
+  } catch { notify('复制失败'); }
+}
+
+/** 终态后按原模式/预算重新开始一轮（编辑重发与重新生成共用） */
+async function rerun(goal: string) {
+  const r = run.value;
+  if (!r || !isAssistantTerminal(r.status) || assistant.busy.value) return;
+  assistant.state.mode = r.mode;
+  assistant.state.goal = goal.trim();
+  assistant.state.budgetInput = r.budgetCredits != null ? String(r.budgetCredits) : '';
+  assistant.state.publishEnabled = false;
+  assistant.state.publishPlatforms = [];
+  assistant.state.publishAccountIds = [];
+  assistant.state.publishWindowStart = '';
+  assistant.state.publishWindowEnd = '';
+  await assistant.createRun();
+}
+function commitEditGoal(text: string) {
+  editingGoal.value = false;
+  void rerun(text);
 }
 
 onMounted(() => { void assistant.refresh(); });

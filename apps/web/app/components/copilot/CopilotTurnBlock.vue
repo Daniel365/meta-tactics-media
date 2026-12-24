@@ -8,22 +8,11 @@
     :data-status="turn.status"
     :data-version="turn.version ?? 1"
   >
-    <!-- 用户气泡 + 操作条 -->
-    <div class="flex items-start justify-end gap-1.5">
-      <CopilotMessageActions
-        v-if="!turn.deleted"
-        class="mt-0.5 shrink-0 opacity-0 transition-opacity group-hover/turn:opacity-100 focus-within:opacity-100"
-        :message-id="turn.messageId ?? turn.id"
-        variant="user"
-        label-suffix="用户消息"
-        @copy="emit('copy', userMessage)"
-        @delete="emit('delete', userMessage)"
-        @edit="startEdit"
-        @resend="emit('resend', { message: userMessage, content: turn.userText })"
-      />
+    <!-- 用户气泡 + 下方工具栏（Codex 式：常显淡色图标，不藏 hover） -->
+    <div class="grid justify-items-end gap-0.5">
       <CopilotEditComposer
         v-if="turn.editing"
-        class="max-w-[86%]"
+        class="w-full max-w-[86%]"
         :message-id="turn.messageId ?? turn.id"
         :initial-text="turn.userText"
         @commit="(text) => submitEdit(text)"
@@ -32,6 +21,19 @@
       <div v-else class="max-w-[86%] whitespace-pre-wrap break-words rounded-xl bg-primary px-3.5 py-2 text-[13px] leading-relaxed text-primary-foreground">
         {{ turn.userText }}
       </div>
+      <CopilotMessageActions
+        v-if="!turn.deleted && !turn.editing"
+        class="opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100"
+        :message-id="turn.messageId ?? turn.id"
+        variant="user"
+        label-suffix="用户消息"
+        :timestamp="timeLabel(turn.startedAt)"
+        @copy="emit('copy', userMessage)"
+        @delete="emit('delete', userMessage)"
+        @edit="startEdit"
+        @quote="emit('quote', turn.userText)"
+        @resend="emit('resend', { message: userMessage, content: turn.userText })"
+      />
     </div>
 
     <!-- L1：Turn 头（一行结论状态 + 展开/收起） -->
@@ -58,7 +60,7 @@
 
     <div class="grid gap-1.5">
       <!-- L2 结论卡：始终可见，过程收起不藏结论 -->
-      <div class="relative">
+      <div>
         <CopilotOutcomeCard
           v-if="turn.outcome"
           :outcome="turn.outcome"
@@ -81,14 +83,14 @@
         </div>
         <CopilotMessageActions
           v-if="turn.outcome || turn.assistantText"
-          class="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/turn:opacity-100 focus-within:opacity-100"
+          class="mt-0.5 opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100"
           :message-id="assistantMessageId"
           variant="assistant"
-          :show-regenerate="true"
           label-suffix="助手回复"
+          :timestamp="timeLabel(turn.endedAt ?? turn.startedAt)"
           @copy="emit('copy', assistantMessage)"
           @delete="emit('delete', assistantMessage)"
-          @resend="emit('resend', userMessage)"
+          @quote="emit('quote', assistantMessage.content)"
           @regenerate="emit('regenerate', assistantMessage)"
         />
       </div>
@@ -138,6 +140,7 @@ const emit = defineEmits<{
   (e: 'retry', turn: CopilotTurn): void;
   (e: 'navigate'): void;
   (e: 'clarify', choiceId: string): void;
+  (e: 'quote', text: string): void;
 }>();
 
 const expanded = ref(false); // 过程默认收起，结论常显
@@ -172,6 +175,11 @@ const assistantMessage = computed<AgenticCopilotMessage>(() => ({
   retryOf: props.turn.retryOf,
 }));
 
+function timeLabel(at?: number): string {
+  if (!at) return '';
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
 function startEdit() {
   emit('edit', { message: userMessage.value, content: props.turn.userText });
 }

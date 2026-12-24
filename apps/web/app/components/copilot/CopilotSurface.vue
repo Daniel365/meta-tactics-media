@@ -90,8 +90,9 @@
           @edit="onEdit"
           @resend="onResend"
           @regenerate="onRegenerate"
+          @quote="onQuote"
         />
-        <AssistantConversationBlock v-if="assistant.run.value || assistant.error.value" />
+        <AssistantConversationBlock v-if="assistant.run.value || assistant.error.value" @quote="onQuote" />
       </div>
 
       <!-- 回到底部 -->
@@ -228,6 +229,14 @@ function onResend(payload: { message: AgenticCopilotMessage; content: string }) 
 }
 function onRegenerate(message: AgenticCopilotMessage) {
   void copilot.regenerateMessage(message.id);
+}
+/** 引用：把原文以 > 引用块填进输入框（保留已有草稿），聚焦等用户接着说 */
+function onQuote(text: string) {
+  const quoted = (text ?? '').trim().split('\n').map((line) => `> ${line}`).join('\n');
+  if (!quoted) return;
+  const draft = copilot.state.input.trim();
+  copilot.state.input = draft ? `${quoted}\n\n${draft}` : `${quoted}\n\n`;
+  nextTick(() => composerRef.value?.focus());
 }
 
 async function resetScroll() {

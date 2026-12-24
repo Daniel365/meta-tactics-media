@@ -1171,8 +1171,9 @@ export function useAgenticCopilot() {
 
     /** 重新生成：助手消息重跑，保留旧版本，retryOf 指向被重试消息 */
     regenerateMessage: async (messageId: string, opts?: { steer?: boolean; modification?: { tone?: string; length?: string } }): Promise<boolean> => {
-      const turn = state.turns.find((t) => t.id === messageId || t.messageId === messageId)
-        ?? [...state.turns].reverse().find((t) => t.outcome || t.assistantText);
+      // 工具栏传 assistant-<turnId>，先归一，否则永远落到「最后一轮」重生成错对象
+      const normalized = messageId.startsWith('assistant-') ? messageId.slice('assistant-'.length) : messageId;
+      const turn = state.turns.find((t) => t.id === normalized || t.messageId === normalized || t.messageId === messageId);
       if (!turn) return false;
       const text = turn.userText;
       if (!text) return false;

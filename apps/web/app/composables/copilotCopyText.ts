@@ -58,6 +58,10 @@ export function resolveCopyText(
     (isAssistant ? undefined : turns.find((t) => t.messageId === raw));
 
   if (turn) {
+    // 用户消息 id 命中的 turn 先复制用户原文，不能退成助手回复
+    if (!isAssistant && turn.messageId === raw && (turn.userText ?? '').length > 0) {
+      return { text: turn.userText ?? '', source: 'user-text' };
+    }
     if ((turn.assistantText ?? '').length > 0) {
       return { text: turn.assistantText ?? '', source: 'assistant-text' };
     }
