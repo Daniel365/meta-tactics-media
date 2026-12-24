@@ -110,6 +110,7 @@
 <script setup lang="ts">
 import { Loader2, PenLine } from 'lucide-vue-next';
 import type { IntakeRecordDetail as Detail } from './types';
+import { useRealtimeStore } from '~/stores/realtime';
 
 const props = defineProps<{ modelValue: boolean; workspaceId: string; recordId: string }>();
 const emit = defineEmits<{ 'update:modelValue': [boolean]; changed: [] }>();
@@ -153,11 +154,11 @@ const schedule = () => {
   stopPoll();
   const s = record.value?.status;
   if (s !== 'running' && s !== 'pending') return;
+  // 60s 对账兜底；状态变化由 job:updated 事件即时触发 fetchRecord
   timer = setTimeout(async () => {
-    // 本地先跳秒数，网络抖动时用户也能看到时间在走
-    elapsed.value += 3;
+    elapsed.value += 60;
     await fetchRecord();
-  }, 2500);
+  }, 60_000);
 };
 
 watch(
@@ -173,7 +174,10 @@ watch(
   { immediate: true },
 );
 
-onBeforeUnmount(stopPoll);
+const offJobEvent = useRealtimeStore().on('job:updated', () => {
+  if (record.value?.status === 'running' || record.value?.status === 'pending') void fetchRecord();
+});
+onBeforeUnmount(() => { stopPoll(); offJobEvent(); });
 
 /* ---------- 徽标 ---------- */
 

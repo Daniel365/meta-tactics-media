@@ -14,6 +14,8 @@ import { CONFIG_SCHEMAS } from '../config-center/config-schemas';
 import { BillingService } from '../billing/billing.service';
 import { ReferralService } from '../referral/referral.service';
 import { AdminService, normalizeAdminEmail, type AdminInfo } from './admin.service';
+import { DomainEventsService } from '../common/domain-events';
+import { RealtimeService } from '../realtime/realtime.service';
 import { isMember } from '../common/pricing';
 import { evaluateBenefitsCore, resolveTier } from '../common/entitlements';
 import {
@@ -214,9 +216,10 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly config?: DynamicConfigService,
     @Optional() private readonly billing?: BillingService,
     @Optional() private readonly referral?: ReferralService,
+    @Optional() private readonly events?: DomainEventsService,
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
-  private syncTimer: ReturnType<typeof setInterval> | null = null;
   private syncRunning = false;
   private lastAutoSyncAt = 0;
 
@@ -226,18 +229,14 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
    * ETag 增量同步，未配置/失败只记日志不拖垮进程。
    */
   onModuleInit() {
-    this.syncTimer = setInterval(() => {
-      void this.maybeAutoSync().catch((e) =>
-        this.logger.warn(`gateway auto sync failed: ${(e as Error).message}`),
-      );
-    }, 60_000);
-    (this.syncTimer as any)?.unref?.();
+    // 目录同步收拢进 Scheduler Registry（每分钟检查到期，状态落 DB）
+    this.realtime?.registerTask({
+      id: 'gateway-catalog-sync', title: '网关目录同步', intervalMs: 60_000,
+      run: () => this.maybeAutoSync(),
+    });
   }
 
-  onModuleDestroy() {
-    if (this.syncTimer) clearInterval(this.syncTimer);
-    this.syncTimer = null;
-  }
+  onModuleDestroy() {}
 
   private async maybeAutoSync() {
     let enabled = false;
@@ -819,6 +818,10 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('status 只能是 active / disabled');
     }
     this.db.run('UPDATE users SET status=? WHERE id=?', status, userId);
+    if (status === 'disabled') {
+      this.db.run('DELETE FROM sessions WHERE user_id=?', userId);
+      this.events?.emit('auth.session.revoked', { kind: 'user', principalId: userId, reason: 'disabled' });
+    }
     this.audit(admin, 'users:status', userId, {
       from: row.status ?? 'active', to: status, reason: body.reason ?? '',
     });
@@ -839,6 +842,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       `admin_adjust:${uid()}`,
     );
     const applied = balance - before;
+    this.events?.emit('account.updated', { userId, reason: 'credits_adjust' });
     this.audit(admin, 'users:credits_adjust', userId, {
       delta, applied_delta: applied, balance_after: balance, reason: body.reason ?? '',
     });
@@ -874,6 +878,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         uid(), userId, sku, null, ts, expiresAt, 'admin_grant', ts,
       );
     });
+    this.events?.emit('account.updated', { userId, reason: 'membership_grant' });
     this.audit(admin, 'users:membership_grant', userId, {
       sku, days, expires_at: expiresAt, reason: body.reason ?? '',
     });
@@ -993,6 +998,10 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         ...keys.map((k) => fields[k]), userId,
       );
     }
+    if (fields.status === 'disabled') {
+      this.db.run('DELETE FROM sessions WHERE user_id=?', userId);
+      this.events?.emit('auth.session.revoked', { kind: 'user', principalId: userId, reason: 'disabled' });
+    }
     this.audit(admin, 'users:update', userId, changes);
     return { ok: true, id: userId, user: this.presentUserFull(userId) };
   }
@@ -1001,6 +1010,8 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     this.requireUser(userId);
     const password = requirePassword(body.password);
     this.db.run('UPDATE users SET password_hash=? WHERE id=?', hashPassword(password), userId);
+    this.db.run('DELETE FROM sessions WHERE user_id=?', userId);
+    this.events?.emit('auth.session.revoked', { kind: 'user', principalId: userId, reason: 'password_reset' });
     // 审计只记动作与原因，永不记密码
     this.audit(admin, 'users:reset_password', userId, { reason: body.reason ?? '' });
     return { ok: true, id: userId };
@@ -1012,6 +1023,8 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     const from = row.status ?? 'active';
     if (from !== 'deleted') {
       this.db.run("UPDATE users SET status='deleted' WHERE id=?", userId);
+      this.db.run('DELETE FROM sessions WHERE user_id=?', userId);
+      this.events?.emit('auth.session.revoked', { kind: 'user', principalId: userId, reason: 'deleted' });
     }
     this.audit(admin, 'users:delete', userId, { from, reason: body.reason ?? '' });
     return { ok: true, id: userId, status: 'deleted' };
@@ -1248,6 +1261,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         }
       });
     }
+    if (fields.status === 'disabled') this.events?.emit('auth.session.revoked', { kind: 'admin', principalId: userId, reason: 'disabled' });
     this.audit(admin, 'system_users:update', userId, changes);
     return { ok: true, id: userId, user: this.presentSystemUser(this.requireSystemUser(userId)) };
   }
@@ -1287,6 +1301,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         this.db.run('DELETE FROM admin_sessions WHERE admin_id=?', userId);
       }
     });
+    if (status === 'disabled') this.events?.emit('auth.session.revoked', { kind: 'admin', principalId: userId, reason: 'disabled' });
     this.audit(admin, 'system_users:status', userId, {
       from: row.status ?? 'active', to: status, reason: body.reason ?? '',
     });
@@ -1304,6 +1319,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         this.db.run('DELETE FROM admin_sessions WHERE admin_id=?', userId);
       });
     }
+    this.events?.emit('auth.session.revoked', { kind: 'admin', principalId: userId, reason: 'deleted' });
     this.audit(admin, 'system_users:delete', userId, {
       username: row.username, from, reason: body.reason ?? '',
     });
@@ -2490,6 +2506,8 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       };
     }
     const { ok, synced, results } = await syncGatewayCatalog(this.db, { baseUrl, apiKey });
+    // 目录有变化实时推两端刷新选择器（304 无变化不推）
+    if (ok && synced > 0) this.events?.emit('catalog.updated', { scope: 'gateway' });
     const notModified = results.filter((r) => r.not_modified).length;
     const stale = results.reduce((sum, r) => sum + (r.stale_count ?? 0), 0);
     for (const r of results) {

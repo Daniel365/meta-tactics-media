@@ -145,6 +145,7 @@
 <script setup lang="ts">
 import { MoreHorizontal } from 'lucide-vue-next';
 import type { IntakeRecord } from './types';
+import { useRealtimeStore } from '~/stores/realtime';
 
 /**
  * 提取记录（PRD §3.3）。
@@ -242,7 +243,7 @@ const setKind = (k: string) => {
   void fetchPage(false);
 };
 
-/* ---------- 轮询：有行在转写中就每 3 秒刷新一次列表 ---------- */
+/* ---------- 刷新：job:updated 事件触发，60s 对账兜底（原 3s 轮询已删） ---------- */
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 const hasRunning = computed(() => items.value.some((r) => r.status === 'running' || r.status === 'pending'));
@@ -257,7 +258,7 @@ const schedulePoll = () => {
     } else {
       void fetchPage(false);
     }
-  }, 3000);
+  }, 60_000);
 };
 
 /** 原地刷新当前可见范围（不动分页游标），用于长列表在后台悄悄更新状态 */
@@ -281,10 +282,17 @@ const refreshInPlace = async () => {
   }
 };
 
-onMounted(() => void fetchPage(false));
+let offJobEvent: (() => void) | null = null;
+onMounted(() => {
+  void fetchPage(false);
+  offJobEvent = useRealtimeStore().on('job:updated', () => {
+    if (hasRunning.value) void fetchPage(false);
+  });
+});
 onBeforeUnmount(() => {
   if (pollTimer) clearTimeout(pollTimer);
   if (searchTimer) clearTimeout(searchTimer);
+  offJobEvent?.();
 });
 
 /* ---------- 徽标与文案（PRD §3.3 四档） ---------- */

@@ -1,9 +1,11 @@
 import type { PipelineData, PipelineSummary, StageKey } from '~/types/pipeline';
+import { useRealtimeStore } from '~/stores/realtime';
 
 /**
  * 统一流水线读 hook（docs/PIPELINE_REDESIGN.md §5.5.6）。
  * - data/summary 走 Nuxt 共享 state：/today 全量页与顶栏 ProgressCenter 看到同一份数据。
- * - 全站只起一套 3s 轮询（引用计数），不因多组件挂载而重复定时器。
+ * - 事件驱动：socket pipeline:updated/job:updated 触发刷新，保留 60s 对账兜底；
+ *   全站只起一套对账定时器（引用计数），不因多组件挂载而重复。
  */
 let pollRefs = 0;
 let sharedTimer: ReturnType<typeof setInterval> | null = null;
@@ -50,22 +52,38 @@ export function usePipeline(workspaceId: MaybeRef<string>) {
     } catch { /* 某一轮失败沿用上次数据，不阻塞任务列表 */ }
   }
 
+  let offEvents: Array<() => void> = [];
   function startPolling() {
     pollerWs.id = id.value;
     if (sharedTimer) { pollRefs += 1; return; }
     void refreshSummary();
-    sharedTimer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      // data（流程条）与 summary（进度中心）同轮刷新，避免两处状态一新一旧
+    const realtime = useRealtimeStore();
+    const onEvent = (p: any) => {
+      if (p?.workspaceId && pollerWs.id && String(p.workspaceId) !== pollerWs.id) return;
       void refresh();
       void refreshSummary();
-    }, 3000);
+    };
+    offEvents = [
+      realtime.on('pipeline:updated', onEvent),
+      realtime.on('job:updated', onEvent),
+      realtime.onResync(() => { void refresh(); void refreshSummary(); }),
+    ];
+    // 60s 对账兜底断线漏推（原 3s 轮询已删）
+    sharedTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refresh();
+      void refreshSummary();
+    }, 60_000);
     pollRefs = 1;
   }
 
   function stopPolling() {
     pollRefs = Math.max(0, pollRefs - 1);
-    if (pollRefs === 0 && sharedTimer) { clearInterval(sharedTimer); sharedTimer = null; }
+    if (pollRefs === 0 && sharedTimer) {
+      clearInterval(sharedTimer); sharedTimer = null;
+      for (const off of offEvents) off();
+      offEvents = [];
+    }
   }
 
   /** 新建一条空流水线（停在「选题」段）并设为主推，返回新线 id */

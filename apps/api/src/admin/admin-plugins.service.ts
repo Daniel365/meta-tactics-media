@@ -6,6 +6,7 @@ import { StorageService } from '../storage/storage.service';
 import { AdminService } from './admin.service';
 import { PluginService } from '../plugins/plugin.service';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
+import { RealtimeService } from '../realtime/realtime.service';
 
 /**
  * 管理端插件生态一期（surface=admin，host=media-admin）。
@@ -44,7 +45,6 @@ const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').diges
 export class AdminPluginsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AdminPluginsService.name);
   private tableReady = false;
-  private timer: NodeJS.Timeout | null = null;
   private running = new Set<string>();
 
   constructor(
@@ -52,15 +52,18 @@ export class AdminPluginsService implements OnModuleInit, OnModuleDestroy {
     private readonly adminSvc: AdminService,
     @Optional() private readonly userPlugins?: PluginService,
     @Optional() private readonly gateway?: GatewayProxyService,
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
   onModuleInit() {
     try { this.ensureReady(); } catch (e) { this.logger.warn(`admin_plugin_* 初始化延后: ${(e as Error).message}`); }
-    // 定时任务 slot：每分钟检查到期插件（间隔在插件配置里，0=关，默认关）
-    this.timer = setInterval(() => { void this.runDueSchedules(); }, 60_000);
-    this.timer.unref?.();
+    // 定时任务 slot 收拢进 Scheduler Registry（间隔在插件配置里，0=关，默认关）
+    this.realtime?.registerTask({
+      id: 'admin-plugin-schedules', title: '管理插件定时任务', intervalMs: 60_000,
+      run: () => this.runDueSchedules(),
+    });
   }
-  onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
+  onModuleDestroy() {}
 
   private get dbReady() { try { return !!this.db?.db; } catch { return false; } }
 

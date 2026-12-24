@@ -35,7 +35,8 @@
       <div class="overflow-x-auto border-t border-border/60">
         <table class="w-full min-w-[880px] border-collapse text-[13px]">
           <thead>
-            <tr class="bg-muted/40 text-left text-[12px] text-muted-foreground">
+            <!-- 表头/来源行用 bg-card（亮色白、暗色卡面），层级靠字重/徽标/缩进/分隔线，不用灰底 -->
+            <tr class="bg-card text-left text-[12px] text-muted-foreground">
               <th class="px-3 py-2 font-medium">来源 / 实例 / 模型</th>
               <th class="px-3 py-2 font-medium">类型</th>
               <th class="px-3 py-2 font-medium">供应商</th>
@@ -47,7 +48,7 @@
           <tbody>
             <template v-for="src in tree" :key="src.key">
               <!-- 来源行 -->
-              <tr class="cursor-pointer border-t border-border/60 bg-muted/40 font-medium hover:bg-muted/60" @click="toggleNode(src.key)">
+              <tr class="cursor-pointer border-t border-border/60 bg-card font-medium hover:bg-subtle" @click="toggleNode(src.key)">
                 <td class="px-3 py-2.5">
                   <span class="flex items-center gap-1.5">
                     <ChevronRight class="size-4 shrink-0 text-muted-foreground transition-transform" :class="isOpen(src.key) && 'rotate-90'" />
@@ -78,7 +79,7 @@
 
                 <template v-for="inst in src.instances" :key="inst.key">
                   <!-- 实例 / 分组行 -->
-                  <tr class="cursor-pointer border-t border-border/60 hover:bg-muted/40" @click="toggleNode(inst.key)">
+                  <tr class="cursor-pointer border-t border-border/60 hover:bg-subtle" @click="toggleNode(inst.key)">
                     <td class="px-3 py-2.5">
                       <span class="flex min-w-0 items-center gap-1.5 pl-7">
                         <ChevronRight class="size-4 shrink-0 text-muted-foreground transition-transform" :class="isOpen(inst.key) && 'rotate-90'" />
@@ -124,7 +125,7 @@
                         </p>
                       </td>
                     </tr>
-                    <tr v-for="m in inst.models" :key="m.id" class="border-t border-border/60 hover:bg-muted/30">
+                    <tr v-for="m in inst.models" :key="m.id" class="border-t border-border/60 hover:bg-subtle/60">
                       <td class="px-3 py-2.5">
                         <div class="min-w-0 pl-14">
                           <p class="truncate font-medium" :title="m.label">

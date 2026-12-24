@@ -14,6 +14,7 @@ import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypt
 import { StorageService } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { setAllDisabledEngines } from '../plugins/local-engines';
+import { DomainEventsService } from '../common/domain-events';
 
 const now = () => new Date().toISOString();
 export const ADMIN_COOKIE = 'admin_sid';
@@ -254,6 +255,7 @@ export class AdminService implements OnModuleInit {
   constructor(
     private readonly db: StorageService,
     @Optional() private readonly config?: DynamicConfigService,
+    @Optional() private readonly events?: DomainEventsService,
   ) {}
 
   onModuleInit() {
@@ -807,6 +809,7 @@ export class AdminService implements OnModuleInit {
       this.db.run('DELETE FROM admin_sessions WHERE sid = ?', sid);
     }
     res?.clearCookie?.(ADMIN_COOKIE, { path: '/' });
+    if (sid) this.events?.emit('auth.session.revoked', { kind: 'admin', sessionId: sid, reason: 'logout' });
     if (admin) this.audit(admin.id, 'admin:logout', admin.username, '');
     return { ok: true };
   }
@@ -841,6 +844,7 @@ export class AdminService implements OnModuleInit {
       // 改密后踢掉其它会话，当前会话保留
       this.db.run('DELETE FROM admin_sessions WHERE admin_id = ? AND sid != ?', admin.id, sid);
     });
+    this.events?.emit('auth.session.revoked', { kind: 'admin', principalId: admin.id, exceptSessionId: sid, reason: 'password_changed' });
     this.audit(admin.id, 'admin:change_password', admin.username, '');
     return { ok: true, must_change_password: false };
   }

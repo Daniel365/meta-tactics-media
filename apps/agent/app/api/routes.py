@@ -5,6 +5,7 @@ Python 只做无状态推理；所有写操作由 AgentLoop → BFF MCP 门面�
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any
@@ -79,6 +80,53 @@ async def chat(
     user_id = _auth(authorization, x_timestamp, x_nonce, x_signature, "POST", settings.api_prefix + "/ai/chat", body)
     ticket = (authorization or "")[7:].strip()
     loop = get_agent_loop()
+    if payload.stream:
+        # 真增量 SSE：loop 每完成一步就推一步，跑完推 done（定版：请求级流走 SSE，
+        # 业务事件走 3101 socket；此前是跑完回放的伪流）
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def _run():
+            try:
+                result = await loop.run(
+                    payload.messages, user_ticket=ticket, user_id=user_id,
+                    max_turns=payload.max_rounds, temperature=payload.temperature,
+                    on_step=lambda trace: queue.put_nowait(("step", trace.__dict__)),
+                )
+                envelope = Envelope(
+                    success=result.stop_reason in ("done", "need_confirm"),
+                    message=result.stop_reason,
+                    data={
+                        "answer": result.answer,
+                        "steps": [s.__dict__ for s in result.steps],
+                        "stopReason": result.stop_reason,
+                        "pendingApprovalId": result.pending_approval_id,
+                        "pendingTool": result.pending_tool,
+                        "turns": result.turns,
+                    },
+                )
+                if result.pending_approval_id:
+                    queue.put_nowait(("confirm_required", {
+                        "approvalId": result.pending_approval_id, "tool": result.pending_tool,
+                    }))
+                queue.put_nowait(("done", envelope.model_dump()))
+            except Exception as exc:  # 推 error 事件，不让连接无声断开
+                queue.put_nowait(("error", {"message": str(exc)}))
+            finally:
+                queue.put_nowait(None)
+
+        async def gen():
+            task = asyncio.create_task(_run())
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    event, data = item
+                    yield f"event: {event}\ndata: " + json.dumps(data, ensure_ascii=False) + "\n\n"
+            finally:
+                task.cancel()
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
     result: LoopResult = await loop.run(
         payload.messages, user_ticket=ticket, user_id=user_id,
         max_turns=payload.max_rounds, temperature=payload.temperature,
@@ -95,17 +143,6 @@ async def chat(
             "turns": result.turns,
         },
     )
-    if payload.stream:
-        async def gen():
-            # 先发 steps（前端渲染进度卡），最后发 answer
-            for s in result.steps:
-                yield "event: step\ndata: " + json.dumps(s.__dict__, ensure_ascii=False) + "\n\n"
-            if result.pending_approval_id:
-                yield "event: confirm_required\ndata: " + json.dumps({
-                    "approvalId": result.pending_approval_id, "tool": result.pending_tool,
-                }, ensure_ascii=False) + "\n\n"
-            yield "event: done\ndata: " + json.dumps(envelope.model_dump(), ensure_ascii=False) + "\n\n"
-        return StreamingResponse(gen(), media_type="text/event-stream")
     return envelope.model_dump()
 
 

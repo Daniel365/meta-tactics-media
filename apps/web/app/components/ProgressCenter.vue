@@ -134,13 +134,14 @@
 /**
  * 全局任务进度中心（顶栏右上角，方案 §5.5）。
  * ① 当前位置卡（pipeline summary）+ ② 正在跑 + ③ 刚刚结束 + ④ 需要留意；
- * 每 3s 轮询 tasks + pipeline/summary，任务终态时以 stage.state 判完成（不认 job.success）。
+ * socket 事件驱动刷新 + 60s 对账，任务终态时以 stage.state 判完成（不认 job.success）。
  */
 import {
   Activity, CheckCircle2, Clock, FileText, Film, Loader2, Mic, Upload, X, XCircle,
 } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { usePipeline } from '~/composables/usePipeline';
+import { useRealtimeStore } from '~/stores/realtime';
 import { useProgressCenter, PROGRESS_CENTER_OPEN_EVENT } from '~/composables/useProgressCenter';
 import { STAGE_LABEL, STAGE_HREF, STATE_ICON } from '~/types/pipeline';
 import type { PipelineSummary, StageKey, StageState } from '~/types/pipeline';
@@ -381,14 +382,23 @@ const goTask = (task: UnifiedTask) => { const href = taskHref(task); open.value 
 const onOpenEvent = () => { open.value = true; pending.value = false; void refresh(); };
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let offEvents: Array<() => void> = [];
 onMounted(() => {
   window.addEventListener(PROGRESS_CENTER_OPEN_EVENT, onOpenEvent);
   void refresh();
-  timer = setInterval(() => { if (typeof document !== 'undefined' && document.hidden) return; void refresh(); }, 3000);
+  // 事件驱动刷新（job/pipeline），60s 对账兜底；原 3s 轮询已删
+  const realtime = useRealtimeStore();
+  offEvents = [
+    realtime.on('job:updated', () => { void refresh(); }),
+    realtime.on('pipeline:updated', () => { void refresh(); }),
+    realtime.onResync(() => { void refresh(); }),
+  ];
+  timer = setInterval(() => { if (typeof document !== 'undefined' && document.hidden) return; void refresh(); }, 60_000);
 });
 onBeforeUnmount(() => {
   window.removeEventListener(PROGRESS_CENTER_OPEN_EVENT, onOpenEvent);
   if (timer) clearInterval(timer);
+  for (const off of offEvents) off();
 });
 watch(pending, (v) => { if (v) onOpenEvent(); });
 watch(wsId, () => { void refresh(); });

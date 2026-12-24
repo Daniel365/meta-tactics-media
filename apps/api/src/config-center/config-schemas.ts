@@ -58,6 +58,7 @@ export const CONFIG_COMPONENT_LABELS: Record<string, string> = {
   skill: '技能运行时',
   system: '系统运行时',
   mail: '邮件 SMTP（找回密码）',
+  realtime: '实时推送（Socket.IO）',
 };
 
 export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
@@ -196,6 +197,13 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'mail.reset_cooldown_seconds', component: 'mail', label: '找回申请冷却（秒）', desc: '同一邮箱两次找回申请的最小间隔，防刷邮件', type: 'number', defaultValue: 60 },
   { key: 'mail.reset_daily_limit_per_email', component: 'mail', label: '单邮箱日上限（次）', desc: '同一邮箱 24 小时内找回申请上限（用户/管理员分别计数）', type: 'number', defaultValue: 5 },
   { key: 'mail.reset_daily_limit_per_ip', component: 'mail', label: '单 IP 日上限（次）', desc: '同一 IP 24 小时内找回申请上限（用户/管理员合并计数）', type: 'number', defaultValue: 20 },
+
+  // ---- 实时推送 Socket.IO（3101 /user /admin /ticket） ----
+  { key: 'realtime.max_connections_per_principal', component: 'realtime', label: '单账号连接上限', desc: '同一用户/管理员同时在线的 socket 连接上限（多设备共存），超限拒绝握手', type: 'number', defaultValue: 10 },
+  { key: 'realtime.max_connects_per_ip_per_minute', component: 'realtime', label: '单 IP 建连限频（次/分钟）', desc: '单 IP 每分钟 socket 握手上限，防刷连接', type: 'number', defaultValue: 120 },
+  { key: 'realtime.cors_origins', component: 'realtime', label: '允许的 Origin 白名单', desc: '逗号分隔的完整 Origin（如 https://app.example.com）；本机 localhost/127.0.0.1 任意端口始终允许', type: 'string', defaultValue: '' },
+  { key: 'realtime.redis_enabled', component: 'realtime', label: 'Redis adapter（多实例）', desc: '预留开关：单实例部署保持关闭；多实例时开启并填 Redis 地址，改后需重启', type: 'boolean', defaultValue: false, restartRequired: true },
+  { key: 'realtime.redis_url', component: 'realtime', label: 'Redis 地址', desc: '如 redis://127.0.0.1:6379；仅 realtime.redis_enabled 开启时使用，改后需重启', type: 'string', defaultValue: '', restartRequired: true },
 ];
 
 export const CONFIG_SCHEMA_MAP: Map<string, ConfigSchemaItem> = new Map(

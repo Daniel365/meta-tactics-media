@@ -39,6 +39,8 @@ export default defineNuxtConfig({
     devProxy: {
       // 后端端口跟随 PORT，与 apps/api 的默认端口保持一致（换端口只需设 PORT）
       '/api': { target: `http://localhost:${API_PORT}/api`, changeOrigin: true },
+      // Socket.IO 实时通道代理到 3101（ws 升级）
+      '/socket.io': { target: `http://localhost:${API_PORT}/socket.io`, ws: true, changeOrigin: true },
     },
   },
   routeRules: {

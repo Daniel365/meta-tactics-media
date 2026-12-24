@@ -1,6 +1,8 @@
 import { Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
+import { DomainEventsService } from '../common/domain-events';
+import { Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
@@ -22,7 +24,20 @@ export class JobsService implements OnModuleInit {
   constructor(
     private readonly db: StorageService,
     private readonly billing: BillingService,
+    @Optional() private readonly events?: DomainEventsService,
   ) {}
+
+  private emitJob(jobId: string, status: string, stage = '') {
+    try {
+      const job = this.db.get<any>('SELECT workspace_id,type,payload FROM jobs WHERE id=?', jobId);
+      let label = '';
+      try { label = JSON.parse(job?.payload || '{}').__label ?? ''; } catch { /* 忽略 */ }
+      this.events?.emit('job.updated', {
+        jobId, workspaceId: job?.workspace_id ?? '', kind: job?.type ?? '',
+        status, stage, label,
+      });
+    } catch { /* 推送失败不影响任务本身 */ }
+  }
 
   /**
    * 启动恢复：任务执行器存在内存 registry 里，进程一重启就没了。
@@ -87,6 +102,7 @@ export class JobsService implements OnModuleInit {
     );
     const registry = this.registry;
     registry.set(id, params.run);
+    this.emitJob(id, 'queued', 'queued');
     setImmediate(() => this.execute(id));
     return {
       id,
@@ -106,6 +122,7 @@ export class JobsService implements OnModuleInit {
     if (!job || job.status === 'cancelled') return;
     this.db.run('UPDATE jobs SET status=? WHERE id=?', 'running', id);
     this.setStage(id, 'running', '生成中');
+    this.emitJob(id, 'running', 'running');
     const run = this.registry.get(id);
     try {
       if (!run) throw new Error('任务执行器缺失');
@@ -123,6 +140,7 @@ export class JobsService implements OnModuleInit {
         now(),
         id,
       );
+      this.emitJob(id, 'success', 'done');
       if (partial && job.credits > 0) {
         const label = (JSON.parse(job.payload || '{}').__label as string) || '任务';
         try {
@@ -153,6 +171,7 @@ export class JobsService implements OnModuleInit {
           );
           this.billing.refund('refund', `${label} 失败自动退分`, job.credits, id, job.workspace_id);
         });
+        this.emitJob(id, 'failed', 'failed');
       } catch (nested: any) {
         // 退分失败也要把任务标成失败，否则前端会永远轮询 running
         try {
@@ -187,6 +206,7 @@ export class JobsService implements OnModuleInit {
       );
       this.billing.refund('refund', `${label} 用户中断退分`, job.credits, id, job.workspace_id);
     });
+    this.emitJob(id, 'cancelled', 'cancelled');
     return this.detail(id, workspaceId);
   }
 
@@ -199,6 +219,7 @@ export class JobsService implements OnModuleInit {
       payload.__stage = stage;
       payload.__stageLabel = stageLabel;
       this.db.run('UPDATE jobs SET payload=? WHERE id=?', JSON.stringify(payload), id);
+      this.emitJob(id, job.status, stage);
     } catch { /* 阶段只是展示信息，写失败不影响任务本身 */ }
   }
 

@@ -16,6 +16,8 @@ import { StorageService } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { AdminService, type AdminInfo } from '../admin/admin.service';
 import { requestJson } from '../common/net';
+import { DomainEventsService } from '../common/domain-events';
+import { RealtimeService } from '../realtime/realtime.service';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
@@ -62,7 +64,6 @@ const LEVELS: RiskLevel[] = ['warn', 'throttle', 'ban_suggest'];
 export class RiskService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RiskService.name);
   private tableReady = false;
-  private timer: NodeJS.Timeout | null = null;
   private syncing = false;
   private lastSyncAttemptAt = 0;
 
@@ -70,6 +71,8 @@ export class RiskService implements OnModuleInit, OnModuleDestroy {
     private readonly db: StorageService,
     @Optional() private readonly config?: DynamicConfigService,
     @Optional() private readonly adminService?: AdminService,
+    @Optional() private readonly events?: DomainEventsService,
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
   onModuleInit() {
@@ -78,14 +81,14 @@ export class RiskService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       this.logger.warn(`risk_* 表初始化延后: ${(e as Error).message}`);
     }
-    // 定时拉取：每分钟醒一次，按配置间隔决定是否真拉；未配网关直接跳过
-    this.timer = setInterval(() => { void this.maybeAutoSync(); }, 60_000);
-    this.timer.unref?.();
+    // 定时拉取收拢进 Scheduler Registry（状态落 DB，管理端可见/可启停）
+    this.realtime?.registerTask({
+      id: 'risk-sync', title: '风控信号同步', intervalMs: 60_000,
+      run: () => this.maybeAutoSync(),
+    });
   }
 
-  onModuleDestroy() {
-    if (this.timer) clearInterval(this.timer);
-  }
+  onModuleDestroy() {}
 
   private get dbReady() {
     try { return !!this.db?.db; } catch { return false; }
@@ -476,6 +479,8 @@ export class RiskService implements OnModuleInit, OnModuleDestroy {
     this.logger.warn(
       `风控告警[${ev.level}] event=${ev.event_id} user=${resolved.user_id || '-'} ws=${resolved.workspace_id || ev.workspace_id || '-'} ip=${ev.ip || '-'}${autoAction ? ` ${autoAction}` : ''}`,
     );
+    // 新信号实时推管理端 + 落通知（未读角标），不再等刷新
+    this.events?.emit('risk.signal', { level: ev.level, kind: ev.rule || ev.suggested_action, alertId });
     return { inserted: true, auto_throttled: autoThrottled, alert_id: alertId };
   }
 
@@ -593,6 +598,7 @@ export class RiskService implements OnModuleInit, OnModuleDestroy {
       });
       this.markHandled(alertId, admin, `已封禁账号 ${user.email || userId}：${reason}`);
     });
+    this.events?.emit('auth.session.revoked', { kind: 'user', principalId: userId, reason: 'banned' });
     this.audit(admin, 'risk:ban_account', userId, { alert_id: alertId, email: user.email ?? null, reason, duration_hours: durationHours ?? null });
     return { ok: true, punishment_id: punishmentId, user_id: userId, status: 'disabled' };
   }

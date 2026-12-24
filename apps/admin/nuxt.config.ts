@@ -33,6 +33,8 @@ export default defineNuxtConfig({
         target: 'http://localhost:3101/api',
         changeOrigin: true,
       },
+      // Socket.IO 实时通道代理到 3101（ws 升级）
+      '/socket.io': { target: 'http://localhost:3101/socket.io', ws: true, changeOrigin: true },
     },
     routeRules: {
       '/api/**': { proxy: 'http://localhost:3101/api/**' },

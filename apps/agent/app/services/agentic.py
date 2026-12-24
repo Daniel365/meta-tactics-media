@@ -98,7 +98,9 @@ class AgentLoop:
         user_id: str,
         max_turns: int | None = None,
         temperature: float = 0.7,
+        on_step=None,
     ) -> LoopResult:
+        # on_step(trace)：每步工具执行完立刻回调，供 SSE 真增量推送（不再跑完回放）
         convo: list[dict[str, Any]] = [self._system_prompt(), *dicts(messages)]
         result = LoopResult()
         error_streak: dict[str, int] = {}
@@ -142,6 +144,11 @@ class AgentLoop:
             need_confirm_call: ModelToolCall | None = None
             for call, trace in outcomes:
                 result.steps.append(trace)
+                if on_step is not None:
+                    try:
+                        on_step(trace)
+                    except Exception:
+                        pass  # 推送失败不影响推理主链路
                 convo.append({
                     "role": "tool",
                     "tool_call_id": call.id,

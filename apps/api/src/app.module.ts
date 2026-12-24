@@ -36,6 +36,7 @@ import { AgenticModule } from './agentic/agentic.module';
 import { TraceModule } from './trace';
 import { McpModule } from './mcp/mcp.module';
 import { DomainEventsModule } from './common/domain-events';
+import { RealtimeModule } from './realtime/realtime.module';
 import { ConfigCenterModule } from './config-center/config-center.module';
 import { AdminModule } from './admin/admin.module';
 import { PaymentModule } from './payment/payment.module';
@@ -47,6 +48,7 @@ import { UserAssetsModule } from './user-assets/user-assets.module';
     StorageModule,
     DomainEventsModule,
     ConfigCenterModule,
+    RealtimeModule,
     AdminModule,
     PaymentModule,
     // 风控处罚接收：全局，sources 采集守卫/用量与后台告警页共用

@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { DomainEventsService } from '../common/domain-events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { StorageService } from '../storage/storage.service';
@@ -81,7 +82,10 @@ export interface ProgressRow {
 
 @Injectable()
 export class ContentRepository {
-  constructor(private readonly db: StorageService) {}
+  constructor(
+    private readonly db: StorageService,
+    @Optional() private readonly events?: DomainEventsService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // 线程 CRUD
@@ -572,6 +576,11 @@ export class ContentRepository {
     if (row.script) patch.script = row.script;
     if (row.title && !t.title) patch.title = row.title;
     this.patchThread(threadId, null, patch);
+    this.events?.emit('job.updated', {
+      jobId: row.id, workspaceId: row.workspace_id, kind: 'production',
+      status: row.status ?? 'queued', stage: row.stage ?? '', progress: row.progress ?? 0,
+      contentId: threadId, label: '成片',
+    });
   }
 
   patchProductionJob(workspaceId: string, id: string, patch: Record<string, any>): void {
@@ -596,6 +605,11 @@ export class ContentRepository {
     const tp: Partial<ThreadRow> = { video: JSON.stringify(video) };
     if (merged.script !== undefined) tp.script = String(merged.script);
     this.patchThread(threadId, workspaceId, tp);
+    this.events?.emit('job.updated', {
+      jobId: id, workspaceId, kind: 'production',
+      status: merged.status ?? '', stage: merged.stage ?? '', progress: merged.progress ?? null,
+      contentId: threadId, label: '成片',
+    });
   }
 
   private threadIdOfVideo(workspaceId: string, jobId: string): string | undefined {
@@ -837,6 +851,10 @@ export class ContentRepository {
       pub.jobs.push({ ...row, platforms: items });
     }
     this.writeJson(threadId, row.workspace_id, 'publish', pub);
+    this.events?.emit('job.updated', {
+      jobId: row.id, workspaceId: row.workspace_id, kind: 'publish',
+      status: row.status ?? 'pending', contentId: threadId, label: '发布',
+    });
   }
 
   private findPublishJob(workspaceId: string | undefined, jobId: string): { thread: ThreadRow; pub: any; job: any } | undefined {
@@ -858,6 +876,10 @@ export class ContentRepository {
     if (!found) return;
     Object.assign(found.job, patch, { updated_at: now() });
     this.writeJson(found.thread.id, found.thread.workspace_id, 'publish', found.pub);
+    this.events?.emit('job.updated', {
+      jobId: id, workspaceId: found.thread.workspace_id, kind: 'publish',
+      status: found.job.status ?? '', contentId: found.thread.id, label: '发布',
+    });
   }
 
   /** P1：发布回执有 success 时，标记该线 distribute 已完成（auto_live 口径） */
@@ -1073,7 +1095,12 @@ export class ContentRepository {
   recomputeProgress(contentId: string): void {
     const t = this.getThread(contentId);
     if (!t) return;
-    for (const row of this.expectedProgressRows(t)) {
+    const before = new Map(
+      this.db.all<ProgressRow>('SELECT * FROM content_progress WHERE content_id = ?', contentId)
+        .map((p) => [p.stage, this.progressFingerprint(p)]),
+    );
+    const rows = this.expectedProgressRows(t);
+    for (const row of rows) {
       this.db.run(
         `INSERT INTO content_progress (content_id,workspace_id,stage,state,evidence,blocker,checks,job_id,skipped,stale,updated_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?)
@@ -1084,6 +1111,15 @@ export class ContentRepository {
         row.content_id, row.workspace_id, row.stage, row.state, row.evidence,
         row.blocker, row.checks, row.job_id, row.skipped, row.stale, row.updated_at,
       );
+    }
+    // 只有真变化才推 pipeline:updated，避免每次重算刷屏
+    const changedRows = rows.filter((r) => before.get(r.stage) !== this.progressFingerprint(r));
+    if (changedRows.length) {
+      this.events?.emit('pipeline.updated', {
+        contentId, workspaceId: t.workspace_id,
+        step: changedRows.map((r) => r.stage).join(','),
+        status: changedRows.map((r) => r.state).join(','),
+      });
     }
   }
 

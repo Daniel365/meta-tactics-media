@@ -12,6 +12,7 @@ import { StorageService } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { AdminService } from '../admin/admin.service';
 import { MailService } from './mail.service';
+import { DomainEventsService } from '../common/domain-events';
 
 /**
  * 忘记密码 · 邮箱链接找回（用户端 3100 与后台 3102 共用一套令牌体系）。
@@ -80,6 +81,7 @@ export class PasswordResetService implements OnModuleInit {
     private readonly mail: MailService,
     @Optional() private readonly config?: DynamicConfigService,
     @Optional() private readonly adminService?: AdminService,
+    @Optional() private readonly events?: DomainEventsService,
   ) {}
 
   onModuleInit() {
@@ -371,6 +373,10 @@ export class PasswordResetService implements OnModuleInit {
         );
         this.db.run('DELETE FROM admin_sessions WHERE admin_id = ?', account!.id);
       }
+      // 重置即撤销全部会话：实时层推 revoked 并断开所有在线连接
+      this.events?.emit('auth.session.revoked', {
+        kind: accountType === 'user' ? 'user' : 'admin', principalId: account!.id, reason: 'password_reset',
+      });
       // 失效该账号全部未用令牌（本次已 used，其余一并作废）
       this.db.run(
         `UPDATE password_reset_tokens SET invalidated_at = ?

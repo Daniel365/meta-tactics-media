@@ -98,6 +98,7 @@
         </div>
       </div>
 
+      <RealtimeBell />
       <ProgressCenter />
 
       <Button variant="primary" class="h-9 shrink-0 rounded-lg" title="开一条新线 / 新任务" @click="open = true">

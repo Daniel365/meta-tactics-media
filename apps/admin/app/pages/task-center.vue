@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RefreshCw } from 'lucide-vue-next'
 import { fmtDate, num } from '~/utils/format'
+import { useRealtimeStore } from '~/stores/realtime'
 
 /**
  * 任务中心：跨工作台任务列表/筛选/取消（前台「任务与成果」只看本台）。
@@ -39,7 +40,52 @@ async function load() {
     loading.value = false
   }
 }
-onMounted(load)
+const schedulerTasks = ref<any[]>([])
+const presence = ref<any>(null)
+async function loadRealtime() {
+  try {
+    const [s, p] = await Promise.all([
+      api.get('/realtime/scheduler', { silent: true }).catch(() => null),
+      api.get('/realtime/presence', { silent: true }).catch(() => null),
+    ])
+    schedulerTasks.value = s?.tasks ?? []
+    presence.value = p
+  } catch { /* 无 system:read 时静默隐藏该区 */ }
+}
+async function runSchedulerTask(t: any) {
+  await api.post(`/realtime/scheduler/${encodeURIComponent(t.id)}/run`, {})
+  toast.success(`调度任务「${t.title}」已触发`)
+  await loadRealtime()
+}
+async function toggleSchedulerTask(t: any) {
+  await api.post(`/realtime/scheduler/${encodeURIComponent(t.id)}/toggle`, { enabled: !t.enabled })
+  await loadRealtime()
+}
+async function kickDevice(d: any) {
+  const ok = await confirm({
+    title: `踢下线${d.kind === 'admin' ? '管理员' : '用户'} ${d.principal_id}？`,
+    desc: '将删除其全部会话并立即断开在线连接，需要重新登录。',
+    confirmText: '确认踢下线',
+    danger: true,
+  })
+  if (!ok) return
+  await api.post('/realtime/kick', { kind: d.kind, principal_id: d.principal_id })
+  toast.success('已踢下线')
+  await loadRealtime()
+}
+let offRealtime: Array<() => void> = []
+onMounted(() => {
+  void load()
+  void loadRealtime()
+  const realtime = useRealtimeStore()
+  offRealtime = [
+    realtime.on('job:updated', () => { void load() }),
+    realtime.on('scheduler:task', () => { void loadRealtime() }),
+    realtime.on('presence:changed', () => { void loadRealtime() }),
+    realtime.onResync(() => { void load(); void loadRealtime() }),
+  ]
+})
+onBeforeUnmount(() => { for (const off of offRealtime) off() })
 
 function search() {
   page.value = 1
@@ -93,6 +139,61 @@ async function cancelTask(t: any) {
       <StatCard label="失败" :value="num(summary.failed ?? 0)" />
       <StatCard label="已取消" :value="num(summary.cancelled ?? 0)" />
     </div>
+
+    <Card v-if="schedulerTasks.length">
+      <CardHeader><CardTitle>调度注册表（Scheduler Registry）</CardTitle></CardHeader>
+      <CardContent class="p-0 pb-2">
+        <Table>
+          <TableHeader><TableRow>
+            <TableHead>任务</TableHead><TableHead>间隔</TableHead><TableHead>状态</TableHead>
+            <TableHead>上次运行</TableHead><TableHead>下次</TableHead><TableHead class="text-right">操作</TableHead>
+          </TableRow></TableHeader>
+          <TableBody>
+            <TableRow v-for="t in schedulerTasks" :key="t.id">
+              <TableCell><p class="font-medium">{{ t.title }}</p><p class="font-mono text-[11px] text-muted-foreground">{{ t.id }} · 共 {{ t.run_count }} 次</p>
+                <p v-if="t.last_error" class="line-clamp-1 text-[12px] text-destructive">{{ t.last_error }}</p></TableCell>
+              <TableCell>{{ Math.round(t.interval_ms / 1000) }}s</TableCell>
+              <TableCell><Badge :variant="t.running ? 'default' : t.enabled ? 'success' : 'secondary'">{{ t.running ? '运行中' : t.enabled ? '启用' : '停用' }}</Badge>
+                <span v-if="t.last_status" class="block text-[11px] text-muted-foreground">上次 {{ t.last_status }}{{ t.last_duration_ms != null ? ` · ${t.last_duration_ms}ms` : '' }}</span></TableCell>
+              <TableCell class="text-muted-foreground">{{ fmtDate(t.last_run_at) }}</TableCell>
+              <TableCell class="text-muted-foreground">{{ fmtDate(t.next_run_at) }}</TableCell>
+              <TableCell class="text-right">
+                <Button variant="ghost" size="sm" @click="runSchedulerTask(t)">立即跑</Button>
+                <Button variant="ghost" size="sm" @click="toggleSchedulerTask(t)">{{ t.enabled ? '停用' : '启用' }}</Button>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+
+    <Card v-if="presence">
+      <CardHeader>
+        <CardTitle>在线设备</CardTitle>
+        <p class="pt-1 text-[13px] text-muted-foreground">
+          连接 {{ presence.total_connections }} · 在线用户 {{ presence.online_users }} · 在线管理员 {{ presence.online_admins }}
+        </p>
+      </CardHeader>
+      <CardContent class="p-0 pb-2">
+        <p v-if="!presence.devices?.length" class="px-4 py-3 text-[13px] text-muted-foreground">暂无在线连接</p>
+        <Table v-else>
+          <TableHeader><TableRow>
+            <TableHead>主体</TableHead><TableHead>IP</TableHead><TableHead>设备</TableHead>
+            <TableHead>连接于</TableHead><TableHead class="text-right">操作</TableHead>
+          </TableRow></TableHeader>
+          <TableBody>
+            <TableRow v-for="d in presence.devices" :key="d.socket_id">
+              <TableCell><Badge variant="secondary">{{ d.kind === 'admin' ? '管理员' : '用户' }}</Badge>
+                <span class="ml-1 font-mono text-[12px]">{{ d.principal_id }}</span></TableCell>
+              <TableCell class="text-muted-foreground">{{ d.ip || '—' }}</TableCell>
+              <TableCell class="max-w-64 truncate text-muted-foreground" :title="d.ua">{{ d.ua || '—' }}</TableCell>
+              <TableCell class="text-muted-foreground">{{ fmtDate(d.connected_at) }}</TableCell>
+              <TableCell class="text-right"><Button variant="ghost" size="sm" @click="kickDevice(d)">踢下线</Button></TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
 
     <Card>
       <CardHeader>

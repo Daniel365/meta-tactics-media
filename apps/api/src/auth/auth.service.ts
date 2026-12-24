@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
+import { DomainEventsService } from '../common/domain-events';
 import { randomBytes, scryptSync, timingSafeEqual, createHash, randomUUID } from 'node:crypto';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -33,6 +34,7 @@ export class AuthService {
   constructor(
     private readonly db: StorageService,
     @Optional() private readonly config?: DynamicConfigService,
+    @Optional() private readonly events?: DomainEventsService,
   ) {}
 
   /**
@@ -169,7 +171,11 @@ export class AuthService {
   }
 
   logout(sid?: string) {
-    if (sid) this.dropSession(sid);
+    if (sid) {
+      this.dropSession(sid);
+      // 撤销即断：实时层推 revoked 并主动断开该会话的 socket
+      this.events?.emit('auth.session.revoked', { kind: 'user', sessionId: sid, reason: 'logout' });
+    }
     return { ok: true };
   }
 
@@ -318,7 +324,8 @@ export class AuthService {
     const sid = randomBytes(16).toString('hex');
     this.saveSession(sid, userId);
     // 写 httpOnly cookie，前端 fetch credentials:'include' 自动带上
-    res?.cookie?.('sid', sid, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: SESSION_TTL_SEC });
+    // express cookie maxAge 单位是毫秒：此前传秒数，浏览器约 43 分钟就过期（登录频掉线根因）
+    res?.cookie?.('sid', sid, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: SESSION_TTL_SEC * 1000 });
     return sid;
   }
 

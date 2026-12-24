@@ -34,6 +34,7 @@ const { ValidationPipe, Logger } = require('@nestjs/common');
 const cookieParser = require('cookie-parser');
 const express = require('express');
 const { AppModule } = require('./app.module');
+const { RealtimeService } = require('./realtime/realtime.service');
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -56,6 +57,8 @@ async function bootstrap() {
   });
   app.useGlobalPipes(new ValidationPipe({ whitelist: false, transform: true }));
   const port = Number(process.env.PORT ?? 3101);
+  // Socket.IO 挂同一 HTTP server（/socket.io，namespace /user /admin /ticket），不新增端口
+  app.get(RealtimeService).attach(app.getHttpServer());
   await app.listen(port);
   new Logger('API').log(`listening on http://localhost:${port}/api`);
 }

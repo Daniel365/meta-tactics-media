@@ -55,6 +55,7 @@
             <div>
               <strong>微信扫码登录</strong>
               <p>扫码或点击下方按钮，即可自动创建账号并进入工作台。</p>
+              <p v-if="ticketStatus" class="mode-tip">扫码状态：{{ ticketStatusText }}</p>
             </div>
           </div>
           <p v-if="err" class="err" role="alert">{{ err }}</p>
@@ -71,6 +72,8 @@
 </template>
 
 <script setup lang="ts">
+import { watchTicket } from '~/stores/realtime';
+
 definePageMeta({ layout: false });
 
 const api = useApi();
@@ -118,6 +121,35 @@ const onEmailLogin = async () => {
   }
 };
 
+// 扫码票据：建票据后经 /ticket 匿名通道监听状态（替代轮询），确认后单次兑换会话
+const ticketId = ref('');
+const ticketStatus = ref('');
+const ticketStatusText = computed(() =>
+  ({ pending: '等待扫码确认…', confirmed: '已确认，正在进入…', expired: '二维码已过期，请刷新页面', used: '已登录' })[ticketStatus.value] ?? ticketStatus.value,
+);
+let stopWatchTicket: (() => void) | null = null;
+watch(tab, async (t) => {
+  stopWatchTicket?.(); stopWatchTicket = null;
+  if (t !== 'wechat') return;
+  try {
+    const res = await api.post<any>('/auth/ticket', { kind: 'wechat_login' });
+    ticketId.value = String(res?.ticket ?? '');
+    ticketStatus.value = 'pending';
+    if (ticketId.value) {
+      stopWatchTicket = watchTicket(ticketId.value, async (status) => {
+        ticketStatus.value = status;
+        if (status === 'confirmed' && !busy.value) {
+          try {
+            await api.post(`/auth/ticket/${ticketId.value}/exchange`, {});
+            await finish();
+          } catch { /* 演示按钮路径已登录时兑换失败不阻断 */ }
+        }
+      });
+    }
+  } catch { /* 票据通道不可用时演示按钮仍可登录 */ }
+});
+onBeforeUnmount(() => stopWatchTicket?.());
+
 const onWechatLogin = async () => {
   err.value = '';
   success.value = '';
@@ -130,6 +162,10 @@ const onWechatLogin = async () => {
       localStorage.setItem('metadream-wx-code', code);
     }
     const res = await api.post('/auth/wechat/login', { code, ...(refCode ? { ref: refCode } : {}) });
+    // 演示扫码确认：把当前票据标记 confirmed，桌面端监听到后兑换（同账号）
+    if (ticketId.value) {
+      try { await api.post(`/auth/ticket/${ticketId.value}/confirm`, {}); } catch { /* 不阻断登录 */ }
+    }
     await finish(res);
   } catch (e: any) {
     err.value = e?.data?.message ?? e?.message ?? '微信登录失败，请重试';

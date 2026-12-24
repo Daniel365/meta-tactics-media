@@ -1,3 +1,5 @@
+import { useRealtimeStore } from '~/stores/realtime';
+
 /**
  * 提取全文的全局任务跟踪。
  *
@@ -32,7 +34,19 @@ export interface ExtractTask {
   chars?: number;
 }
 
-const POLL_INTERVAL = 3000;
+// 事件驱动为主：job:updated 触发 tick；此处 60s 仅对账兜底（原 3s 轮询已删）
+const POLL_INTERVAL = 60_000;
+
+/** jobId -> 立即检查回调（socket 事件到达时触发，模块级单例订阅） */
+const jobCheckers = new Map<string, () => void>();
+let subscribed = false;
+function ensureSubscribed() {
+  if (subscribed || import.meta.server) return;
+  subscribed = true;
+  const realtime = useRealtimeStore();
+  realtime.on('job:updated', (p: any) => { jobCheckers.get(String(p?.jobId ?? ''))?.(); });
+  realtime.onResync(() => { for (const fn of jobCheckers.values()) fn(); });
+}
 /** 30 分钟：与后端 intake 的转写上限一致，超过就判超时 */
 const MAX_POLL_MS = 30 * 60_000;
 
@@ -56,6 +70,8 @@ export const useExtractJobs = () => {
   const api = useApi();
 
   const stop = (sourceId: string) => {
+    const jobId = tasks.value[sourceId]?.jobId;
+    if (jobId) jobCheckers.delete(jobId);
     const t = timers.get(sourceId);
     if (t) {
       clearTimeout(t);
@@ -119,6 +135,8 @@ export const useExtractJobs = () => {
       status: 'running',
       startedAt: Date.now(),
     };
+    ensureSubscribed();
+    jobCheckers.set(input.jobId, () => { void tick(workspaceId, input.sourceId); });
     timers.set(input.sourceId, setTimeout(() => void tick(workspaceId, input.sourceId), POLL_INTERVAL));
   };
 
@@ -147,6 +165,8 @@ export const useExtractJobs = () => {
           status: 'running',
           startedAt: Number.isFinite(created) ? created : Date.now(),
         };
+        ensureSubscribed();
+        jobCheckers.set(String(job.id), () => { void tick(workspaceId, sourceId); });
         timers.set(sourceId, setTimeout(() => void tick(workspaceId, sourceId), POLL_INTERVAL));
       }
       return running.length;

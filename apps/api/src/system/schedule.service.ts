@@ -1,9 +1,10 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { ConfigService } from './config.service';
 import { VideoIntelService } from '../video-intel/video-intel.service';
 import { SectorMapService } from '../benchmark/sector-map.service';
 import { AccountMonitorService } from '../benchmark/account-monitor.service';
+import { RealtimeService } from '../realtime/realtime.service';
 
 const now = () => new Date().toISOString();
 const DAY = 864e5;
@@ -20,8 +21,7 @@ const DAY = 864e5;
 @Injectable()
 export class ScheduleService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ScheduleService.name);
-  private timer?: ReturnType<typeof setInterval>;
-  /** 每小时检查一次是否到点，不按「周期」本身设 timer */
+  /** 每小时检查一次是否到点，不按「周期」本身设 timer（由 Scheduler Registry 驱动） */
   private readonly TICK_MS = 60 * 60 * 1000;
   private running = false;
 
@@ -31,18 +31,21 @@ export class ScheduleService implements OnModuleInit, OnModuleDestroy {
     private readonly vi: VideoIntelService,
     private readonly sector: SectorMapService,
     private readonly monitors: AccountMonitorService,
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
   onModuleInit() {
     // 启动时先算一次：服务重启不该重新计时
     setTimeout(() => { void this.tick('startup'); }, 15_000);
-    this.timer = setInterval(() => { void this.tick('interval'); }, this.TICK_MS);
+    // 每小时 tick 收拢进 Scheduler Registry（状态落 DB，管理端可见/可启停/可立即跑）
+    this.realtime?.registerTask({
+      id: 'auto-collect', title: '自动采集（赛道地图）', intervalMs: this.TICK_MS,
+      run: () => this.tick('interval'),
+    });
     this.logger.log(`自动采集调度已注册 · 周期 ${this.intervalDays()} 天 · 开关 ${this.enabled() ? 'on' : 'off'}`);
   }
 
-  onModuleDestroy() {
-    if (this.timer) clearInterval(this.timer);
-  }
+  onModuleDestroy() {}
 
   // ── 状态读写 ──────────────────────────────────────────────
 

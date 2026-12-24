@@ -353,6 +353,8 @@ async function onLogout() {
             {{ envLabel }}
           </Badge>
 
+          <RealtimeBell />
+
           <!-- 管理员菜单 -->
           <DropdownMenu>
             <DropdownMenuTrigger as-child>

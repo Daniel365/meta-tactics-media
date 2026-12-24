@@ -289,6 +289,7 @@
 
 <script setup lang="ts">
 import { ChevronDown, Download, Scissors, Send, Trash2 } from 'lucide-vue-next';
+import { useRealtimeStore } from '~/stores/realtime';
 import type { SkillItem } from '~/composables/useSkills';
 import type { DigitalHuman } from '~/composables/useDigitalHumans';
 import type { TtsVoice } from '~/composables/useTtsVoices';
@@ -941,9 +942,15 @@ onMounted(() => {
   void prefillFromRoute();
   void loadQuote();
   void reload();
+  // 事件驱动：成片 job:updated 触发刷新，60s 对账兜底；原 3s 轮询已删
+  const realtime = useRealtimeStore();
+  offJobEvent = realtime.on('job:updated', (p: any) => {
+    if (!p?.kind || p.kind === 'production') void reload();
+  });
   timer = setInterval(() => {
     if (jobs.value.some((j) => j.status === 'queued' || j.status === 'running')) void reload();
-  }, 3000);
+  }, 60_000);
 });
-onUnmounted(() => { if (timer) clearInterval(timer); });
+let offJobEvent: (() => void) | null = null;
+onUnmounted(() => { if (timer) clearInterval(timer); offJobEvent?.(); });
 </script>

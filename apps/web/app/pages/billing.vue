@@ -237,6 +237,7 @@
 import { platformLabel } from '~/constants/catalog';
 import { yuan } from '~/utils/billing';
 import { Check } from 'lucide-vue-next';
+import { useRealtimeStore } from '~/stores/realtime';
 
 const wechatLabel = platformLabel('wechat');
 
@@ -377,6 +378,7 @@ const paymentChannels = computed<any[]>(() => {
 
 const stopPolling = () => {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  offOrderEvent?.(); offOrderEvent = null;
 };
 
 const closeDialog = () => {
@@ -443,10 +445,13 @@ const checkOrder = async (manual = false) => {
   }
 };
 
+let offOrderEvent: (() => void) | null = null;
 const startPolling = () => {
   stopPolling();
   pollTimedOut.value = false;
   pollDeadline = Date.now() + 5 * 60 * 1000;
+  // 事件驱动：order:updated 到达即查单；查单降为 10s 兜底、5 分钟截止不变
+  offOrderEvent = useRealtimeStore().on('order:updated', () => { void checkOrder(false); });
   pollTimer = setInterval(() => {
     if (Date.now() > pollDeadline) {
       stopPolling();
@@ -455,7 +460,7 @@ const startPolling = () => {
       return;
     }
     void checkOrder(false);
-  }, 2500);
+  }, 10_000);
 };
 
 const openRedirect = () => {

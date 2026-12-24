@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { DomainEventsService } from '../common/domain-events';
 import { randomUUID } from 'node:crypto';
 import { AiService } from '../common/ai.service';
 import { AgentActionType, AgentPlan, ClarifyOption, IntentLabel, ModelToolCall, PlanSourceLabel } from './schema';
@@ -172,6 +173,7 @@ export class AgenticService {
     private readonly saga: SagaCoordinator,
     private readonly harness: HarnessClient,
     private readonly tts: TtsService,
+    @Optional() private readonly events?: DomainEventsService,
   ) {}
 
   async run(input: AgentRunInput): Promise<AgentRunOutput> {
@@ -269,6 +271,10 @@ export class AgenticService {
       traceparent: input.traceparent,
     });
     if (harness) {
+      // 3103 决策 step 经 3101 socket 转发给发起用户（agent:step）
+      for (const step of harness.toolCalls ?? []) {
+        this.events?.emit('agent.step', { userId, planId, name: step.name, ok: step.ok });
+      }
       const calls: ModelToolCall[] = (harness.toolCalls ?? []).map((step) => ({
         id: step.tool_call_id || `call_${randomUUID()}`,
         type: 'function' as const,
