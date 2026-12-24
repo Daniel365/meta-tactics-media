@@ -46,6 +46,7 @@ export async function openAiChat(opts: {
   prompt: string;
   temperature?: number;
   timeoutMs?: number;
+  maxTokens?: number;
 }): Promise<string> {
   const url = `${opts.baseUrl.replace(/\/$/, '')}/chat/completions`;
   const res = await fetch(url, {
@@ -58,6 +59,7 @@ export async function openAiChat(opts: {
         { role: 'user', content: opts.prompt },
       ],
       temperature: opts.temperature ?? 0.8,
+      ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
     }),
     signal: AbortSignal.timeout(opts.timeoutMs ?? 60_000),
   });

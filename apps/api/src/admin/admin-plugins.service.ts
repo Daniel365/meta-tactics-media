@@ -448,10 +448,18 @@ export class AdminPluginsService implements OnModuleInit, OnModuleDestroy {
   private addProposal(pluginId: string, action: string, title: string, detail: any, fingerprint: string, actor: string) {
     this.ensureReady();
     if (!this.tableReady) return null;
+    // 同一指纹只提议一次：pending 复用并刷新标题/明细（次数变化不新开一条）；
+    // 已确认/已驳回的不再重生（旧逻辑只查 pending，驳回后下次扫描又冒出来）。
+    // 兼容旧指纹尾缀 :次数（fingerprint 或 fingerprint:任意）。
     const dup: any = this.db.get(
-      "SELECT id FROM admin_plugin_proposals WHERE fingerprint=? AND status='pending'", fingerprint,
+      "SELECT id,status FROM admin_plugin_proposals WHERE fingerprint=? OR substr(fingerprint,1,length(?)+1)=?||':' ORDER BY created_at DESC LIMIT 1",
+      fingerprint, fingerprint, fingerprint,
     );
-    if (dup) return { id: dup.id, deduped: true };
+    if (dup && dup.status === 'pending') {
+      this.db.run('UPDATE admin_plugin_proposals SET title=?, detail_json=? WHERE id=?', title, JSON.stringify(detail ?? {}), dup.id);
+      return { id: dup.id, deduped: true };
+    }
+    if (dup) return { id: dup.id, deduped: true, decided: true };
     const id = randomUUID().replace(/-/g, '');
     this.db.run(
       `INSERT INTO admin_plugin_proposals (id,plugin_id,action,title,detail_json,fingerprint,status,created_by,created_at)
@@ -548,7 +556,7 @@ export class AdminPluginsService implements OnModuleInit, OnModuleDestroy {
       sync = this.db.all('SELECT endpoint,kind,last_status,last_error,item_count,last_synced_at,last_checked_at FROM gateway_sync_state ORDER BY kind,endpoint');
     } catch { sync = []; }
     const down = ports.filter((p) => !p.up);
-    const syncBad = sync.filter((s: any) => s.last_status && s.last_status !== 'synced');
+    const syncBad = sync.filter((s: any) => s.last_status === 'error'); // not_modified=ETag未变属正常，旧逻辑误报
     const alerts = [
       ...down.map((p) => `${p.name}（${p.port}）未响应：${p.detail}`),
       ...syncBad.map((s: any) => `网关目录同步异常 ${s.kind}/${s.endpoint}：${s.last_status}${s.last_error ? `（${s.last_error}）` : ''}`),
@@ -588,7 +596,7 @@ export class AdminPluginsService implements OnModuleInit, OnModuleDestroy {
           `SELECT COUNT(*) AS n,
                   SUM(CASE WHEN delta<0 THEN 1 ELSE 0 END) AS deductions,
                   SUM(CASE WHEN balance_after<0 THEN 1 ELSE 0 END) AS negative_balance,
-                  SUM(CASE WHEN ABS(delta)>=1000 THEN 1 ELSE 0 END) AS large_moves
+                  SUM(CASE WHEN ABS(delta)>=1000 AND NOT (delta>0 AND kind IN ('membership','topup','invite_bonus','coupon_redeem','refund')) THEN 1 ELSE 0 END) AS large_moves
            FROM ledger WHERE created_at>=?`, since)
       : { n: 0, deductions: 0, negative_balance: 0, large_moves: 0 };
     const pendingProposals: any = this.tableReady
@@ -660,24 +668,55 @@ export class AdminPluginsService implements OnModuleInit, OnModuleDestroy {
     const findings: any[] = [];
     const proposals: any[] = [];
 
-    // 1) 同一关联单号重复扣分（最像误扣）→ 高风险退分提议
-    const dupRef = this.db.all<any>(
-      `SELECT user_id, kind, reference, delta, COUNT(*) AS n, MIN(created_at) AS first_at, MAX(created_at) AS last_at
-       FROM ledger
+    // 1) 同一关联号短时重复扣分（最像误扣）→ 高风险退分提议
+    // reference 是内容/任务关联号，同一素材隔数小时/数天再次转写、成稿会再次扣分，
+    // 那是再次使用不是重复扣：旧逻辑按 reference 全窗口计数，把历史正常复用全报异常
+    // （如同一素材 7 天内转写 70 次）。只认 10 分钟内同额连扣的簇，并扣除该关联号
+    // 已退金额（旧逻辑不看 refund 流水，已退的还会再提议退一次）。
+    const chargeRows = this.db.all<any>(
+      `SELECT user_id, kind, reference, delta, created_at FROM ledger
        WHERE created_at>=? AND delta<0 AND reference IS NOT NULL AND reference<>''
-       GROUP BY user_id, kind, reference, delta HAVING COUNT(*)>1
-       ORDER BY n DESC LIMIT 50`, since);
-    for (const r of dupRef) {
-      const extra = Number(r.n) - 1;
-      const refund = Math.abs(Number(r.delta)) * extra;
-      findings.push({ type: 'duplicate_reference', severity: 'high', ...r, suggestedRefund: refund });
+       ORDER BY created_at ASC LIMIT 20000`, since);
+    const refundByRef = new Map<string, number>();
+    for (const r of this.db.all<any>(
+      "SELECT user_id, reference, SUM(delta) AS s FROM ledger WHERE kind='refund' AND delta>0 AND reference IS NOT NULL AND reference<>'' GROUP BY user_id, reference")) {
+      refundByRef.set(`${r.user_id}|${r.reference}`, Number(r.s) || 0);
+    }
+    const byRef = new Map<string, any[]>();
+    for (const r of chargeRows) {
+      const key = `${r.user_id}|${r.kind}|${r.reference}|${r.delta}`;
+      if (!byRef.has(key)) byRef.set(key, []);
+      byRef.get(key)!.push(r);
+    }
+    let suppressedSpaced = 0;
+    let suppressedRefunded = 0;
+    for (const rows of byRef.values()) {
+      if (rows.length < 2) continue;
+      const clusters: any[][] = [[rows[0]]];
+      for (let i = 1; i < rows.length; i++) {
+        const gap = (Date.parse(rows[i].created_at) - Date.parse(rows[i - 1].created_at)) / 1000;
+        if (gap >= 0 && gap <= 600) clusters[clusters.length - 1].push(rows[i]);
+        else clusters.push([rows[i]]);
+      }
+      const dupClusters = clusters.filter((c) => c.length > 1);
+      if (!dupClusters.length) { suppressedSpaced++; continue; }
+      const r = rows[0];
+      const extra = dupClusters.reduce((s, c) => s + c.length - 1, 0);
+      const gross = Math.abs(Number(r.delta)) * extra;
+      const alreadyRefunded = refundByRef.get(`${r.user_id}|${r.reference}`) ?? 0;
+      const refund = Math.max(0, gross - alreadyRefunded);
+      if (refund <= 0) { suppressedRefunded++; continue; }
+      const firstAt = dupClusters[0][0].created_at;
+      const lastAt = dupClusters[dupClusters.length - 1][dupClusters[dupClusters.length - 1].length - 1].created_at;
+      const n = dupClusters.reduce((s, c) => s + c.length, 0);
+      findings.push({ type: 'duplicate_reference', severity: 'high', user_id: r.user_id, kind: r.kind, reference: r.reference, delta: r.delta, n, totalCharges: rows.length, first_at: firstAt, last_at: lastAt, alreadyRefunded, suggestedRefund: refund });
       const p = this.addProposal(
         'admin-credits-anomaly', 'refund-proposal',
-        `疑似重复扣分：用户 ${String(r.user_id).slice(0, 12)}… ${r.kind} 关联 ${r.reference} 扣 ${r.n} 次，提议退 ${refund} 积分`,
-        { userId: r.user_id, kind: r.kind, reference: r.reference, delta: r.delta, count: r.n, suggestedRefund: refund, firstAt: r.first_at, lastAt: r.last_at },
-        `dup-ref:${r.user_id}:${r.kind}:${r.reference}:${r.delta}:${r.n}`, actor,
+        `疑似重复扣分：用户 ${String(r.user_id).slice(0, 12)}… ${r.kind} 关联 ${r.reference} 10 分钟内连扣 ${n} 次，提议退 ${refund} 积分`,
+        { userId: r.user_id, kind: r.kind, reference: r.reference, delta: r.delta, count: n, totalCharges: rows.length, suggestedRefund: refund, alreadyRefunded, firstAt, lastAt },
+        `dup-ref:${r.user_id}:${r.kind}:${r.reference}:${r.delta}`, actor,
       );
-      if (p) proposals.push(p);
+      if (p && !p.decided) proposals.push(p);
     }
 
     // 2) 短时间内同额重复扣（不同关联也算疑似）
@@ -713,9 +752,12 @@ export class AdminPluginsService implements OnModuleInit, OnModuleDestroy {
       `SELECT id,user_id,kind,reference,delta,balance_after,created_at FROM ledger
        WHERE created_at>=? AND balance_after<0 ORDER BY created_at DESC LIMIT 20`, since);
     for (const r of negative) findings.push({ type: 'negative_balance', severity: 'high', ...r });
+    // 会员/充值/邀请/兑换到账是大额正入账，属正常业务，不报异常
     const largeMoves = this.db.all<any>(
       `SELECT id,user_id,kind,reference,delta,balance_after,created_at FROM ledger
-       WHERE created_at>=? AND ABS(delta)>=? ORDER BY ABS(delta) DESC LIMIT 20`, since, large);
+       WHERE created_at>=? AND ABS(delta)>=?
+         AND NOT (delta>0 AND kind IN ('membership','topup','invite_bonus','coupon_redeem','refund'))
+       ORDER BY ABS(delta) DESC LIMIT 20`, since, large);
     for (const r of largeMoves) findings.push({ type: 'large_move', severity: 'medium', ...r });
 
     // 4) 刷分模式：单用户短时高频入账
@@ -741,7 +783,10 @@ export class AdminPluginsService implements OnModuleInit, OnModuleDestroy {
       summary: findings.length
         ? `扫描发现 ${findings.length} 项异常，生成/复用退分提议 ${proposals.length} 条（只提议不执行）`
         : `扫描完成（近 ${days} 天）：未发现重复扣、负余额、刷分或对账不一致`,
-      days, largeDelta: large, findings, proposals, checkedAt: now(),
+      days, largeDelta: large, findings, proposals, suppressedSpaced, suppressedRefunded, checkedAt: now(),
+      suppressedNote: (suppressedSpaced || suppressedRefunded)
+        ? `已排除误报：同关联号间隔复用 ${suppressedSpaced} 组、已退清 ${suppressedRefunded} 组，不计异常`
+        : '',
       note: '退分提议须管理员确认，确认后到「用户管理」人工调账；插件不直接动积分。',
     };
   }

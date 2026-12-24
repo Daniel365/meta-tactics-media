@@ -457,7 +457,7 @@ const onKey = (e: KeyboardEvent) => {
     void voice.pressToTalk('hotkey');
     return;
   }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !isEditableTarget(e.target)) {
+  if ((e.metaKey || e.ctrlKey) && e.key?.toLowerCase() === 'f' && !isEditableTarget(e.target)) {
     e.preventDefault();
     openSearch();
   } else if (e.key === 'Escape' && voice.isActive.value) {
@@ -466,7 +466,7 @@ const onKey = (e: KeyboardEvent) => {
   }
 };
 const onKeyUp = (e: KeyboardEvent) => {
-  if (e.key.toLowerCase() === 'k' && hotkeyHeld) {
+  if (e.key?.toLowerCase() === 'k' && hotkeyHeld) {
     hotkeyHeld = false;
     void voice.releaseToTalk();
   }

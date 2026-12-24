@@ -70,7 +70,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { path: '/system-ops', name: '系统运维', icon: 'Wrench', description: '环境配置、采集通道与自动采集调度', permissions: ['system:read'] },
       // 管理端插件：管理员自己装的管理插件（巡检/研判/积分异常），与用户插件中心（3100）分离，不含用户插件管控
       { path: '/plugins', name: '管理插件', icon: 'Blocks', description: '管理员自装的管理插件：巡检、研判、积分异常', permissions: ['admin-plugins:read'] },
-      { path: '/plugin-center', name: '插件中心 ↗', icon: 'Plug', description: '跳 3100 以普通用户身份使用 + 只读聚合，后台不管用户插件', permissions: ['models:read'] },
+      { path: '/plugin-center', name: '插件中心', icon: 'Plug', description: '绑定本人用户账号后在后台直接使用插件生态', permissions: ['models:read'] },
       { path: '/task-center', name: '任务中心', icon: 'ListTodo', description: '跨工作台任务查询与取消', permissions: ['tasks:read'] },
       { path: '/storage', name: '存储治理', icon: 'HardDrive', description: '文件用量、配额与临时文件清理', permissions: ['storage:read'] },
       { path: '/audit', name: '审计日志', icon: 'ScrollText', description: '管理员操作留痕查询', permissions: ['audit:read', 'system:read'] },

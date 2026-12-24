@@ -898,12 +898,15 @@ export class BillingService implements OnModuleInit {
    * 事后改扣分表不影响存量账目核对。0 积分但带快照时仍写 0 变动流水，
    * 供每日免费额度计数与「为什么没扣分」核对。
    */
-  /** 幂等核对：同 reference 已扣过则返回 true（防重复提交/重放） */
-  alreadyCharged(reference: string, workspaceId = '') {
+  /** 幂等核对：同用户+同 kind+同 reference 已扣过则返回 true（防重复提交/重放）。
+   * 旧逻辑只按 reference：同一素材转写扣过后，分析/拆解（同 sourceId、不同 kind）
+   * 会被误判已扣而免费；不同用户同 reference 也会串扰。 */
+  alreadyCharged(reference: string, workspaceId = '', kind = '', userId = '') {
     if (!reference) return false;
     try {
       return !!this.db.get(
-        "SELECT id FROM ledger WHERE reference=? AND delta<0 LIMIT 1", reference,
+        "SELECT id FROM ledger WHERE reference=? AND delta<0 AND (?='' OR kind=?) AND (?='' OR user_id=?) LIMIT 1",
+        reference, kind, kind, userId, userId,
       );
     } catch { return false; }
   }
@@ -912,7 +915,7 @@ export class BillingService implements OnModuleInit {
     if (credits <= 0 && !snapshot) return 0;
     const owner = this.requireOwner(userId, workspaceId);
     // 幂等：带 reference 的扣费重放不重复扣（reference 由服务端任务 id 或幂等键构成）
-    if (reference && credits > 0 && this.alreadyCharged(reference, workspaceId)) {
+    if (reference && credits > 0 && this.alreadyCharged(reference, workspaceId, kind, owner)) {
       return this.balance(owner).credits;
     }
     this.ensureBalance(owner);

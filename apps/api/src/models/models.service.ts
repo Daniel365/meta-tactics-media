@@ -16,6 +16,19 @@ import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { ModelRegistry } from './registry.service';
 import { detectBridgeAgents, engineLabel, isEngineDisabled, LOCAL_ENGINE_PLUGIN_ID } from '../plugins/local-engines';
 import { MODEL_KINDS, kindAllowed, parseKinds, readKindsInput, serializeKinds } from '../common/catalog/model-kinds';
+import { normalizeProtocol } from './adapters/byok.adapter';
+import { gatewayHeaders } from '../common/gateway-catalog';
+
+/** 自定义供应商可选的内置图标白名单（与 web public/provider-icons 对齐，只存 key 不存 URL） */
+const PROVIDER_ICON_KEYS = new Set([
+  'volcengine-ark', 'openai', 'anthropic', 'google-gemini', 'deepseek', 'siliconflow',
+  'openrouter', 'jimeng', 'meta', 'kimi', 'zai', 'minimax', 'xiaomi-mimo', 'qwen',
+  'local-codebuddy', 'local-codex', 'local-opencode', 'local-pi',
+]);
+const sanitizeIcon = (raw: unknown) => {
+  const icon = String(raw ?? '').trim().toLowerCase();
+  return PROVIDER_ICON_KEYS.has(icon) ? icon : '';
+};
 
 const now = () => new Date().toISOString();
 const uid = () => randomUUID().replace(/-/g, '');
@@ -867,10 +880,13 @@ export class ModelsService implements OnModuleInit {
     if (u.protocol !== 'https:' && !(loopback && u.protocol === 'http:')) {
       throw new BadRequestException('API 地址必须使用 https（本地回环地址可用 http）');
     }
+    if (u.username || u.password) throw new BadRequestException('API 地址不能内嵌账号密码');
     const privateHost =
       /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
       /^169\.254\./.test(host) || host === 'metadata.google.internal' || host.endsWith('.local') ||
-      /^0\./.test(host) || host === '100.100.100.200';
+      /^0\./.test(host) || host === '100.100.100.200' ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+      /^(fc|fd)[0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host); 
     if (privateHost && !loopback) throw new BadRequestException('API 地址不能指向内网/元数据地址');
     return endpoint;
   }
@@ -879,11 +895,18 @@ export class ModelsService implements OnModuleInit {
     const a = { ...prev, ...(body?.advanced ?? {}) };
     const timeout = Math.min(300000, Math.max(5000, Number(a.timeout_ms ?? 60000) || 60000));
     const retries = Math.min(5, Math.max(0, Math.floor(Number(a.max_retries ?? 2) || 0)));
+    const clampTokens = (v: any) => {
+      const n = Math.floor(Number(v) || 0);
+      return n > 0 ? Math.min(2_000_000, n) : 0;
+    };
     return {
       timeout_ms: timeout,
       max_retries: retries,
       retry_backoff: a.retry_backoff === 'fixed' ? 'fixed' : 'exponential',
       fallback: a.fallback === 'builtin' ? 'builtin' : 'none',
+      protocol: normalizeProtocol(a.protocol),
+      context_window: clampTokens(a.context_window),
+      max_output: clampTokens(a.max_output),
     };
   }
 
@@ -929,7 +952,7 @@ export class ModelsService implements OnModuleInit {
   private normalizeInstanceModels(body: any) {
     const list = Array.isArray(body?.models) ? body.models : [];
     const seen = new Set<string>();
-    const out: Array<{ model_id: string; label: string; kinds: string; enabled: boolean }> = [];
+    const out: Array<{ model_id: string; label: string; kinds: string; enabled: boolean; contextWindow?: number; maxTokens?: number }> = [];
     for (const m of list) {
       const modelId = String(m?.model_id ?? m?.modelId ?? '').trim();
       if (!modelId) throw new BadRequestException('模型 model_id 不能为空');
@@ -940,16 +963,33 @@ export class ModelsService implements OnModuleInit {
         label: String(m?.label ?? modelId).trim() || modelId,
         kinds: this.kindsFromBody(m, ['text']),
         enabled: m?.enabled !== false,
+        contextWindow: Number(m?.contextWindow ?? m?.context_window) || undefined,
+        maxTokens: Number(m?.maxTokens ?? m?.max_output) || undefined,
       });
     }
     return out;
   }
 
-  createMyInstance(ownerUserId: string, body: any) {
+  async createMyInstance(ownerUserId: string, body: any) {
     this.assertByokEnabled();
     const name = String(body?.name ?? '').trim();
     if (!name) throw new BadRequestException('供应商名称不能为空');
-    const endpoint = this.assertSafeEndpoint(body?.endpoint ?? '');
+    // 内置模板快速添加：端点/协议/图标以网关模板为准，前端传值不作数（防篡改预置）
+    const templateSlug = String(body?.template_slug ?? body?.provider ?? 'custom');
+    if (templateSlug && templateSlug !== 'custom') {
+      const tpl = (await this.providerTemplates().catch(() => ({ items: [] as any[] }))).items
+        .find((t: any) => t.slug === templateSlug);
+      const ep = tpl?.endpoints?.[0];
+      if (tpl && ep) {
+        body = {
+          ...body,
+          endpoint: ep.base_url,
+          icon: tpl.icon || templateSlug,
+          advanced: { ...(body?.advanced ?? {}), protocol: ep.protocol },
+        };
+      }
+    }
+    const endpoint = this.assertSafeEndpoint(body?.endpoint ?? ''); 
     const apiKey = String(body?.api_key ?? '').trim();
     if (!apiKey) throw new BadRequestException('API 密钥不能为空');
     if (!this.secrets.available) throw new BadRequestException('密钥加密不可用，拒绝明文存储');
@@ -965,7 +1005,7 @@ export class ModelsService implements OnModuleInit {
            (id,owner_type,owner_user_id,workspace_id,kind,template_slug,name,icon,endpoint,secret_ref,advanced_json,status,sort_order,created_at,updated_at)
            VALUES (?,'user',?,'','byok',?,?,?,?,?,?, 'enabled',100,?,?)`,
           id, ownerUserId, String(body?.template_slug ?? body?.provider ?? 'custom'),
-          name, String(body?.icon ?? ''), endpoint, secretRef, JSON.stringify(advanced), ts, ts,
+          name, sanitizeIcon(body?.icon), endpoint, secretRef, JSON.stringify(advanced), ts, ts,
         );
         for (const m of models) this.insertInstanceModel(id, ownerUserId, endpoint, secretRef, advanced, m, body);
       });
@@ -982,9 +1022,14 @@ export class ModelsService implements OnModuleInit {
       `INSERT INTO llm_models
        (id,key,label,mode,kind,provider,endpoint,model_id,secret_ref,capabilities,
         credit_multiplier,enabled,fallback,workspace_id,sort_order,source,group_key,owner_type,owner_user_id,instance_id,created_at,updated_at)
-       VALUES (?,?,?,'byok',?,?,?,?,?,'{}',1,?,?,'',200,'byok-instance','','user',?,?,?,?)`,
+       VALUES (?,?,?,'byok',?,?,?,?,?,?,1,?,?,'',200,'byok-instance','','user',?,?,?,?)`,
       `m_${uid()}`, `byok:${instId}:${m.model_id}`, m.label, m.kinds,
       String(body?.template_slug ?? body?.provider ?? 'custom'), endpoint, m.model_id, secretRef,
+      JSON.stringify({
+        protocol: normalizeProtocol(advanced.protocol),
+        contextWindow: m.contextWindow || advanced.context_window || undefined,
+        maxTokens: m.maxTokens || advanced.max_output || undefined,
+      }),
       m.enabled ? 1 : 0, advanced.fallback === 'builtin' ? 'builtin' : 'none',
       ownerUserId, instId, ts, ts,
     );
@@ -1013,7 +1058,7 @@ export class ModelsService implements OnModuleInit {
           `UPDATE llm_provider_instances SET name=?,template_slug=?,icon=?,endpoint=?,secret_ref=?,advanced_json=?,status=?,updated_at=? WHERE id=?`,
           name,
           body?.template_slug !== undefined ? String(body.template_slug) : cur.template_slug,
-          body?.icon !== undefined ? String(body.icon) : cur.icon,
+          body?.icon !== undefined ? sanitizeIcon(body.icon) : cur.icon,
           endpoint, secretRef, JSON.stringify(advanced),
           body?.status === 'disabled' ? 'disabled' : 'enabled', ts, id,
         );
@@ -1029,6 +1074,14 @@ export class ModelsService implements OnModuleInit {
         } else {
           this.db.run('UPDATE llm_models SET endpoint=?,secret_ref=?,fallback=?,updated_at=? WHERE instance_id=? AND owner_user_id=?',
             endpoint, secretRef, advanced.fallback === 'builtin' ? 'builtin' : 'none', ts, id, ownerUserId);
+          for (const r of this.db.all<LlmModelRow>('SELECT * FROM llm_models WHERE instance_id=? AND owner_user_id=?', id, ownerUserId)) {
+            let caps: any = {};
+            try { caps = JSON.parse(r.capabilities || '{}'); } catch { /* ignore */ }
+            caps.protocol = normalizeProtocol(advanced.protocol);
+            if (advanced.max_output) caps.maxTokens = advanced.max_output;
+            if (advanced.context_window) caps.contextWindow = advanced.context_window;
+            this.db.run('UPDATE llm_models SET capabilities=? WHERE id=?', JSON.stringify(caps), r.id);
+          }
         }
       });
     } catch (e) {
@@ -1068,8 +1121,107 @@ export class ModelsService implements OnModuleInit {
     return { deleted: id, already_deleted: false, removed_models: preview.model_count, affected_routes: preview.affected_routes.length, routes: preview.affected_routes };
   }
 
+  private templateCache: { at: number; items: any[] } | null = null;
+
+  /**
+   * 内置供应商模板目录：代理网关只读接口（internal key 只进请求头，不出服务端）。
+   * 5 分钟缓存；网关不可达回落上次缓存/空目录，自定义添加不受影响。
+   */
+  async providerTemplates() {
+    if (this.templateCache && Date.now() - this.templateCache.at < 5 * 60_000) {
+      return { items: this.templateCache.items, source: 'cache' };
+    }
+    const baseUrl = (this.dynCfg?.getString('gateway.base_url') ?? '').trim().replace(/\/+$/, '')
+      || (process.env.GATEWAY_URL ?? 'http://127.0.0.1:3301/api').replace(/\/+$/, '');
+    const apiKey = (this.dynCfg?.getString('gateway.api_key') ?? '').trim() || (process.env.GATEWAY_KEY ?? '');
+    if (!apiKey) return { items: this.templateCache?.items ?? [], source: 'unconfigured' };
+    try {
+      const res = await fetch(`${baseUrl}/v1/provider-templates`, {
+        headers: gatewayHeaders(apiKey),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json: any = await res.json();
+      const items = Array.isArray(json?.items) ? json.items : [];
+      this.templateCache = { at: Date.now(), items };
+      return { items, source: 'gateway' };
+    } catch (e) {
+      this.logger.warn(`拉取网关供应商模板失败：${(e as Error).message}`);
+      return { items: this.templateCache?.items ?? [], source: 'stale' };
+    }
+  }
+
+  private fakeByokRow(ownerUserId: string, body: any, endpoint: string, secretRef: string): LlmModelRow {
+    return {
+      id: '__probe__', key: '__probe__', label: 'probe', mode: 'byok', kind: 'text',
+      provider: String(body?.template_slug ?? body?.provider ?? 'custom'), endpoint,
+      model_id: String(body?.model_id ?? ''), secret_ref: secretRef,
+      capabilities: JSON.stringify({ protocol: normalizeProtocol(body?.protocol ?? body?.advanced?.protocol), maxTokens: 16 }),
+      credit_multiplier: 1, enabled: 1, fallback: 'none', workspace_id: '',
+      sort_order: 0, source: 'probe', group_key: '', owner_type: 'user', owner_user_id: ownerUserId,
+      instance_id: '', created_at: '', updated_at: '',
+    } as LlmModelRow;
+  }
+
+  private async withTempSecret<T>(ownerUserId: string, body: any, fn: (secretRef: string) => Promise<T>): Promise<T> {
+    const apiKey = String(body?.api_key ?? '').trim();
+    if (apiKey) {
+      const ref = this.stashSecret(apiKey);
+      try { return await fn(ref); } finally { this.dropSecret(ref); }
+    }
+    if (body?.instance_id) return fn(this.instanceRow(String(body.instance_id), ownerUserId).secret_ref);
+    throw new BadRequestException('请填写 API 密钥或选择已有供应商');
+  }
+
+  /** 检测协议：同一端点依次按 Anthropic/Gemini/OpenAI 兼容探模型目录，首个成功即判定 */
+  async detectProtocol(ownerUserId: string, body: any) {
+    this.assertByokEnabled();
+    const endpoint = this.assertSafeEndpoint(body?.endpoint ?? '');
+    return this.withTempSecret(ownerUserId, body, async (secretRef) => {
+      const errors: string[] = [];
+      for (const protocol of ['anthropic', 'gemini', 'openai_chat'] as const) {
+        try {
+          const models = await this.registry.adapterOf('byok')
+            .listModels(this.fakeByokRow(ownerUserId, { ...body, protocol }, endpoint, secretRef));
+          return { protocol, model_count: models.length, models: models.slice(0, 50) };
+        } catch (e) {
+          errors.push(`${protocol}: ${(e as Error).message}`);
+        }
+      }
+      return { protocol: '', model_count: 0, models: [], error: `未能识别协议（${errors.join('；')}）` };
+    });
+  }
+
+  /** 保存前测试：先拉目录；给了 model_id 再发一条极短对话（消耗用户自己的额度，手动触发） */
+  async testMyProvider(ownerUserId: string, body: any) {
+    this.assertByokEnabled();
+    const endpoint = this.assertSafeEndpoint(body?.endpoint ?? '');
+    const started = Date.now();
+    return this.withTempSecret(ownerUserId, body, async (secretRef) => {
+      const row = this.fakeByokRow(ownerUserId, body, endpoint, secretRef);
+      let models: DiscoveredModel[] = [];
+      try {
+        models = await this.registry.adapterOf('byok').listModels(row);
+      } catch (e) {
+        return { ok: false, latency_ms: Date.now() - started, detail: (e as Error).message, models: [] };
+      }
+      const modelId = String(body?.model_id ?? '').trim();
+      if (!modelId) {
+        return { ok: true, latency_ms: Date.now() - started, detail: `连通，获取到 ${models.length} 个模型`, models };
+      }
+      const chat = await this.registry.adapterOf('byok').chat(row, {
+        system: 'You are a connectivity test. Reply with OK only.', prompt: 'ping', temperature: 0, timeoutMs: 30_000,
+      });
+      return {
+        ok: !!chat.text, latency_ms: Date.now() - started, models,
+        detail: chat.text ? `模型 ${modelId} 调用成功` : `模型 ${modelId} 调用无返回，请核对协议与模型 ID`,
+      };
+    });
+  }
+
   /** 获取可用模型：新密钥临时存放用完即删；或用已存实例密钥（不出服务端） */
   async discoverMy(ownerUserId: string, body: any) {
+    this.assertByokEnabled(); 
     const endpoint = this.assertSafeEndpoint(body?.endpoint ?? '');
     let secretRef = '';
     let temp = false;
@@ -1080,7 +1232,9 @@ export class ModelsService implements OnModuleInit {
     const fake: LlmModelRow = {
       id: '__discover__', key: '__discover__', label: 'discover', mode: 'byok', kind: 'text',
       provider: String(body?.template_slug ?? body?.provider ?? 'custom'), endpoint, model_id: '',
-      secret_ref: secretRef, capabilities: '{}', credit_multiplier: 1, enabled: 1, fallback: 'none',
+      secret_ref: secretRef,
+      capabilities: JSON.stringify({ protocol: normalizeProtocol(body?.protocol ?? body?.advanced?.protocol) }),
+      credit_multiplier: 1, enabled: 1, fallback: 'none',
       workspace_id: '', sort_order: 0, source: 'discover', group_key: '',
       owner_type: 'user', owner_user_id: ownerUserId, instance_id: '', created_at: '', updated_at: '',
     };

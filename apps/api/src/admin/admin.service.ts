@@ -72,6 +72,8 @@ export interface AdminInfo {
   role_code: string;
   status: string;
   must_change_password: boolean;
+  /** 绑定的用户端账号 id（插件中心在后台内以该用户身份操作；模型 owner 仍是该用户） */
+  linked_user_id: string | null;
   last_login_at: string | null;
   created_at: string | null;
 }
@@ -89,6 +91,7 @@ function presentAdmin(row: AdminRow): AdminInfo {
     role_code: row.role_code,
     status: row.status,
     must_change_password: row.must_change_password === 1,
+    linked_user_id: (row as any).linked_user_id ?? null,
     last_login_at: row.last_login_at ?? null,
     created_at: row.created_at ?? null,
   };
@@ -141,8 +144,8 @@ const SEED_MENUS = [
   { id: 'menu_digital_human_center', parent_id: null, type: 'menu', name: '数字人中心', path: '/digital-human-center', permission: 'gateway:read', sort_order: 27, visible: 1 },
   // 管理端插件（surface=admin）：管理员自己装的管理插件，不是用户插件管控（用户插件中心在 3100）
   { id: 'menu_admin_plugins', parent_id: null, type: 'menu', name: '管理插件', path: '/plugins', permission: 'admin-plugins:read', sort_order: 28, visible: 1 },
-  // 插件中心入口：跳 3100 以普通用户身份使用 + 只读聚合；后台不复制不管控用户插件
-  { id: 'menu_plugin_center_entry', parent_id: null, type: 'menu', name: '插件中心 ↗', path: '/plugin-center', permission: 'models:read', sort_order: 29, visible: 1 },
+  // 插件中心：后台内绑定本人用户账号直接使用（模型 owner 仍是该用户）+ 只读聚合；不管控其他用户插件
+  { id: 'menu_plugin_center_entry', parent_id: null, type: 'menu', name: '插件中心', path: '/plugin-center', permission: 'models:read', sort_order: 29, visible: 1 },
   // ---- 旧目录（保留兼容，visible=0） ----
   { id: 'dir_system', parent_id: null, type: 'directory', name: '系统管理', path: null, permission: null, sort_order: 110, visible: 0 },
   { id: 'dir_orders', parent_id: null, type: 'directory', name: '订单管理', path: null, permission: null, sort_order: 120, visible: 0 },
@@ -324,6 +327,10 @@ export class AdminService implements OnModuleInit {
       const cols = this.db.all<{ name: string }>('PRAGMA table_info(admin_users)');
       if (!cols.some((c) => c.name === 'email')) {
         this.db.db.exec('ALTER TABLE admin_users ADD COLUMN email TEXT');
+      }
+      // 存量库迁移：admin_users 补 linked_user_id（后台插件中心绑定的用户端账号），幂等
+      if (!cols.some((c) => c.name === 'linked_user_id')) {
+        this.db.db.exec('ALTER TABLE admin_users ADD COLUMN linked_user_id TEXT');
       }
       // 未删除账号邮箱唯一（大小写不敏感）；已删除行不占位，可复用邮箱重建
       this.db.db.exec(
@@ -752,6 +759,59 @@ export class AdminService implements OnModuleInit {
       if (granted.endsWith(':*')) return permission.startsWith(granted.slice(0, -1));
       return false;
     });
+  }
+
+  /* -------------------- 插件中心：绑定用户端账号 -------------------- */
+
+  /** 可绑定的用户端账号（只回 id/邮箱/名称/状态，不回任何凭据）；users 表未建时回空 */
+  linkableUsers(): Array<{ id: string; email: string | null; name: string | null; status: string }> {
+    this.ensureReady();
+    try {
+      return this.db.all(
+        `SELECT u.id,u.email,u.name,COALESCE(u.status,'active') AS status
+         FROM users u
+         LEFT JOIN llm_models m ON m.owner_type='user' AND m.owner_user_id=u.id
+         WHERE COALESCE(u.status,'active') NOT IN ('disabled','deleted')
+         GROUP BY u.id
+         ORDER BY COUNT(m.id) DESC, u.created_at, u.id LIMIT 200`,
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  /** 当前管理员绑定的用户端账号；未绑定或绑定用户已失效回 null（不假装可用） */
+  linkedUser(adminId: string): { id: string; email: string | null; name: string | null; status: string } | null {
+    this.ensureReady();
+    const row = this.db.get<{ linked_user_id: string | null; email: string | null }>(
+      'SELECT linked_user_id,email FROM admin_users WHERE id = ?', adminId,
+    );
+    let uid = row?.linked_user_id ?? null;
+    // 管理员邮箱与用户邮箱一致时自动认领绑定（同一人两套账号），记审计
+    if (!uid && row?.email) {
+      const match = this.linkableUsers().find(
+        (u) => u.email && u.email.toLowerCase() === String(row.email).toLowerCase(),
+      );
+      if (match) {
+        this.db.run('UPDATE admin_users SET linked_user_id = ? WHERE id = ?', match.id, adminId);
+        this.audit(adminId, 'plugin_center:auto_bind', match.id, { owner_user_id: match.id, via: 'email_match' });
+        uid = match.id;
+      }
+    }
+    if (!uid) return null;
+    return this.linkableUsers().find((u) => u.id === uid) ?? null;
+  }
+
+  /** 绑定/解绑用户端账号（userId 空 = 解绑）；目标必须存在且未禁用 */
+  bindLinkedUser(adminId: string, userId: string | null) {
+    this.ensureReady();
+    const uid = userId ? String(userId).trim() : null;
+    if (uid && !this.linkableUsers().some((u) => u.id === uid)) {
+      throw new BadRequestException('要绑定的用户账号不存在或已禁用');
+    }
+    this.db.run('UPDATE admin_users SET linked_user_id = ? WHERE id = ?', uid, adminId);
+    this.audit(adminId, uid ? 'plugin_center:bind' : 'plugin_center:unbind', uid ?? '', { owner_user_id: uid });
+    return this.linkedUser(adminId);
   }
 
   /* ------------------------------ 审计 ------------------------------ */

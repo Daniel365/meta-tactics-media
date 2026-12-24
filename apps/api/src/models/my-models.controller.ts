@@ -45,7 +45,23 @@ export class MyModelsController {
     return this.svc.deleteMyInstance(this.requireUser(req), id);
   }
 
-  @Post('discover')
+  @Get('templates')
+  templates(@Req() req: Request) {
+    this.requireUser(req);
+    return this.svc.providerTemplates();
+  }
+
+  @Post('detect-protocol')
+  detect(@Req() req: Request, @Body() body: any) {
+    return this.svc.detectProtocol(this.requireUser(req), body ?? {});
+  }
+
+  @Post('test')
+  test(@Req() req: Request, @Body() body: any) {
+    return this.svc.testMyProvider(this.requireUser(req), body ?? {});
+  }
+
+  @Post('discover') 
   discover(@Req() req: Request, @Body() body: any) {
     return this.svc.discoverMy(this.requireUser(req), body ?? {});
   }
