@@ -119,6 +119,8 @@ const SEED_ROLES = [
 const SEED_MENUS = [
   // ---- 页面菜单（visible=1） ----
   { id: 'menu_dashboard', parent_id: null, type: 'menu', name: '概览', path: '/', permission: 'dashboard:read', sort_order: 1, visible: 1 },
+  // 管理助手紧跟概览：与用户管理同 sort_order，菜单查询 ORDER BY sort_order, id 使其排在用户管理之前，免全表重排
+  { id: 'menu_assistant', parent_id: null, type: 'menu', name: '管理助手', path: '/assistant', permission: 'admin-plugins:read', sort_order: 2, visible: 1 },
   { id: 'menu_users', parent_id: null, type: 'menu', name: '用户管理', path: '/users', permission: 'users:read', sort_order: 2, visible: 1 },
   { id: 'menu_products', parent_id: null, type: 'menu', name: '商品套餐', path: '/products', permission: 'products:read', sort_order: 3, visible: 1 },
   { id: 'menu_benefits', parent_id: null, type: 'menu', name: '会员权益', path: '/benefits', permission: 'benefits:read', sort_order: 4, visible: 1 },

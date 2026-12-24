@@ -26,6 +26,7 @@ export const NAV_GROUPS: NavGroup[] = [
     name: '概览',
     items: [
       { path: '/', name: '概览看板', icon: 'LayoutDashboard', description: '今日经营与待办，一眼看清', permissions: ['dashboard:read', 'system:read'] },
+      { path: '/assistant', name: '管理助手', icon: 'Sparkles', description: '只读巡检、失败研判、积分异常退分提议闭环', permissions: ['system:read', 'admin-plugins:read'] },
     ],
   },
   {
@@ -108,6 +109,15 @@ export function navFromMenus(menus: AdminMenu[], permissions: string[]): NavGrou
   const groups: NavGroup[] = NAV_GROUPS
     .map((g) => ({ name: g.name, items: g.items.filter((i) => allowedPaths.has(i.path)) }))
     .filter((g) => g.items.length)
+  // 管理助手前端登记：后端菜单种子暂未含 /assistant（待后端补 menu_assistant 种子与角色授权），
+  // 先按本页权限点补入口，避免页面已上线但侧栏不可达；页面接口仍由后端权限守卫。
+  // 后端种子补齐后 allowedPaths 会含 /assistant，此分支自动失效。
+  const assistantItem = DEF_BY_PATH['/assistant']
+  if (assistantItem && !allowedPaths.has('/assistant') && hasPermission(permissions, assistantItem.permissions)) {
+    const overview = groups.find((g) => g.name === '概览')
+    if (overview) overview.items.push(assistantItem)
+    else groups.unshift({ name: '概览', items: [assistantItem] })
+  }
   const known = new Set(Object.keys(DEF_BY_PATH))
   const seen = new Set<string>()
   const orphans = allowed

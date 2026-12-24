@@ -1345,11 +1345,15 @@ export class SourcesService {
       if (!channel.supported_platforms.length) {
         throw new BadRequestException(`当前采集平台（${r.platforms.map((k) => platformLabel(k as any)).join('、') || '未配置'}）网关均不支持采集，请在工作台设置里把平台改成抖音/小红书/视频号等已支持平台。`);
       }
-      if (mode === 'rules' && !r.keywords.length) {
+      if (mode === 'rules' && !r.keywords.length && !(Array.isArray(body.words) && body.words.some((w) => String(w ?? '').trim()))) {
         throw new BadRequestException('还没保存采集关键词：先在「采集规则」里填关键词并点「立即保存采集规则」，再按规则采集。');
       }
     }
-    const words = mode === 'hot' ? [] : r.keywords.slice(0, 13);
+    // body.words 显式覆盖本次采集关键词（AI 助手按主题选题用），不改已保存的采集规则
+    const bodyWords = Array.isArray(body.words)
+      ? body.words.map((w) => String(w ?? '').trim()).filter(Boolean).slice(0, 13)
+      : [];
+    const words = mode === 'hot' ? [] : (bodyWords.length ? bodyWords : r.keywords.slice(0, 13));
     // 采集免费（定版）：不预扣、不退差、不入积分账本；只记用量/网关成本账，
     // 消耗异常由网关风控报警、后台处罚（限流/IP 禁止/封禁需管理员确认）。
     const q = { credits: 0, breakdown: [] as Array<{ label: string; credits: number }> };

@@ -33,6 +33,8 @@ import { ResourcesModule } from './resources/resources.module';
 import { SkillModule } from './skills/skill.module';
 import { ComplianceModule } from './compliance/compliance.module';
 import { AgenticModule } from './agentic/agentic.module';
+import { AssistantModule } from './assistant/assistant.module';
+import { AssistantP2Module } from './assistant-p2/assistant-p2.module';
 import { TraceModule } from './trace';
 import { McpModule } from './mcp/mcp.module';
 import { DomainEventsModule } from './common/domain-events';
@@ -89,6 +91,8 @@ import { UserAssetsModule } from './user-assets/user-assets.module';
     ComplianceModule,
     UserAssetsModule,
     AgenticModule,
+    AssistantModule,
+    AssistantP2Module,
     TraceModule,
     McpModule,
   ],

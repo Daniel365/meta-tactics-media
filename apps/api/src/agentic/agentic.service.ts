@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { ForbiddenException, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import { DomainEventsService } from '../common/domain-events';
 import { randomUUID } from 'node:crypto';
 import { AiService } from '../common/ai.service';
@@ -48,6 +48,8 @@ export interface AgentRunOutput {
 
 export interface AgentResultInput {
   planId: string;
+  /** controller 从 sid 会话注入的真实用户，校验 plan 归属 */
+  userId?: string;
   results?: Array<{
     tool_call_id: string;
     content?: string | Record<string, unknown>;
@@ -181,8 +183,12 @@ export class AgenticService {
     const route = String(input?.route ?? '').trim();
     const title = String(input?.title ?? '').trim();
     const history = Array.isArray(input?.history) ? input.history.slice(-12) : [];
-    const userId = String(input?.userId ?? 'demo');
+    const userId = String(input?.userId ?? '').trim();
+    if (!userId) throw new UnauthorizedException('请先登录');
     const reuseId = String(input?.planId ?? '').trim();
+    if (reuseId && this.saga.exists(reuseId) && this.saga.get(reuseId)?.userId !== userId) {
+      throw new ForbiddenException('plan 不属于当前用户');
+    }
     // 默认音色：本次规划里所有 produceVideo 计划和提示词文案都用它
     const voiceDefault = this.tts.resolveDefault(String(input?.workspaceId ?? ''));
 
@@ -345,7 +351,7 @@ export class AgenticService {
     if (!planId || !this.saga.exists(planId)) {
       return {
         planId,
-        plan: { planId, userId: 'demo', steps: [], cursor: 0, status: 'failed', history: [] },
+        plan: { planId, userId: String(input?.userId ?? ''), steps: [], cursor: 0, status: 'failed', history: [] },
         tool_calls: [],
         answer: 'planId 不存在或已过期',
         source: 'fallback',
@@ -356,6 +362,10 @@ export class AgenticService {
       };
     }
 
+    if (!input?.userId) throw new UnauthorizedException('请先登录');
+    if (this.saga.get(planId)?.userId !== input.userId) {
+      throw new ForbiddenException('plan 不属于当前用户');
+    }
     const results = this.normalizeResults(input);
     let outcome = this.saga.applyResults(planId, results);
 

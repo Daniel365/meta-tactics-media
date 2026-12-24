@@ -1,24 +1,40 @@
-import { Body, Controller, Headers, Param, Post } from '@nestjs/common';
+import { Body, Controller, Headers, Param, Post, Req, UnauthorizedException } from '@nestjs/common';
 import { AgenticService, AgentResultInput, AgentRunInput } from './agentic.service';
+import { RealtimeService } from '../realtime/realtime.service';
 
 /**
  * POST /api/copilot/agent/run — 开始/续接 plan，产出首轮 tool_calls 或答案
- *
- * 请求体可选 `modelKey`：用户在副驾输入区下拉里显式选的模型（llm_models.key）。
- * 传了就用它规划这一整轮（含后续 /result 续跑）；不传走「智能体规划」路由继承链。
+ * 身份只认 cookie sid 真实会话（请求体 userId 一律忽略，修 demo 身份）；
+ * plan 推进在 service 层校验归属。
  */
 @Controller('copilot/agent')
 export class AgenticController {
-  constructor(private readonly service: AgenticService) {}
+  constructor(
+    private readonly service: AgenticService,
+    private readonly realtime: RealtimeService,
+  ) {}
 
-  @Post('run')
-  async run(@Body() body: AgentRunInput, @Headers('traceparent') traceparent?: string) {
-    return this.service.run({ ...(body ?? {}), traceparent });
+  private userId(req: any): string {
+    let sid = req?.cookies?.sid;
+    if (!sid) {
+      for (const part of String(req?.headers?.cookie ?? '').split(';')) {
+        const [name, ...rest] = part.trim().split('=');
+        if (name === 'sid') { try { sid = decodeURIComponent(rest.join('=')); } catch { sid = rest.join('='); } }
+      }
+    }
+    const principal = this.realtime.resolveUserSession(sid);
+    if (!principal) throw new UnauthorizedException('请先登录');
+    return principal.id;
   }
 
-  /** POST /api/copilot/agent/:planId/result — 回填 tool_result / clarify / confirm */
+  @Post('run')
+  async run(@Req() req: any, @Body() body: AgentRunInput, @Headers('traceparent') traceparent?: string) {
+    return this.service.run({ ...(body ?? {}), userId: this.userId(req), traceparent });
+  }
+
+  /** POST /api/copilot/agent/:planId/result — 回填 tool_result / clarify / confirm（校验 plan 归属） */
   @Post(':planId/result')
-  async result(@Param('planId') planId: string, @Body() body: Omit<AgentResultInput, 'planId'>) {
-    return this.service.result({ ...(body ?? {}), planId });
+  async result(@Req() req: any, @Param('planId') planId: string, @Body() body: Omit<AgentResultInput, 'planId'>) {
+    return this.service.result({ ...(body ?? {}), planId, userId: this.userId(req) } as AgentResultInput);
   }
 }

@@ -28,7 +28,11 @@
         <b class="text-[12.5px]">通知</b>
         <span class="text-[11px] text-muted-foreground">{{ realtime.statusLabel }}</span>
       </div>
-      <p v-if="!items.length" class="px-2 py-4 text-center text-[12px] text-muted-foreground">暂无通知</p>
+      <div v-if="error" class="px-2 py-4 text-center text-[12px] text-destructive">
+        <p>{{ error }}</p>
+        <button type="button" class="mt-1 text-primary hover:underline" @click="load">重试</button>
+      </div>
+      <p v-else-if="!items.length" class="px-2 py-4 text-center text-[12px] text-muted-foreground">暂无通知</p>
       <ul v-else class="max-h-[320px] overflow-auto">
         <li
           v-for="n in items"
@@ -60,13 +64,18 @@ const realtime = useRealtimeStore();
 const api = useApi();
 const open = ref(false);
 const items = ref<any[]>([]);
+const error = ref('');
 
 async function load() {
   try {
     const data = await api.get<any>('/notifications?limit=30');
     items.value = data?.items ?? [];
     realtime.unread = Number(data?.unread ?? 0);
-  } catch { /* 未登录/后端未就绪时静默 */ }
+    error.value = '';
+  } catch (e: any) {
+    // 失败明示，不再静默吞错假装暂无通知
+    error.value = e?.status === 401 ? '登录已失效，请重新登录后查看通知' : `通知加载失败（${e?.status ?? '网络错误'}），请重试`;
+  }
 }
 async function toggle() {
   open.value = !open.value;
@@ -77,12 +86,16 @@ async function markAllRead() {
     const data = await api.post<any>('/notifications/read', {});
     realtime.unread = Number(data?.unread ?? 0);
     await load();
-  } catch { /* 忽略 */ }
+  } catch (e: any) {
+    error.value = e?.status === 401 ? '登录已失效，请重新登录' : '标记已读失败，请重试';
+  }
 }
 let offNew: (() => void) | null = null;
+let offResync: (() => void) | null = null;
 onMounted(() => {
   void load();
-  offNew = realtime.on('notification:new', () => { if (open.value) void load(); });
+  offNew = realtime.on('notification:new', () => { void load(); });
+  offResync = realtime.onResync(() => { void load(); });
 });
-onBeforeUnmount(() => offNew?.());
+onBeforeUnmount(() => { offNew?.(); offResync?.(); });
 </script>

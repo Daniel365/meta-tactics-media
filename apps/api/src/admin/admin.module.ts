@@ -21,6 +21,8 @@ import { AdminGuard } from './admin.guard';
 import { AdminService } from './admin.service';
 import { AdminPluginsController } from './admin-plugins.controller';
 import { AdminPluginsService } from './admin-plugins.service';
+import { AdminAssistantP1Controller } from './admin-assistant-p1.controller';
+import { AdminAssistantP1Service } from './admin-assistant-p1.service';
 
 /**
  * 管理员 / RBAC + 后台控制台模块。
@@ -55,8 +57,9 @@ import { AdminPluginsService } from './admin-plugins.service';
     AdminStorageController,
     WorkspaceStorageController,
     AdminPluginsController,
+    AdminAssistantP1Controller,
   ],
-  providers: [AdminService, AdminGuard, AdminConsoleService, AdminBoundaryService, StorageGovernanceService, AdminPluginsService],
+  providers: [AdminService, AdminGuard, AdminConsoleService, AdminBoundaryService, StorageGovernanceService, AdminPluginsService, AdminAssistantP1Service], 
   exports: [AdminService, AdminGuard, AdminConsoleService, StorageGovernanceService],
 })
 export class AdminModule {}

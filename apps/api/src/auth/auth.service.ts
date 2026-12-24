@@ -120,7 +120,14 @@ export class AuthService {
     // 会话落库后仍然要和 users 行对得上才算数：账号被删/被清库时，
     // sessions 里可能还留着一条指向已不存在用户的记录，直接当未登录并清掉。
     const userId = sid ? this.lookupSession(sid) : '';
-    const alive = userId ? Boolean(this.db.get('SELECT id FROM users WHERE id = ?', userId)) : false;
+    // 与通知/socket 的 resolveUserSession 同口径：禁用/删除账号视为未登录，
+    // 避免页面假装已登录、通知接口却 401 的口径不一致
+    const alive = userId
+      ? Boolean(this.db.get(
+          "SELECT id FROM users WHERE id = ? AND COALESCE(status,'active') NOT IN ('disabled','deleted')",
+          userId,
+        ))
+      : false;
     if (sid && userId && !alive) this.dropSession(sid);
     return {
       authenticated: alive,

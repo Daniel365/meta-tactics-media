@@ -18,6 +18,7 @@ import {
   assetAccess, assertPriceUnchanged, estimateDigitalMinutes, estimateTtsChars, quoteForUser, resolveTier,
 } from '../common/entitlements';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
+import { DomainEventsService } from '../common/domain-events';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -125,6 +126,8 @@ export class ProductionService implements OnModuleInit {
     // 后续在 production.module.ts imports 里加 BillingModule 即可走正式注入，删掉兜底。
     @Optional() billing?: BillingService,
     @Optional() config?: DynamicConfigService,
+    // 领域事件（全局模块）：成片终态发 job.updated(kind=production)，AI 助手按 ref 精确唤醒
+    @Optional() private readonly events?: DomainEventsService,
   ) {
     // 配置中心是全局模块：即使 BillingModule 未注入，兜底实例也带上配置，
     // 保证额度/计费模式开关与后台一致
@@ -658,6 +661,16 @@ export class ProductionService implements OnModuleInit {
       if (cur?.status === 'cancelled') return;
     }
     this.content.patchProductionJob(workspaceId, jobId, fields);
+    // 终态事件：与 JobsService 的 job.updated 同名同形，kind=production 区分，
+    // 订阅方（AI 助手/实时推送）按 jobId 精确匹配，不串单
+    if (fields.status && ['success', 'failed', 'cancelled'].includes(String(fields.status))) {
+      try {
+        this.events?.emit('job.updated', {
+          jobId, workspaceId, kind: 'production',
+          status: String(fields.status), stage: String(fields.stage ?? ''),
+        });
+      } catch { /* 事件失败不拖垮渲染主链路，getRun 对账兜底 */ }
+    }
   }
 
   private isCancelled(jobId: string) {

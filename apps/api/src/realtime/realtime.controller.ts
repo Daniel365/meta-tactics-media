@@ -12,7 +12,15 @@ export class NotificationsController {
   constructor(private readonly realtime: RealtimeService) {}
 
   private userId(req: any): string {
-    const principal = this.realtime.resolveUserSession(req?.cookies?.sid);
+    // cookie-parser 未挂/代理改写时从原始头兜底（同 AdminGuard 口径），避免已登录却通知 401
+    let sid = req?.cookies?.sid;
+    if (!sid) {
+      for (const part of String(req?.headers?.cookie ?? '').split(';')) {
+        const [name, ...rest] = part.trim().split('=');
+        if (name === 'sid') { try { sid = decodeURIComponent(rest.join('=')); } catch { sid = rest.join('='); } }
+      }
+    }
+    const principal = this.realtime.resolveUserSession(sid);
     if (!principal) throw new UnauthorizedException('请先登录');
     return principal.id;
   }

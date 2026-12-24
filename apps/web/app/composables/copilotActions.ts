@@ -238,6 +238,7 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
         (window as any).__METADREAM_COPILOT_TOPICS__ = topics;
         try { sessionStorage.setItem('metadream:copilot:topics', JSON.stringify(topics)); } catch { /* noop */ }
       }
+      if (!topics.length) return { ok: false, error: `未找到与「${keyword}」相关的选题候选（零结果不算成功）`, data: { topics, count: 0, keyword } };
       return { ok: true, data: { topics, count: topics.length, keyword } };
     },
   },
@@ -248,8 +249,9 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
       const sourceId = value(params.sourceId) || value(params.topicId);
       if (!sourceId) return { ok: false, error: 'selectTopic.sourceId 缺失' };
       let topics = topicsFromCurrentPage(ctx, { keyword: '', limit: 20 });
-      const topic = topics.find((t: any) => String(t.id ?? t.sourceId) === sourceId)
-        ?? { id: sourceId, sourceId, title: value(params.title) || sourceId, reason: value(params.reason) };
+      const topic = topics.find((t: any) => String(t.id ?? t.sourceId) === sourceId);
+      // 找不到真实候选不拼造 topic：id 必须来自真实查询
+      if (!topic) return { ok: false, error: `选题 ${sourceId} 不在真实候选中，未选中` };
       setSelectedTopic(topic);
       return { ok: true, data: { selected: topic, reason: value(params.reason) } };
     },
@@ -269,7 +271,8 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
         });
         return { ok: true, data: { started: true, keywords, result } };
       }
-      return { ok: true, data: { opened: true, keywords } };
+      // 只打开采集页不算采集完成：明示未执行，禁止假成功
+      return { ok: false, error: '已打开采集页但尚未真正采集（需在采集页确认或走 apiOnly 直连），未回报完成', data: { opened: true, keywords, collected: false } };
     },
   },
   saveSource: {
@@ -330,7 +333,8 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
           data: { navigated: true, mode, title, topicId: value(params.topicId) || topic?.id, body, contentId, hasBody: Boolean(body) },
         };
       }
-      return { ok: true, data: { navigated: true, mode, title, topicId: value(params.topicId) || topic?.id, body: '', hasBody: false } };
+      // 只导航到写作页不算成稿完成：明示未生成正文，禁止假成功
+      return { ok: false, error: '已打开写作页但尚未生成正文（需在写作页确认生成或走 apiOnly 直连），未回报成稿完成', data: { navigated: true, mode, title, topicId: value(params.topicId) || topic?.id, body: '', hasBody: false } };
     },
   },
   saveDraft: {

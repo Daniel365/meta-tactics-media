@@ -264,6 +264,49 @@ export class DynamicConfigService implements OnModuleInit {
     return ['true', '1', 'on', 'yes'].includes(String(value).trim().toLowerCase());
   }
 
+  /**
+   * 只校验并规范化入参（不写库）：助手配置提议 dry-run 用，
+   * 类型不对抛 BadRequest，返回与 set() 落库一致的解析值。
+   */
+  parseValue(key: string, value: unknown): unknown {
+    return this.serializeInput(this.schemaOf(key), value).parsed;
+  }
+
+  /**
+   * 单项生效值快照（助手提议 diff / 执行回读用）：敏感项只回掩码，
+   * 带来源与版本，口径与 listForAdmin 单项一致。
+   */
+  snapshot(key: string) {
+    const schema = this.schemaOf(key);
+    let row: ConfigRow | undefined;
+    if (this.dbReady) {
+      this.ensureTables();
+      row = this.db.get<ConfigRow>('SELECT * FROM system_configs WHERE key = ?', key);
+    }
+    const plain = row && (row.value ?? '') !== '' ? this.rowPlainText(schema, row) : null;
+    const fromEnv = plain === null ? this.envValue(schema) : undefined;
+    const effective = plain !== null
+      ? this.parseStored(schema, plain)
+      : (fromEnv ?? schema.defaultValue);
+    const source = plain !== null ? ('db' as const) : fromEnv !== undefined ? ('env' as const) : ('default' as const);
+    return {
+      key: schema.key,
+      component: schema.component,
+      label: schema.label,
+      desc: schema.desc,
+      type: schema.type,
+      secret: !!schema.secret,
+      restartRequired: !!schema.restartRequired,
+      value: schema.secret ? maskValue(String(effective ?? '')) : effective,
+      defaultValue: schema.secret ? maskValue(String(schema.defaultValue ?? '')) : schema.defaultValue,
+      configured: source !== 'default',
+      source,
+      version: row?.version ?? 0,
+      updated_by: row?.updated_by ?? null,
+      updated_at: row?.updated_at ?? null,
+    };
+  }
+
   /* ------------------------------ 写入 ------------------------------ */
 
   /** 校验入参类型并序列化为落库字符串；类型不对抛 BadRequest */

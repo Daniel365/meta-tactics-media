@@ -98,7 +98,7 @@ export const useRealtimeStore = defineStore('admin-realtime', {
       for (const event of [
         'job:updated', 'order:updated', 'notification:new', 'notification:unread',
         'catalog:updated', 'risk:signal', 'scheduler:task', 'presence:changed',
-        'auth:session:extended', 'auth:session:revoked',
+        'auth:session:extended', 'auth:session:revoked', 'assistant:event',
       ]) forward(event)
     },
     stop() {

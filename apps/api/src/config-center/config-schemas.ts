@@ -58,6 +58,7 @@ export const CONFIG_COMPONENT_LABELS: Record<string, string> = {
   skill: '技能运行时',
   system: '系统运行时',
   mail: '邮件 SMTP（找回密码）',
+  assistant: 'AI 助手（管理端）',
   realtime: '实时推送（Socket.IO）',
 };
 
@@ -197,6 +198,14 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'mail.reset_cooldown_seconds', component: 'mail', label: '找回申请冷却（秒）', desc: '同一邮箱两次找回申请的最小间隔，防刷邮件', type: 'number', defaultValue: 60 },
   { key: 'mail.reset_daily_limit_per_email', component: 'mail', label: '单邮箱日上限（次）', desc: '同一邮箱 24 小时内找回申请上限（用户/管理员分别计数）', type: 'number', defaultValue: 5 },
   { key: 'mail.reset_daily_limit_per_ip', component: 'mail', label: '单 IP 日上限（次）', desc: '同一 IP 24 小时内找回申请上限（用户/管理员合并计数）', type: 'number', defaultValue: 20 },
+
+  // ---- AI 助手管理端（P1：巡检晨报 / 配置提议） ----
+  { key: 'assistant.patrol_enabled', component: 'assistant', label: '巡检晨报开关', desc: '开启后管理助手每日按 assistant.patrol_time 只读巡检并生成晨报+通知，永不自动执行高风险写；调度页停用 assistant-admin-patrol 同样生效', type: 'boolean', defaultValue: true },
+  { key: 'assistant.patrol_time', component: 'assistant', label: '巡检晨报时间', desc: '每日巡检时间 HH:MM（服务器本地时间），到点后当日只跑一轮；格式不对回落 08:30', type: 'string', defaultValue: '08:30' },
+  { key: 'assistant.config_proposal_ttl_hours', component: 'assistant', label: '配置提议有效期（小时）', desc: '助手配置变更提议 dry-run 后可确认的时长，过期失效需重新生成（1~168）', type: 'number', defaultValue: 24 },
+  { key: 'assistant.batch_cap_credits', component: 'assistant', label: '批量量产整单封顶（积分）', desc: 'P2 批量量产整单后端报价封顶，超封顶不创建任何 run（后端定价，前端报价只核对）', type: 'number', defaultValue: 500 },
+  { key: 'assistant.batch_max_items', component: 'assistant', label: '批量量产最大条数', desc: 'P2 单批选题上限，失败单条隔离不拖垮整批', type: 'number', defaultValue: 20 },
+  { key: 'assistant.topic_schedule_enabled', component: 'assistant', label: '定时选题总开关', desc: 'P2 定时选题只读已有素材生成建议，不采集扣费、不自动发布', type: 'boolean', defaultValue: true },
 
   // ---- 实时推送 Socket.IO（3101 /user /admin /ticket） ----
   { key: 'realtime.max_connections_per_principal', component: 'realtime', label: '单账号连接上限', desc: '同一用户/管理员同时在线的 socket 连接上限（多设备共存），超限拒绝握手', type: 'number', defaultValue: 10 },
