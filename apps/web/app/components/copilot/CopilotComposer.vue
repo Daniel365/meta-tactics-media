@@ -80,6 +80,7 @@
 <script setup lang="ts">
 import { ArrowUp, Loader2, Square } from 'lucide-vue-next';
 import { useAgenticCopilot } from '~/composables/useAgenticCopilot';
+import { useAssistantRun } from '~/composables/useAssistantRun';
 import { notify } from '~/composables/useSession';
 
 const props = withDefaults(defineProps<{
@@ -88,7 +89,7 @@ const props = withDefaults(defineProps<{
   variant?: 'panel' | 'dock';
   autofocus?: boolean;
 }>(), {
-  placeholder: '例如：帮我找抖音关于 codex 的近 7 天低粉爆款…',
+  placeholder: '说目标就行，例如：做一期讲 AI 编程工具的短视频…', 
   variant: 'panel',
   autofocus: false,
 });
@@ -100,6 +101,7 @@ const emit = defineEmits<{
 }>();
 
 const copilot = useAgenticCopilot();
+const assistant = useAssistantRun();
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const actionRef = ref<HTMLButtonElement | null>(null);
 
@@ -201,7 +203,12 @@ async function doSubmit(steer = false) {
     textareaRef.value?.focus();
     return;
   }
-  await copilot.submit(text, { steer });
+  // 流水线意图与进行中任务的自然回复走助手内核，其余走 Agent 对话
+  if (await assistant.handleChat(text)) {
+    copilot.state.input = '';
+  } else {
+    await copilot.submit(text, { steer });
+  }
   emit('submitted');
   await nextTick();
   autoGrow();

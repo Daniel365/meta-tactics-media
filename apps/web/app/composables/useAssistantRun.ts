@@ -320,6 +320,102 @@ export function useAssistantRun() {
     finally { state.busy = ''; }
   };
 
+  const createRun = () => runAction('create', '创建助手任务失败', async () => {
+    const goal = state.goal.trim();
+    if (!goal) throw new Error('先填写目标');
+    const budget = state.budgetInput.trim() === '' ? undefined : Math.max(0, Math.floor(Number(state.budgetInput) || 0));
+    const publishPreauth = buildPublishPreauth();
+    const data = await api().post('/assistant/runs', {
+      goal, mode: state.mode,
+      ...(budget !== undefined ? { budgetCredits: budget } : {}),
+      ...(publishPreauth ? { publishPreauth } : {}),
+    });
+    await applyResult(data, state.mode === 'one_shot'
+      ? '一步到位：批准预算后连续执行，超预算会暂停。'
+      : '陪跑模式：每一步动手前先问你。'); 
+    if (!state.run) throw new Error('后端未返回 run，已停止（不假成功）');
+  });
+
+  const decideConfirmation = (conf: AssistantConfirmation, approved: boolean, budgetCredits?: number) =>
+      runAction(`decide:${conf.id}`, approved ? '批准失败' : '拒绝失败', async () => {
+        // 计划批准时可一并带发布预授权（默认关闭；拒绝时不带）
+        const publishPreauth = approved ? buildPublishPreauth() : undefined;
+        const data = await api().post(`/assistant/confirmations/${encodeURIComponent(conf.id)}/decide`, {
+          approved, version: conf.version,
+          ...(budgetCredits !== undefined ? { budgetCredits } : {}),
+          ...(publishPreauth ? { publishPreauth } : {}),
+        });
+        await applyResult(data, approved ? '已批准，助手继续执行。' : '已拒绝，本次计划已取消。');
+      });
+
+  const confirmStep = (step: AssistantStep, approved: boolean) =>
+      runAction(`step:${step.id}`, approved ? '批准本阶段失败' : '跳过本阶段失败', async () => {
+        if (!state.run) throw new Error('当前没有进行中的助手任务');
+        const data = await api().post(
+          `/assistant/runs/${encodeURIComponent(state.run.id)}/steps/${encodeURIComponent(step.id)}/confirm`,
+          { approved },
+        );
+        await applyResult(data, approved ? `已批准「${step.title}」，等待业务任务完成。` : `已跳过「${step.title}」。`);
+      });
+
+  const cancelRun = () => runAction('cancel', '取消助手任务失败', async () => {
+      if (!state.run) return;
+      const data = await api().post(`/assistant/runs/${encodeURIComponent(state.run.id)}/cancel`, {});
+      await applyResult(data, '已取消，后续步骤全部跳过。');
+    });
+
+  /**
+   * 对话入口分流：流水线意图与进行中任务的自然回复由助手内核接，
+   * 其余话术返回 false 交回 Agent 对话。确定性规则，不猜价格与权限。
+   */
+  const handleChat = async (raw: string): Promise<boolean> => {
+    const text = raw.trim();
+    if (!text) return false;
+    const run = state.run;
+    const active = !!run && !isAssistantTerminal(run.status);
+    const approveWords = /^(批准|批准这一步|批准整单|继续|好|好的|可以|确认)[。！!]?$/;
+    if (active && run) {
+      if (approveWords.test(text)) {
+        if (run.status === 'awaiting_step_confirmation') {
+          const step = run.steps.find((s) => s.status === 'pending' && s.confirmRequired && s.idx === run.currentStep);
+          if (step) { await confirmStep(step, true); return true; }
+        }
+        if (run.status === 'awaiting_approval') {
+          const conf = run.confirmations.find((c) => c.type === 'budget_approval') ?? run.confirmations[0];
+          if (conf) { await decideConfirmation(conf, true, run.totalCredits || undefined); return true; }
+        }
+        return false;
+      }
+      if (/^(跳过|跳过这一步)[。！!]?$/.test(text) && run.status === 'awaiting_step_confirmation') {
+        const step = run.steps.find((s) => s.status === 'pending' && s.confirmRequired && s.idx === run.currentStep);
+        if (step) { await confirmStep(step, false); return true; }
+        return false;
+      }
+      if (/^(取消|取消任务|停下)[。！!]?$/.test(text)) { await cancelRun(); return true; }
+    }
+    const explicit = /(一步到位|陪跑)/.test(text);
+    const pipeline = explicit
+      || /(做|制作|生成|来一期|来一条).{0,16}(短视频|视频)/.test(text)
+      || /从选题.{0,12}(成片|发布)/.test(text)
+      || /选题.{0,8}成稿.{0,8}成片/.test(text)
+      || /整条流水线/.test(text);
+    if (!pipeline) return false;
+    if (!explicit && /^(找|搜索|打开|带我去|查看|看看)/.test(text)) return false;
+    if (active) {
+      state.notice = '已经有一条在做了，先把它做完或回复「取消」，再开始新的。';
+      return true;
+    }
+    state.mode = text.includes('一步到位') ? 'one_shot' : 'companion';
+    state.goal = text;
+    const budgetMatch = text.match(/预算\s*(\d+)\s*(积分)?/);
+    state.budgetInput = budgetMatch ? budgetMatch[1] : '';
+    // 对话新建一律不带上次发布预授权，默认关闭
+    state.publishEnabled = false; state.publishPlatforms = []; state.publishAccountIds = [];
+    state.publishWindowStart = ''; state.publishWindowEnd = '';
+    await createRun();
+    return true;
+  };
+
   return {
     state,
     mode: computed(() => state.mode),
@@ -336,32 +432,10 @@ export function useAssistantRun() {
       state.publishEnabled = false; state.publishPlatforms = []; state.publishAccountIds = [];
       state.publishWindowStart = ''; state.publishWindowEnd = '';
     },
-    createRun: () => runAction('create', '创建助手任务失败', async () => {
-      const goal = state.goal.trim();
-      if (!goal) throw new Error('先填写目标');
-      const budget = state.budgetInput.trim() === '' ? undefined : Math.max(0, Math.floor(Number(state.budgetInput) || 0));
-      const publishPreauth = buildPublishPreauth();
-      const data = await api().post('/assistant/runs', {
-        goal, mode: state.mode,
-        ...(budget !== undefined ? { budgetCredits: budget } : {}),
-        ...(publishPreauth ? { publishPreauth } : {}),
-      });
-      await applyResult(data, state.mode === 'one_shot'
-        ? '已创建一步到位任务：整单报价批准后连续执行，超预算会暂停。'
-        : '已创建陪跑任务：每个阶段执行前都会请你确认。');
-      if (!state.run) throw new Error('后端未返回 run，已停止（不假成功）');
-    }),
-    decideConfirmation: (conf: AssistantConfirmation, approved: boolean, budgetCredits?: number) =>
-      runAction(`decide:${conf.id}`, approved ? '批准失败' : '拒绝失败', async () => {
-        // 计划批准时可一并带发布预授权（默认关闭；拒绝时不带）
-        const publishPreauth = approved ? buildPublishPreauth() : undefined;
-        const data = await api().post(`/assistant/confirmations/${encodeURIComponent(conf.id)}/decide`, {
-          approved, version: conf.version,
-          ...(budgetCredits !== undefined ? { budgetCredits } : {}),
-          ...(publishPreauth ? { publishPreauth } : {}),
-        });
-        await applyResult(data, approved ? '已批准，助手继续执行。' : '已拒绝，本次计划已取消。');
-      }),
+    createRun,
+    handleChat,
+    decideConfirmation,
+
     answerClarification: (conf: AssistantConfirmation, answers: Record<string, string>) =>
       runAction(`answer:${conf.id}`, '提交澄清回答失败（未提交成功）', async () => {
         const data = await api().post(`/assistant/confirmations/${encodeURIComponent(conf.id)}/answer`, {
@@ -369,20 +443,10 @@ export function useAssistantRun() {
         });
         await applyResult(data, '已提交回答，助手按你的选择继续。');
       }),
-    confirmStep: (step: AssistantStep, approved: boolean) =>
-      runAction(`step:${step.id}`, approved ? '批准本阶段失败' : '跳过本阶段失败', async () => {
-        if (!state.run) throw new Error('当前没有进行中的助手任务');
-        const data = await api().post(
-          `/assistant/runs/${encodeURIComponent(state.run.id)}/steps/${encodeURIComponent(step.id)}/confirm`,
-          { approved },
-        );
-        await applyResult(data, approved ? `已批准「${step.title}」，等待业务任务完成。` : `已跳过「${step.title}」。`);
-      }),
-    cancelRun: () => runAction('cancel', '取消助手任务失败', async () => {
-      if (!state.run) return;
-      const data = await api().post(`/assistant/runs/${encodeURIComponent(state.run.id)}/cancel`, {});
-      await applyResult(data, '已取消，后续步骤全部跳过。');
-    }),
+    confirmStep,
+
+    cancelRun,
+
   };
 }
 

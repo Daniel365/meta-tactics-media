@@ -38,19 +38,13 @@
               <button
                 type="button"
                 class="rounded-md px-2.5 py-1 text-[11.5px] transition-colors"
-                :class="!showAssistant && copilot.mode.value === 'chat' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                :class="copilot.mode.value === 'chat' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
                 @click="setMode('chat')"
               >Agent</button>
               <button
                 type="button"
                 class="rounded-md px-2.5 py-1 text-[11.5px] transition-colors"
-                :class="showAssistant ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-                @click="showAssistant = true"
-              >助手</button>
-              <button
-                type="button"
-                class="rounded-md px-2.5 py-1 text-[11.5px] transition-colors"
-                :class="!showAssistant && copilot.mode.value === 'commands' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                :class="copilot.mode.value === 'commands' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
                 @click="setMode('commands')"
               >命令</button>
             </div>
@@ -66,12 +60,9 @@
             </button>
           </header>
 
-          <!-- AI 助手 run：陪跑/一步到位、整单报价与逐阶段确认卡（复用本面板） -->
-          <AssistantRunPanel v-if="showAssistant" class="min-h-0 flex-1" />
-
-          <!-- Agent：turn 分层的线程 + 队列 + 发送/停止同位输入区 -->
+          <!-- Agent 对话：助手 run 也在同一线程里呈现，过程默认收起 -->
           <CopilotSurface
-            v-else-if="copilot.mode.value === 'chat'"
+            v-if="copilot.mode.value === 'chat'"
             ref="surfaceRef"
             class="min-h-0 flex-1"
             variant="panel"
@@ -140,9 +131,8 @@
           </template>
 
           <div class="flex shrink-0 items-center justify-center gap-1 border-t border-border bg-secondary/20 py-1.5 sm:hidden">
-            <button type="button" class="rounded-md px-3 py-1 text-[11px]" :class="!showAssistant && copilot.mode.value === 'chat' ? 'bg-background text-foreground' : 'text-muted-foreground'" @click="setMode('chat')">Agent</button>
-            <button type="button" class="rounded-md px-3 py-1 text-[11px]" :class="showAssistant ? 'bg-background text-foreground' : 'text-muted-foreground'" @click="showAssistant = true">助手</button>
-            <button type="button" class="rounded-md px-3 py-1 text-[11px]" :class="!showAssistant && copilot.mode.value === 'commands' ? 'bg-background text-foreground' : 'text-muted-foreground'" @click="setMode('commands')">命令</button>
+            <button type="button" class="rounded-md px-3 py-1 text-[11px]" :class="copilot.mode.value === 'chat' ? 'bg-background text-foreground' : 'text-muted-foreground'" @click="setMode('chat')">Agent</button>
+            <button type="button" class="rounded-md px-3 py-1 text-[11px]" :class="copilot.mode.value === 'commands' ? 'bg-background text-foreground' : 'text-muted-foreground'" @click="setMode('commands')">命令</button>
           </div>
         </div>
       </div>
@@ -164,8 +154,6 @@ const route = useRoute();
 const surfaceRef = ref<any>(null);
 const commandInputRef = ref<HTMLInputElement | null>(null);
 const commandListRef = ref<HTMLElement | null>(null);
-/** AI 助手页签为面板本地状态，不改副驾 chat/commands 模式机 */
-const showAssistant = ref(false);
 
 const currentPath = computed(() => String(route?.path ?? '/'));
 const currentTitle = computed(() => copilotStageTitle(currentPath.value));
@@ -173,7 +161,6 @@ const flatCommands = computed(() => groupedCommands.value.flatMap((g) => g.items
 const flatCount = computed(() => flatCommands.value.length);
 
 const setMode = (mode: 'chat' | 'commands') => {
-  showAssistant.value = false;
   copilot.setMode(mode);
   palette.state.query = '';
   palette.state.index = 0;
@@ -223,13 +210,12 @@ watch(() => copilot.isOpen.value, async (open, wasOpen) => {
     palette.state.query = '';
     palette.state.index = 0;
     await nextTick();
-    if (!showAssistant.value && copilot.mode.value === 'chat') surfaceRef.value?.resetScroll?.();
-    else if (!showAssistant.value) commandInputRef.value?.focus();
+    if (copilot.mode.value === 'chat') surfaceRef.value?.resetScroll?.();
+    else commandInputRef.value?.focus();
   }
 });
 watch(() => copilot.mode.value, async () => {
   await nextTick();
-  if (showAssistant.value) return;
   if (copilot.mode.value === 'chat') surfaceRef.value?.focusComposer?.();
   else commandInputRef.value?.focus();
 });

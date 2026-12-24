@@ -56,8 +56,8 @@
       </button>
     </div>
 
-    <div v-show="expanded" class="grid gap-1.5">
-      <!-- L2 结论卡 -->
+    <div class="grid gap-1.5">
+      <!-- L2 结论卡：始终可见，过程收起不藏结论 -->
       <div class="relative">
         <CopilotOutcomeCard
           v-if="turn.outcome"
@@ -100,8 +100,9 @@
         @choose="(id) => emit('clarify', id)"
       />
 
-      <!-- L3 步骤卡 -->
-      <CopilotStepList :steps="turn.steps" :turn-id="turn.id" :default-open="true" />
+      <!-- L3 过程：默认收起，点状态行展开 -->
+      <div v-show="expanded" class="grid gap-1.5">
+      <CopilotStepList :steps="turn.steps" :turn-id="turn.id" :default-open="false" />
 
       <!-- L4 思考链：无 reasoning 数据源 → lines 为空 → 整层不渲染 -->
       <CopilotReasoning
@@ -111,6 +112,7 @@
         :duration-ms="turn.endedAt ? turn.endedAt - turn.startedAt : 0"
         :aborted="turn.status === 'stopped'"
       />
+      </div>
     </div>
   </article>
 </template>
@@ -138,7 +140,7 @@ const emit = defineEmits<{
   (e: 'clarify', choiceId: string): void;
 }>();
 
-const expanded = ref(true);
+const expanded = ref(false); // 过程默认收起，结论常显
 const tick = ref(Date.now());
 let timer: ReturnType<typeof setInterval> | null = null;
 

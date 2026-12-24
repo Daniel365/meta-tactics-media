@@ -50,14 +50,14 @@
       @scroll.passive="onScroll"
     >
       <!-- 空态 -->
-      <div v-if="!copilot.turns.value.length" class="grid place-content-center gap-4 py-6">
+      <div v-if="!copilot.turns.value.length && !assistant.run.value && !assistant.error.value" class="grid place-content-center gap-4 py-6">
         <div class="grid justify-items-center gap-1.5 text-center">
           <div class="grid h-10 w-10 place-items-center rounded-2xl border border-primary/30 bg-primary/10 text-primary">
             <MessageSquareText class="h-4.5 w-4.5" aria-hidden="true" />
           </div>
           <p class="text-[13.5px] font-semibold">说一句话，我来替你执行</p>
           <p class="max-w-[420px] text-[11.5px] leading-relaxed text-muted-foreground">
-            把话术拆成 tool_calls，自动跳转、筛选、成稿；执行步骤与结论分层显示，随时可停止或排队。
+            直接说目标就行：找素材、成稿，或者「做一期讲 AI 编程工具的短视频」整条流水线交给我。过程默认收起，需要你拍板时我会在对话里问。
           </p>
         </div>
         <div class="grid gap-1.5">
@@ -67,7 +67,7 @@
             :key="s"
             type="button"
             class="group flex items-center gap-2 rounded-lg border border-border bg-secondary/30 px-2.5 py-1.5 text-left text-[12px] text-foreground/85 transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-foreground"
-            @click="copilot.submit(s)"
+            @click="onSuggestion(s)"
           >
             <ChevronRight class="h-3 w-3 shrink-0 text-muted-foreground group-hover:text-primary" aria-hidden="true" />
             <span class="flex-1">{{ s }}</span>
@@ -75,7 +75,7 @@
         </div>
       </div>
 
-      <!-- turn 列表 -->
+      <!-- turn 列表：Agent 轮次与助手 run 同一线程 -->
       <div v-else class="grid gap-3" role="log" aria-label="副驾对话与执行记录">
         <CopilotTurnBlock
           v-for="turn in copilot.turns.value"
@@ -91,6 +91,7 @@
           @resend="onResend"
           @regenerate="onRegenerate"
         />
+        <AssistantConversationBlock v-if="assistant.run.value || assistant.error.value" />
       </div>
 
       <!-- 回到底部 -->
@@ -135,6 +136,7 @@
 
 <script setup lang="ts">
 import { ChevronDown, ChevronRight, MessageSquareText, Sparkles, X } from 'lucide-vue-next';
+import { useAssistantRun } from '~/composables/useAssistantRun';
 import { copilotStageTitle, useAgenticCopilot, type CopilotTurn, type AgenticCopilotMessage } from '~/composables/useAgenticCopilot';
 
 const props = withDefaults(defineProps<{
@@ -156,6 +158,7 @@ const emit = defineEmits<{
 }>();
 
 const SUGGESTIONS = [
+  '做一期讲 AI 编程工具的短视频，陪跑我一步步确认',
   '帮我找抖音，关于 codex 的，要最近的，低粉爆款',
   '找今天 gpt 6.3 的模型话题，选一个按我的习惯成稿',
   '打开素材库并导入这批链接',
@@ -163,6 +166,7 @@ const SUGGESTIONS = [
 ];
 
 const copilot = useAgenticCopilot();
+const assistant = useAssistantRun();
 const route = useRoute();
 const scrollRef = ref<HTMLElement | null>(null);
 const composerRef = ref<{ focus: () => void } | null>(null);
@@ -195,6 +199,12 @@ watch(
   () => copilot.turns.value.map((t) => `${t.id}:${t.status}:${t.steps.length}`).join('|'),
   () => nextTick(followIfAtBottom),
 );
+
+async function onSuggestion(text: string) {
+  if (await assistant.handleChat(text)) { nextTick(() => scrollToBottom(false)); return; }
+  await copilot.submit(text);
+}
+watch(() => assistant.run.value?.status, () => nextTick(followIfAtBottom));
 
 function onSubmitted() {
   // 用户已上滑时不抢位置（文档 §5.9：只有贴底才跟随）。
