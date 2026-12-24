@@ -1289,6 +1289,8 @@ export interface ModelOptionItem {
   origin?: string;
   /** 模型类型轴：chat/image/video/tts/stt/…（usage 的能力口径） */
   capability?: string;
+  /** false = 已隐藏/停用（单模型展示开关或引擎整体停用）；选择弹窗不列，唯当前已选保留 */
+  enabled?: boolean;
 }
 export interface ModelOptionGroup {
   label: string;
@@ -1338,8 +1340,11 @@ export function modelOptionGroups(
     const origin = String((def as any).origin ?? (group ? 'local_engine' : 'custom'));
     if (group) {
       const slug = String((def as any).providerSlug ?? group);
+      // 模型名不拼供应商前缀：存量 label 带「引擎名 · 」时去掉，供应商走 providerLabel 副标题
+      const prefix = `${group} · `;
+      const name = label.startsWith(prefix) ? label.slice(prefix.length) : label;
       bucket(group, slug, group, origin).options.push({
-        key, label, usage, description, capability,
+        key, label: name, usage, description, capability,
         providerSlug: slug, providerLabel: group, origin,
       });
       continue;

@@ -23,6 +23,7 @@ export interface ResolvedRoute {
 export interface ChatOptions extends ChatRequest {
   routeKey: TextRouteKey;
   workspaceId: string;
+  ownerUserId?: string;
   /** 显式覆盖（用户在对话里临时切模型），优先于路由 */
   modelKey?: string;
 }
@@ -53,32 +54,63 @@ export class ModelRegistry {
     return this.adapters[mode] ?? this.adapters.builtin;
   }
 
-  /** 按 key 取模型行：工作台私有优先，其次全局 */
-  findModel(key: string, workspaceId = ''): LlmModelRow | undefined {
+  /**
+   * 按 key 取模型行：本人行 > 工作台共享行 > 平台行。
+   * 无 owner 上下文的旧内部调用：平台行优先；无平台行且该 key 只有一个用户行时回落该行
+   * （单用户存量兼容），多用户同 key 时不猜、返回 undefined 防串号。
+   */
+  findModel(key: string, workspaceId = '', ownerUserId = ''): LlmModelRow | undefined {
     if (!key) return undefined;
-    if (workspaceId) {
-      const own = this.db.get<LlmModelRow>(
-        'SELECT * FROM llm_models WHERE workspace_id=? AND key=?',
-        workspaceId,
-        key,
+    if (ownerUserId) {
+      const mine = this.db.get<LlmModelRow>(
+        "SELECT * FROM llm_models WHERE owner_type='user' AND owner_user_id=? AND key=?",
+        ownerUserId, key,
       );
-      if (own) return own;
+      if (mine) return mine;
     }
-    return this.db.get<LlmModelRow>(
-      "SELECT * FROM llm_models WHERE workspace_id='' AND key=?",
+    if (workspaceId) {
+      const shared = this.db.get<LlmModelRow>(
+        "SELECT * FROM llm_models WHERE workspace_id=? AND key=? ORDER BY CASE owner_type WHEN 'user' THEN 0 ELSE 1 END LIMIT 1",
+        workspaceId, key,
+      );
+      if (shared && (shared.owner_type === 'platform' || ownerUserId)) return shared;
+      if (shared && !ownerUserId && shared.owner_type === 'user') {
+        // 无用户上下文但明确给了工作台：工作台共享行可解析（成员校验在上层）
+        return shared;
+      }
+    }
+    const platform = this.db.get<LlmModelRow>(
+      "SELECT * FROM llm_models WHERE owner_type='platform' AND workspace_id='' AND key=?",
       key,
     );
+    if (platform) return platform;
+    if (!ownerUserId) {
+      const userRows = this.db.all<LlmModelRow>(
+        "SELECT * FROM llm_models WHERE owner_type='user' AND key=?", key,
+      );
+      if (userRows.length === 1) return userRows[0];
+    }
+    return undefined;
   }
 
-  /** 某工作台可见的全部模型：全局 + 本工作台（同名以本工作台为准） */
-  listModels(workspaceId = ''): LlmModelRow[] {
+  /** 可见集：平台行 ∪ 本人行 ∪ 共享给我工作台的行；同 key 本人>共享>平台 */
+  listModels(workspaceId = '', ownerUserId = ''): LlmModelRow[] {
     const rows = this.db.all<LlmModelRow>(
-      "SELECT * FROM llm_models WHERE workspace_id='' OR workspace_id=? ORDER BY sort_order, key",
-      workspaceId || '',
+      `SELECT * FROM llm_models
+       WHERE owner_type='platform'
+          OR (?<>'' AND owner_type='user' AND owner_user_id=?)
+          OR (?<>'' AND owner_type='user' AND workspace_id=?)
+       ORDER BY sort_order, key`,
+      ownerUserId || '', ownerUserId || '', workspaceId || '', workspaceId || '',
     );
-    if (!workspaceId) return rows;
-    const own = new Set(rows.filter((r) => r.workspace_id === workspaceId).map((r) => r.key));
-    return rows.filter((r) => r.workspace_id === '' ? !own.has(r.key) : true);
+    const rank = (r: LlmModelRow) =>
+      ownerUserId && r.owner_user_id === ownerUserId ? 0 : r.owner_type === 'user' ? 1 : 2;
+    const byKey = new Map<string, LlmModelRow>();
+    for (const r of rows) {
+      const cur = byKey.get(r.key);
+      if (!cur || rank(r) < rank(cur)) byKey.set(r.key, r);
+    }
+    return [...byKey.values()].sort((a, b) => a.sort_order - b.sort_order || a.key.localeCompare(b.key));
   }
 
   private routeRow(workspaceId: string, surface: TextRouteKey, kind: ModelKind): string {
@@ -200,6 +232,9 @@ export class ModelRegistry {
       sort_order: 0,
       source: 'env',
       group_key: '',
+      owner_type: 'platform',
+      owner_user_id: '',
+      instance_id: '',
       created_at: ts,
       updated_at: ts,
     };
@@ -210,7 +245,7 @@ export class ModelRegistry {
     opts: ChatOptions,
   ): Promise<ChatResult & { resolvedFrom: string; resolvedKey: TextRouteKey; degraded: boolean; degradedReason?: string }> {
     const resolved = opts.modelKey
-      ? this.resolveExplicit(opts.modelKey, opts.workspaceId)
+      ? this.resolveExplicit(opts.modelKey, opts.workspaceId, opts.ownerUserId ?? '')
       : this.resolveRoute(opts.routeKey, opts.workspaceId, 'text');
 
     if (!resolved.row || !resolved.adapter) {
@@ -303,14 +338,14 @@ export class ModelRegistry {
   }
 
   /** 显式指定模型的计费倍率（成稿页选模型）：与 multiplierFor 同口径，byok/bridge 为 0 */
-  multiplierForModel(modelKey: string, workspaceId = ''): {
+  multiplierForModel(modelKey: string, workspaceId = '', ownerUserId = ''): {
     multiplier: number;
     mode: ModelMode | null;
     modelKey: string;
     valid: boolean;
     reason?: string;
   } {
-    const row = this.findModel(modelKey, workspaceId);
+    const row = this.findModel(modelKey, workspaceId, ownerUserId);
     if (!row) return { multiplier: 1, mode: null, modelKey: '', valid: false, reason: `模型 ${modelKey} 不存在` };
     if (!row.enabled) return { multiplier: 1, mode: row.mode, modelKey: row.key, valid: false, reason: `模型 ${row.label} 已停用` };
     if ((row as any).kind && (row as any).kind !== 'text') {
@@ -323,8 +358,8 @@ export class ModelRegistry {
   }
 
   /** 显式指定模型（对话内临时切换）：同样受能力约束 */
-  resolveExplicit(modelKey: string, workspaceId = ''): ResolvedRoute {
-    const row = this.findModel(modelKey, workspaceId);
+  resolveExplicit(modelKey: string, workspaceId = '', ownerUserId = ''): ResolvedRoute {
+    const row = this.findModel(modelKey, workspaceId, ownerUserId);
     if (!row) {
       return { row: null, adapter: null, degraded: true, degradedReason: `模型 ${modelKey} 不存在`, resolvedFrom: 'template', resolvedKey: 'global' };
     }

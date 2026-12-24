@@ -15,7 +15,7 @@
       :style="panelStyle"
       data-picker-dropdown
     >
-      <div class="flex shrink-0 items-start gap-3 px-4 pb-2 pt-3.5">
+      <div class="flex shrink-0 items-start gap-3 px-3 pb-2 pt-3.5 @min-[560px]:px-4">
         <div class="grid min-w-0 flex-1 gap-0.5">
           <strong class="truncate text-[14px] font-semibold">{{ title }}</strong>
           <p v-if="description" class="text-[11.5px] leading-relaxed text-muted-foreground">{{ description }}</p>
@@ -30,7 +30,7 @@
         </button>
       </div>
 
-      <div class="grid shrink-0 gap-2.5 border-b border-border px-4 pb-3">
+      <div class="grid shrink-0 gap-2.5 border-b border-border px-3 pb-3 @min-[560px]:px-4">
         <div class="relative">
           <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
@@ -61,22 +61,30 @@
         </div>
       </div>
 
-      <div class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
-        <slot name="preview" />
+      <!-- splitScroll：左右两栏各自滚动（模型/技能），壳本身不滚，页脚固定；否则整块滚动（数字人/音色） -->
+      <div
+        class="min-h-0 flex-1 px-3 py-3 @min-[560px]:px-4"
+        :class="splitScroll ? 'flex flex-col overflow-hidden' : 'space-y-3 overflow-y-auto overscroll-contain'"
+      >
+        <div v-if="$slots.preview" :class="splitScroll ? 'shrink-0 pb-3' : ''">
+          <slot name="preview" />
+        </div>
 
         <div v-if="!total" class="rounded-[12px] border border-dashed border-border px-4 py-10 text-center">
           <p class="text-[13px] font-medium">{{ emptyTitle }}</p>
           <p class="mt-1 text-[12px] leading-relaxed text-muted-foreground">{{ emptyDescription }}</p>
           <slot name="empty-action" />
         </div>
-        <slot v-else />
+        <div v-else :class="splitScroll ? 'flex min-h-0 flex-1 flex-col' : ''">
+          <slot />
+        </div>
 
-        <div v-if="total > shown" class="flex justify-center pt-1">
+        <div v-if="total > shown" class="flex shrink-0 justify-center pt-2">
           <Button variant="outline" @click="emit('load-more')">
             加载更多（已加载 {{ shown }} / {{ total }}）
           </Button>
         </div>
-        <p v-else-if="total" class="pt-0.5 text-center text-[11px] text-muted-foreground">
+        <p v-else-if="total" class="shrink-0 pt-2 text-center text-[11px] text-muted-foreground">
           已加载 {{ shown }} / {{ total }} · {{ footerHint }}
         </p>
       </div>
@@ -111,9 +119,13 @@ const props = withDefaults(
     anchor?: HTMLElement | null;
     /** 面板最小宽度（选择框较窄时如页头技能按钮，面板可比选择框宽，左缘仍对齐并钳制在视口内） */
     minWidth?: number;
+    /** 面板最大宽度（选择框很宽时不无限拉伸，0 不限） */
+    maxWidth?: number;
     footerHint?: string;
+    /** 左右两栏选择器（模型/技能）：壳不整块滚动，左列与右列各自 overflow 独立滚动，互不同步 */
+    splitScroll?: boolean;
   }>(),
-  { description: '', anchor: null, minWidth: 0, footerHint: '点击卡片即选用' },
+  { description: '', anchor: null, minWidth: 0, maxWidth: 0, footerHint: '点击卡片即选用', splitScroll: false },
 );
 
 const emit = defineEmits<{
@@ -144,23 +156,25 @@ const updatePosition = () => {
     return;
   }
   const rect = anchor.getBoundingClientRect();
-  const width = Math.min(Math.max(rect.width, props.minWidth || 0), vw - 16);
+  const cap = props.maxWidth || Number.POSITIVE_INFINITY;
+  const width = Math.max(240, Math.min(Math.max(rect.width, props.minWidth || 0), cap, vw - 16));
   const left = Math.min(Math.max(8, rect.left), Math.max(8, vw - width - 8));
   const below = vh - rect.bottom - 12;
   const above = rect.top - 12;
+  // 高度只用所选方向的真实可用空间，不再保底 240 溢出视口；空间小则面板内滚动
   if (below >= 340 || below >= above) {
     panelStyle.value = {
       left: `${left}px`,
       top: `${rect.bottom + 6}px`,
       width: `${width}px`,
-      maxHeight: `${Math.max(240, Math.min(620, below))}px`,
+      maxHeight: `${Math.max(160, Math.min(620, below))}px`,
     };
   } else {
     panelStyle.value = {
       left: `${left}px`,
       bottom: `${vh - rect.top + 6}px`,
       width: `${width}px`,
-      maxHeight: `${Math.max(240, Math.min(620, above))}px`,
+      maxHeight: `${Math.max(160, Math.min(620, above))}px`,
     };
   }
 };

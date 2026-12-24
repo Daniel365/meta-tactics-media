@@ -335,7 +335,8 @@ const writingModelGroups = computed(() => {
       label: m.label,
       usage: 'text',
       hint: provider,
-      description: `${MODE_LABEL[m.mode] ?? m.mode}${m.enabled ? '' : ' · 已停用'}`,
+      enabled: m.enabled && m.engine_enabled !== false,
+      description: `${MODE_LABEL[m.mode] ?? m.mode}${m.enabled && m.engine_enabled !== false ? '' : ' · 已停用'}`,
     });
   }
   return [...byProvider.values()];

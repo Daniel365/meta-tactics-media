@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, GoneException, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
+import { AuthService } from '../auth/auth.service';
 import { AdminGuard, RequirePermission } from '../admin/admin.guard';
 import { ModelsService } from './models.service';
 import { ModelRegistry } from './registry.service';
@@ -17,16 +19,23 @@ export class ModelsController {
   constructor(
     private readonly svc: ModelsService,
     private readonly registry: ModelRegistry,
+    private readonly auth: AuthService,
   ) {}
+
+  private uid(req: Request): string {
+    return this.auth.userIdForSid((req as any)?.cookies?.sid) ?? '';
+  }
 
   /** 模型清单（纯读，无副作用）。本地引擎模型由「接入引擎」显式建组写入。 */
   @Get()
   list(
+    @Req() req: Request,
     @Query('workspace_id') workspaceId?: string,
     @Query('kind') kind?: ModelKind,
     @Query('mode') mode?: ModelMode,
   ) {
-    return { models: this.svc.list(workspaceId ?? '', kind, mode) };
+    // 可见集服务端推导：平台 ∪ 本人 ∪ 共享给工作台；未登录只看平台
+    return { models: this.svc.list(workspaceId ?? '', kind, mode, this.uid(req)) };
   }
 
   /* ---- 场景路由：放在 :id 之前，避免被当成模型 id ---- */
@@ -69,8 +78,8 @@ export class ModelsController {
 
   /** 分组列表（含引擎实时状态：已安装/版本 + 组内模型数） */
   @Get('groups')
-  async groups(@Query('workspace_id') workspaceId?: string) {
-    return { groups: await this.svc.groups(workspaceId ?? '') };
+  async groups(@Req() req: Request, @Query('workspace_id') workspaceId?: string) {
+    return { groups: await this.svc.groups(workspaceId ?? '', this.uid(req)) };
   }
 
   /**
@@ -80,37 +89,36 @@ export class ModelsController {
   @Post('groups')
   @UseGuards(AdminGuard)
   @RequirePermission('models:write')
-  attach(@Body() body: { engine?: string; workspace_id?: string; models?: string[] }) {
-    const enabled = Array.isArray(body?.models) ? body.models.map((m) => String(m)) : null;
-    return this.svc.attachEngine(String(body?.engine ?? '').trim(), String(body?.workspace_id ?? ''), enabled);
+  attach() {
+    throw new GoneException('桥接组属用户本人：请到用户端插件中心以本人账号接入，后台不管用户插件/模型组');
   }
 
   /** 重新拉目录，增量同步（:key 形如 engine:codex） */
   @Post('groups/:key/sync')
   @UseGuards(AdminGuard)
   @RequirePermission('models:write')
-  syncGroup(@Param('key') key: string) {
-    return this.svc.syncGroup(key);
+  syncGroup() {
+    throw new GoneException('桥接组属用户本人：请到用户端插件中心/我的模型同步');
   }
 
   /** 移除分组：分组行 + 组内模型一起删（引用的路由会降级；key 稳定，重新接入即恢复） */
   @Delete('groups/:key')
   @UseGuards(AdminGuard)
   @RequirePermission('models:write')
-  removeGroup(@Param('key') key: string) {
-    return this.svc.removeGroup(key);
+  removeGroup() {
+    throw new GoneException('桥接组属用户本人：断开请到用户端插件中心/我的模型，后台不删用户组');
   }
 
   /* ---- 模型 CRUD ---- */
 
   @Get(':id')
-  detail(@Param('id') id: string) {
-    return this.svc.detail(id);
+  detail(@Req() req: Request, @Param('id') id: string) {
+    return this.svc.detail(id, this.uid(req));
   }
 
   @Get(':id/usage')
-  usage(@Param('id') id: string) {
-    const m = this.svc.detail(id);
+  usage(@Req() req: Request, @Param('id') id: string) {
+    const m = this.svc.detail(id, this.uid(req));
     return { usages: this.svc.usages(m.workspace_id, m.key) };
   }
 
@@ -172,6 +180,9 @@ export class ModelsController {
       sort_order: 0,
       source: 'discover',
       group_key: '',
+      owner_type: 'platform',
+      owner_user_id: '',
+      instance_id: '',
       created_at: '',
       updated_at: '',
     };

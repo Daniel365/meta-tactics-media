@@ -18,7 +18,7 @@ import { delimiter, dirname, join } from 'node:path';
  *   - `install` 一条可复制的安装命令（照抄 CC Switch 内置的那条）
  *   - `chat`    非交互调用参数；**没验证过的留空**，不假装能跑
  */
-/** 「本地 agent 模式」所在的插件：插件启停 = 模式开关；停用时删除它建的引擎分组 */
+/** 「本地 agent 模式」所在的插件：停用=真停用不删组；断开连接才整组级联删（2026-12-24 定版） */
 export const LOCAL_ENGINE_PLUGIN_ID = 'local-agent-bridge';
 
 export interface BridgeAgentSpec {
@@ -57,15 +57,19 @@ export const BRIDGE_AGENTS: BridgeAgentSpec[] = [
     docs: 'https://claude.com/download',
   },
   {
-    // 腾讯桌面 AI 工作台（WorkBuddy）：与 Claude Desktop 同类，只做检测 + 安装引导（chat=false）。
-    // 官网装的是桌面应用，本机可能同时存在 WorkBuddy.app / WorkBuddy AI.app 两份，按顺序探测。
+    // 腾讯桌面 AI 工作台（WorkBuddy）：桌面应用本身没有非交互调用接口，
+    // 模型接入走同账号的 WorkBuddy Code CLI（命令名 codebuddy / cbc，-p 非交互）。
+    // 因此 bin 指向 codebuddy：装了桌面应用只算已安装，chat 还要求 CLI 在 PATH 里
+    // （detectBridgeAgents 里单独判定），没装 CLI 时安装按钮装的是 CLI。
+    // 本机可能同时存在 WorkBuddy.app / WorkBuddy AI.app 两份，按顺序探测。
     id: 'workbuddy',
     label: 'WorkBuddy',
     vendor: 'Tencent',
-    bin: 'workbuddy',
+    bin: 'codebuddy',
     app: ['WorkBuddy', 'WorkBuddy AI'],
-    install: 'open https://www.workbuddy.cn/',
+    install: 'brew install tencent-codebuddy/tap/codebuddy-code',
     docs: 'https://www.workbuddy.cn/',
+    chat: (modelId, prompt) => ['-p', ...(modelId ? ['--model', modelId] : []), prompt],
   },
   {
     id: 'codex',
@@ -326,7 +330,9 @@ export function startBridgeAgentInstall(id: string): BridgeInstallStart {
   }
 
   // 已安装就不重复执行（例如另一个标签页刚装完）
-  const found = spec.app ? desktopAppPath(spec.app) : whichSync(spec.bin);
+  // WorkBuddy 例外：安装命令装的是 CLI（模型接入靠它），桌面应用在不在不算数
+  const found =
+    spec.id === 'workbuddy' ? whichSync(spec.bin) : spec.app ? desktopAppPath(spec.app) : whichSync(spec.bin);
   if (found) return { ok: true, alreadyInstalled: true };
 
   const job: BridgeInstallJob = {
@@ -415,21 +421,30 @@ export function startBridgeAgentInstall(id: string): BridgeInstallStart {
  * 被用户手动禁用的引擎 id 集合（持久化在 plugin_engine_state 表，plugin.service 启动时载入）。
  * 禁用 = 已安装但不想用：不再出现在「本机可用」里、不能接入模型、桥接调用也会拒绝。
  */
-let disabledEngines = new Set<string>();
+const disabledByOwner = new Map<string, Set<string>>();
 
-/** 由 plugin.service 在启动时 / 切换开关时同步（会清掉探测缓存，开关立即生效） */
-export function setDisabledEngines(ids: string[]): void {
-  disabledEngines = new Set(ids);
-  cached = null;
+/** 由 plugin.service 同步某用户的禁用集（owner='' 为旧全局兼容桶） */
+export function setDisabledEngines(ids: string[], ownerUserId = ''): void {
+  disabledByOwner.set(ownerUserId || '', new Set(ids));
 }
 
-export function disabledEngineIds(): string[] {
-  return [...disabledEngines];
+/** 启动时全量载入：owner -> 禁用引擎 */
+export function setAllDisabledEngines(rows: Array<{ owner_user_id: string; engine_id: string }>): void {
+  disabledByOwner.clear();
+  for (const r of rows) {
+    const k = r.owner_user_id || '';
+    if (!disabledByOwner.has(k)) disabledByOwner.set(k, new Set());
+    disabledByOwner.get(k)!.add(r.engine_id);
+  }
 }
 
-/** 该引擎是否被用户禁用（禁用后不允许拉目录 / 发起调用） */
-export function isEngineDisabled(id: string): boolean {
-  return disabledEngines.has(id);
+export function disabledEngineIds(ownerUserId = ''): string[] {
+  return [...(disabledByOwner.get(ownerUserId || '') ?? [])];
+}
+
+/** 该引擎是否被该用户禁用；未传 owner 时只看旧全局桶（兼容无用户上下文的旧调用） */
+export function isEngineDisabled(id: string, ownerUserId?: string): boolean {
+  return disabledByOwner.get(ownerUserId ?? '')?.has(id) ?? false;
 }
 
 /** 按 id 取引擎规格（纯数据，不探测） */
@@ -442,8 +457,10 @@ export function engineLabel(id: string): string {
   return engineSpec(id)?.label ?? id;
 }
 
-export async function detectBridgeAgents(force = false): Promise<BridgeAgentStatus[]> {
-  if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.list;
+export async function detectBridgeAgents(force = false, ownerUserId = ''): Promise<BridgeAgentStatus[]> {
+  const overlay = (list: BridgeAgentStatus[]) =>
+    list.map((a) => ({ ...a, enabled: !isEngineDisabled(a.id, ownerUserId) }));
+  if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return overlay(cached.list);
 
   const list = await Promise.all(
     BRIDGE_AGENTS.map(async (spec): Promise<BridgeAgentStatus> => {
@@ -451,15 +468,25 @@ export async function detectBridgeAgents(force = false): Promise<BridgeAgentStat
       const installKind = engineInstallKind(spec);
       const installing = installEntries.get(spec.id)?.job.status === 'running';
       // codex 走 codexExec（-o 落文件），不走 chat 配方，但它确实已接入调用
-      const canChat = Boolean(chat) || spec.id === 'codex';
+      // WorkBuddy 桌面应用没有非交互接口：chat 还要求 codebuddy CLI 在 PATH 里，
+      // 只装了桌面应用时 chat=false（仅检测），装上 CLI 后自动接入模型
+      const canChat =
+        (Boolean(chat) || spec.id === 'codex') &&
+        (spec.id !== 'workbuddy' || Boolean(whichSync(spec.bin)));
       // 桌面应用按 .app 路径探测；CLI 按 PATH 找可执行
-      const path = spec.app ? desktopAppPath(spec.app) : whichSync(spec.bin);
-      const enabled = !disabledEngines.has(spec.id);
+      // WorkBuddy 两边都认：桌面应用或 CLI 任一存在都算已安装
+      const path =
+        spec.id === 'workbuddy'
+          ? (desktopAppPath(spec.app!) ?? whichSync(spec.bin))
+          : spec.app
+            ? desktopAppPath(spec.app)
+            : whichSync(spec.bin);
+      const enabled = true; // enabled 按用户 overlay，不进全局缓存
       if (!path) return { ...rest, chat: canChat, installed: false, enabled, installKind, installing };
       const version = spec.app ? appVersion(path) : await versionOf(path);
       return { ...rest, chat: canChat, installed: true, enabled, installKind, installing, path, version: version || undefined };
     }),
   );
   cached = { at: Date.now(), list };
-  return list;
+  return overlay(list);
 }

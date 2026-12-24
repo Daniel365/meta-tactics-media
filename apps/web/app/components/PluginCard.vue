@@ -59,7 +59,7 @@
         <Button v-if="mode === 'market'" size="sm" variant="secondary" :disabled="busy || plugin.enabled" @click="emit('toggle', plugin.id, true)">
           开启接入
         </Button>
-        <Button size="sm" variant="default" @click="emit('open-detail', plugin.id)">详情 →</Button>
+        <Button v-if="!hideDetail" size="sm" variant="default" @click="emit('open-detail', plugin.id)">详情 →</Button>
       </div>
     </div>
 
@@ -87,10 +87,14 @@
 import { CheckCircle2, Cpu, PlugZap, Puzzle, Radio, Send, Wrench } from 'lucide-vue-next';
 import type { PluginItem, PluginSetting } from '~/types/plugin';
 
-const props = withDefaults(defineProps<{ plugin: PluginItem; busy?: boolean; mode?: 'installed' | 'market' }>(), {
-  busy: false,
-  mode: 'installed',
-});
+const props = withDefaults(
+  defineProps<{ plugin: PluginItem; busy?: boolean; mode?: 'installed' | 'market'; /** 已在插件详情页内时隐藏「详情」按钮（点了也是原地） */ hideDetail?: boolean }>(),
+  {
+    busy: false,
+    mode: 'installed',
+    hideDetail: false,
+  },
+);
 const emit = defineEmits<{
   'toggle': [id: string, enabled: boolean];
   'uninstall': [id: string];

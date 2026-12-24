@@ -17,7 +17,9 @@
     empty-title="没有符合条件的技能"
     empty-description="换个关键词、切回「全部」，或在左侧切换来源看看。"
     :anchor="anchor"
-    :min-width="640"
+    :min-width="680"
+    :max-width="860"
+    split-scroll
     footer-hint="点击卡片勾选 / 取消 · 可多选"
     @update:model-value="emit('update:modelValue', $event)"
     @load-more="visibleCount += PAGE_SIZE"
@@ -29,39 +31,34 @@
       </span>
     </template>
 
-    <div class="grid items-start gap-3 sm:grid-cols-[196px_minmax(0,1fr)]" data-skill-picker>
-      <!-- 左侧：来源（独立滚动，不与右侧同步；悬停 title 看全名；已选为右上角对勾） -->
-      <nav class="flex gap-1.5 overflow-x-auto overscroll-contain pb-1 sm:sticky sm:top-0 sm:max-h-[min(440px,62vh)] sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto sm:pb-0 sm:pr-1 [scrollbar-gutter:stable]" aria-label="技能来源">
+    <!-- 按面板宽度（容器查询）分档，不看视口：窄面板单列+顶部横向来源条，≥560 左右分栏 -->
+    <div class="grid max-h-[min(480px,56vh)] min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-3 @min-[560px]:grid-cols-[212px_minmax(0,1fr)] @min-[560px]:grid-rows-[minmax(0,1fr)]" data-skill-picker>
+      <!-- 左侧：来源（自身 overflow 独立滚动，不与右侧同步；悬停 title 看全名；只显示总数，已选看顶部筛选与右侧卡片对勾） -->
+      <nav class="flex min-h-0 min-w-0 gap-1.5 overflow-x-auto overscroll-contain pb-1 @min-[560px]:h-full @min-[560px]:flex-col @min-[560px]:overflow-x-hidden @min-[560px]:overflow-y-auto @min-[560px]:pb-0 @min-[560px]:pr-1" aria-label="技能来源">
         <button
           v-for="c in categories"
           :key="c.key"
           type="button"
           :title="c.label"
-          class="relative flex shrink-0 items-center gap-1.5 rounded-[10px] border px-2 py-2 text-left text-[12.5px] transition-colors sm:w-full"
-          :class="[
-            activeCategory === c.key
-              ? 'border-primary bg-primary/10 font-medium text-primary'
-              : 'border-border text-muted-foreground hover:bg-secondary hover:text-foreground',
-            c.selected ? 'pr-10' : '',
-          ]"
+          class="flex shrink-0 items-center gap-1.5 rounded-[10px] border px-2 py-2 text-left text-[12.5px] transition-colors @min-[560px]:w-full"
+          :class="activeCategory === c.key
+            ? 'border-primary bg-primary/10 font-medium text-primary'
+            : 'border-border text-muted-foreground hover:bg-secondary hover:text-foreground'"
           :aria-pressed="activeCategory === c.key"
           @click="activeCategory = c.key"
         >
           <span class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-secondary text-[11px] font-semibold text-foreground">{{ c.label.slice(0, 1) }}</span>
           <span class="min-w-0 flex-1 truncate">{{ c.label }}</span>
           <span class="shrink-0 text-[11px] text-muted-foreground">{{ c.count }}</span>
-          <span v-if="c.selected" class="absolute right-1.5 top-1.5 flex h-[18px] min-w-[18px] items-center justify-center gap-0.5 rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground" :aria-label="`已选 ${c.selected} 个`">
-            <Check class="h-3 w-3" /><span v-if="c.selected > 1">{{ c.selected }}</span>
-          </span>
         </button>
       </nav>
 
-      <!-- 右侧：技能 -->
-      <div class="grid content-start gap-2.5 @min-[720px]:grid-cols-2">
+      <!-- 右侧：技能（自身 overflow 独立滚动，滚右侧不带动左侧） -->
+      <div class="grid min-h-0 min-w-0 content-start gap-2.5 overflow-y-auto overscroll-contain pr-1 @min-[760px]:grid-cols-2">
         <article
           v-for="s in shown"
           :key="s.id"
-          class="relative grid cursor-pointer content-start gap-2 rounded-[12px] border bg-background p-3 transition-all hover:border-primary/60 hover:shadow-md" 
+          class="relative grid min-w-0 cursor-pointer content-start gap-2 rounded-[12px] border bg-background p-3 transition-all hover:border-primary/60 hover:shadow-md" 
           :class="selectedIds.includes(s.id) ? 'border-primary ring-2 ring-primary/30' : 'border-border'"
           role="checkbox"
           :aria-checked="selectedIds.includes(s.id)"
@@ -76,10 +73,10 @@
             <span class="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] bg-primary/10 text-[15px] font-semibold text-primary">{{ displayName(s).slice(0, 1) }}</span>
             <div class="grid min-w-0 flex-1 gap-0.5">
               <div class="flex flex-wrap items-center gap-1.5" :class="selectedIds.includes(s.id) ? 'pr-6' : ''">
-                <strong class="truncate text-[13.5px] font-semibold" :title="displayName(s)">{{ displayName(s) }}</strong>
+                <strong class="min-w-0 max-w-full truncate text-[13.5px] font-semibold" :title="displayName(s)">{{ displayName(s) }}</strong>
                 <Badge tone="muted">{{ s.scope === 'workspace' ? '我的技能' : '平台内置' }}</Badge>
               </div>
-              <small class="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">{{ s.description || '暂无描述' }}</small>
+              <small class="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{{ s.description || '暂无描述' }}</small>
             </div>
           </div>
           <span v-if="selectedIds.includes(s.id)" class="absolute right-2 top-2 grid h-5 w-5 place-items-center rounded-full bg-primary text-primary-foreground" aria-label="已选">
@@ -127,7 +124,7 @@ const categories = computed(() => {
   ];
   return defs.map((d) => {
     const pool = d.key === 'all' ? props.skills : props.skills.filter((s) => categoryOf(s) === d.key);
-    return { ...d, count: pool.length, selected: pool.filter((s) => props.selectedIds.includes(s.id)).length };
+    return { ...d, count: pool.length };
   }).filter((c) => c.key === 'all' || c.count > 0);
 });
 

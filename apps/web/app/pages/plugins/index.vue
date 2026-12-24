@@ -189,7 +189,6 @@
                 :saving="center.loading.value"
                 @probe="probeBridge"
                 @toggle="(id, v) => center.setEnabled(id, v)"
-                @configure="() => navigateTo('/plugins/local-agent-bridge#plugin-settings')"
               />
 
               <!-- 配置（manifest schema 渲染，与原卡片同一实现） -->

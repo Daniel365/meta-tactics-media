@@ -34,6 +34,8 @@ export interface ModelView {
   capabilities: Record<string, any>;
   credit_multiplier: number;
   enabled: boolean;
+  /** 本地引擎整体开关（插件中心）；false = 引擎停用，不进模型选择（与单模型 enabled 独立） */
+  engine_enabled?: boolean;
   workspace_id: string;
   sort_order: number;
   source: string;
@@ -42,6 +44,8 @@ export interface ModelView {
   group_key: string;
   /** 仅 bridge 模式有意义：本机失败后是否回落云端内置通道 */
   fallback: 'none' | 'builtin';
+  owner_type?: 'platform' | 'user';
+  instance_id?: string;
   secret_hint?: string;
   created_at: string;
   updated_at: string;
@@ -81,6 +85,18 @@ export interface EngineView {
   installKind?: 'command' | 'open';
   /** 后端正在执行该引擎的安装命令 */
   installing?: boolean;
+  /** 该引擎已接入分组的模型 + 展示开关（enabled=false = 隐藏，不进模型选择） */
+  models?: EngineModelView[];
+}
+
+/** 本地引擎的一个模型（插件中心行内展开配置展示/隐藏） */
+export interface EngineModelView {
+  id: string;
+  key: string;
+  label: string;
+  model_id: string;
+  /** true = 展示（进成稿/成片等模型选择）；false = 隐藏 */
+  enabled: boolean;
 }
 
 /** 模型分组：一个本地引擎接入后形成的组（Codex CLI / OpenCode / Pi …） */
@@ -189,7 +205,13 @@ export const useModels = () => {
    * 但库里其实配着，只是停用了，这正是最该被看见的状态。
    */
   const modelsOfKind = (kind: ModelKind, keepKey = '') =>
-    models.value.filter((m) => (m.kinds ?? []).includes(kind) && (m.enabled || m.key === keepKey));
+    models.value.filter(
+      (m) =>
+        (m.kinds ?? []).includes(kind) &&
+        // 单模型隐藏（enabled=false）与引擎整体停用（engine_enabled=false）任一关掉都不进选择；
+        // 当前已选中的保留（标停用），不丢选择
+        ((m.enabled && m.engine_enabled !== false) || m.key === keepKey),
+    );
 
   /** 矩阵按环节分组：一行一个环节，一行内可能有多个 kind 的格子 */
   const grouped = computed(() => {
@@ -281,24 +303,24 @@ export const useModels = () => {
    * enabledModels 传了 = 只开放勾选的 modelId（其余进组但停用）；不传 = 全部开放。
    */
   const attachEngine = async (engine: string, enabledModels?: string[]) => {
-    const res = await api.post<AttachResult>('/models/groups', {
-      engine,
-      ...(enabledModels ? { models: enabledModels } : {}),
-    });
+    const res = await api.post<AttachResult>(
+      `/plugins/${LOCAL_ENGINE_PLUGIN_ID}/engines/${encodeURIComponent(engine)}/attach`,
+      {},
+    );
     await load(currentWs.value);
     return res;
   };
 
   /** 重新拉目录，增量同步一个已有分组 */
   const syncGroup = async (key: string) => {
-    const res = await api.post<AttachResult>(`/models/groups/${encodeURIComponent(key)}/sync`);
+    const res = await api.post<AttachResult>(`/plugins/${LOCAL_ENGINE_PLUGIN_ID}/engines/${encodeURIComponent(key.replace(/^engine:/, ''))}/sync`, {});
     await load(currentWs.value);
     return res;
   };
 
   /** 移除分组：分组行 + 组内模型一起删（引用的路由会降级；key 稳定，重新接入即恢复） */
   const removeGroup = async (key: string) => {
-    const res = await api.del<RemoveGroupResult>(`/models/groups/${encodeURIComponent(key)}`);
+    const res = await api.post<RemoveGroupResult>(`/plugins/${LOCAL_ENGINE_PLUGIN_ID}/engines/${encodeURIComponent(key.replace(/^engine:/, ''))}/detach`, {});
     await load(currentWs.value);
     return res;
   };

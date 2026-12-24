@@ -53,7 +53,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { path: '/gateway-assets', name: '网关监控', icon: 'Activity', description: '网关同步状态、调用量、内部成本与异常', permissions: ['gateway:read', 'system:read'] },
       { path: '/user-assets', name: '用户资产审核', icon: 'ShieldCheck', description: '用户提交资产的审核队列', permissions: ['assets:read', 'user-assets:read', 'system:read'] },
-      { path: '/model-center', name: '模型中心', icon: 'Cpu', description: '平台模型、场景路由与供应商分组', permissions: ['models:read'] },
+      { path: '/model-center', name: '模型中心', icon: 'Cpu', description: '平台供给、场景默认路由与用户模型聚合', permissions: ['models:read'] },
       { path: '/skill-center', name: '技能中心', icon: 'Sparkles', description: '技能启停、环节挂载与注入预览', permissions: ['skills:read'] },
       { path: '/voice-center', name: '音色中心', icon: 'Mic', description: '平台全局音色增删改与启停', permissions: ['voices:read'] },
       { path: '/digital-human-center', name: '数字人中心', icon: 'ScanFace', description: '平台数字人目录、预览图与可用状态', permissions: ['gateway:read'] },
@@ -69,7 +69,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { path: '/help-content', name: '帮助手册', icon: 'BookOpenText', description: '前台帮助与产品手册内容', permissions: ['help:read'] },
       { path: '/system-ops', name: '系统运维', icon: 'Wrench', description: '环境配置、采集通道与自动采集调度', permissions: ['system:read'] },
       // 管理端插件：管理员自己装的管理插件（巡检/研判/积分异常），与用户插件中心（3100）分离，不含用户插件管控
-      { path: '/plugins', name: '插件', icon: 'Blocks', description: '管理员自装的管理插件：巡检、研判、积分异常', permissions: ['admin-plugins:read'] },
+      { path: '/plugins', name: '管理插件', icon: 'Blocks', description: '管理员自装的管理插件：巡检、研判、积分异常', permissions: ['admin-plugins:read'] },
+      { path: '/plugin-center', name: '插件中心 ↗', icon: 'Plug', description: '跳 3100 以普通用户身份使用 + 只读聚合，后台不管用户插件', permissions: ['models:read'] },
       { path: '/task-center', name: '任务中心', icon: 'ListTodo', description: '跨工作台任务查询与取消', permissions: ['tasks:read'] },
       { path: '/storage', name: '存储治理', icon: 'HardDrive', description: '文件用量、配额与临时文件清理', permissions: ['storage:read'] },
       { path: '/audit', name: '审计日志', icon: 'ScrollText', description: '管理员操作留痕查询', permissions: ['audit:read', 'system:read'] },

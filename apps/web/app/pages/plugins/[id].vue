@@ -95,7 +95,6 @@
         :saving="center.loading.value"
         @probe="doProbe"
         @toggle="(id, v) => center.setEnabled(id, v)"
-        @configure="scrollSettings"
       />
 
       <Panel
@@ -107,9 +106,9 @@
         <PluginCard
           :plugin="plugin"
           :busy="center.loading.value"
+          hide-detail
           @toggle="(id, v) => center.setEnabled(id, v)"
           @save-settings="(id, s) => center.saveSettings(id, s)"
-          @open-detail="() => {}"
         />
       </Panel>
     </template>

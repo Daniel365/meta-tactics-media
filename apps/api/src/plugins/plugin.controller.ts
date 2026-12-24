@@ -34,7 +34,7 @@ import { ModelsService } from '../models/models.service';
 export class PluginController {
   constructor(
     private readonly svc: PluginService,
-    /** @Global 的 ModelsModule 导出：插件启停联动引擎分组（停用本地 agent 模式 → 删组） */
+    /** @Global 的 ModelsModule 导出：接入/断开本人引擎分组（停用不删组） */
     private readonly models: ModelsService,
     private readonly auth: AuthService,
   ) {}
@@ -55,8 +55,8 @@ export class PluginController {
 
   @Get()
   async list(@Req() req: Request) {
-    this.requireUser(req);
-    return { plugins: await this.svc.list() };
+    const uid = this.requireUser(req);
+    return { plugins: await this.svc.list(uid) };
   }
 
   /** 侧栏聚合：?section=flow|studio|resources，缺省返回全部 */
@@ -91,8 +91,8 @@ export class PluginController {
   /** 单插件详情（含 manifest、enabled、config、installed_at）；不存在返回 plugin: null */
   @Get(':id')
   async detail(@Req() req: Request, @Param('id') id: string) {
-    this.requireUser(req);
-    return { plugin: await this.svc.detail(id) };
+    const uid = this.requireUser(req);
+    return { plugin: await this.svc.detail(id, uid) };
   }
 
   /**
@@ -101,8 +101,8 @@ export class PluginController {
    */
   @Get(':id/engines')
   async engines(@Req() req: Request, @Param('id') id: string, @Query('refresh') refresh?: string) {
-    this.requireUser(req);
-    const engines = await this.svc.engines(id, refresh === '1' || refresh === 'true');
+    const uid = this.requireUser(req);
+    const engines = await this.svc.engines(id, refresh === '1' || refresh === 'true', uid);
     if (engines === null) throw new NotFoundException(`插件不存在：${id}`);
     return { engines, observedAt: new Date().toISOString() };
   }
@@ -115,8 +115,70 @@ export class PluginController {
     @Param('engineId') engineId: string,
     @Body() body: { enabled: boolean },
   ) {
-    this.requireUser(req);
-    return this.svc.setEngineEnabled(id, engineId, body?.enabled !== false);
+    const uid = this.requireUser(req);
+    return this.svc.setEngineEnabled(id, engineId, body?.enabled !== false, uid);
+  }
+
+  /**
+   * 配置一个本地引擎模型展示/隐藏（用户自己的接入偏好，恢复原模型管理的开放开关）：
+   * 隐藏后不出现在成稿/成片等模型选择里；已选中的被隐藏时前端保留标注或自动回落，不报错。
+   */
+  @Post(':id/engines/:engineId/models/:modelRowId/toggle')
+  async toggleEngineModel(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('engineId') engineId: string,
+    @Param('modelRowId') modelRowId: string,
+    @Body() body: { enabled: boolean },
+  ) {
+    const uid = this.requireUser(req);
+    return this.svc.setEngineModelEnabled(id, engineId, modelRowId, body?.enabled !== false, uid);
+  }
+
+  /**
+   * 接入一个本地引擎的模型分组（插件中心行内「接入模型」）：
+   * 引擎已安装且已接入非交互调用时，把它的模型目录建成分组，之后可在行内配置展示/隐藏。
+   * 幂等：已接入再调 = 同步目录。本地引擎是用户自己的接入偏好，不走管理员体系。
+   */
+  @Post(':id/engines/:engineId/attach')
+  async attachEngine(@Req() req: Request, @Param('id') id: string, @Param('engineId') engineId: string) {
+    const uid = this.requireUser(req);
+    const engines = await this.svc.engines(id, false, uid);
+    if (engines === null) throw new NotFoundException(`插件不存在：${id}`);
+    return this.models.attachEngine(engineId, '', null, uid);
+  }
+
+  /** 断开预览：确认框列模型数/影响路由 */
+  @Get(':id/engines/:engineId/detach-preview')
+  async detachPreview(@Req() req: Request, @Param('id') id: string, @Param('engineId') engineId: string) {
+    const uid = this.requireUser(req);
+    return this.models.detachPreview(`engine:${engineId}`, uid);
+  }
+
+  /** 断开连接：整组级联删本人下级模型（幂等）；不卸载本机 CLI，不动其它引擎组 */
+  @Post(':id/engines/:engineId/detach')
+  async detachEngine(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('engineId') engineId: string,
+    @Body() body: { clear_prefs?: boolean },
+  ) {
+    const uid = this.requireUser(req);
+    return this.models.detachGroup(`engine:${engineId}`, uid, { clearPrefs: !!body?.clear_prefs });
+  }
+
+  /** 同步本人引擎组目录 */
+  @Post(':id/engines/:engineId/sync')
+  async syncEngine(@Req() req: Request, @Param('id') id: string, @Param('engineId') engineId: string) {
+    const uid = this.requireUser(req);
+    return this.models.syncGroup(`engine:${engineId}`, uid);
+  }
+
+  /** 断开全部组（独立危险动作，逐组级联；与停用插件分开） */
+  @Post(':id/detach-all')
+  async detachAll(@Req() req: Request, @Param('id') id: string) {
+    const uid = this.requireUser(req);
+    return this.models.removeGroupsByPlugin(id, uid);
   }
 
   /** 已停用：引擎由用户自行安装（页面给出下载入口/安装命令），系统不在本机代执行安装。 */
@@ -137,15 +199,15 @@ export class PluginController {
    */
   @Post(':id/probe')
   async probePost(@Req() req: Request, @Param('id') id: string) {
-    this.requireUser(req);
-    return { probe: await this.svc.probe(id) };
+    const uid = this.requireUser(req);
+    return { probe: await this.svc.probe(id, uid) };
   }
 
   /** 兼容旧的 GET 探测（页面 onMounted 直接探测用） */
   @Get(':id/probe')
   async probe(@Req() req: Request, @Param('id') id: string) {
-    this.requireUser(req);
-    return { probe: await this.svc.probe(id) };
+    const uid = this.requireUser(req);
+    return { probe: await this.svc.probe(id, uid) };
   }
 
   /** 最近事件（probe / scan / toggle / settings），内存环形缓冲，重启清空 */
@@ -158,15 +220,11 @@ export class PluginController {
   /** 用户自己的接入开关：启用/停用该插件在本系统的接入（不安装/卸载插件本体）。 */
   @Post(':id/toggle')
   async toggle(@Req() req: Request, @Param('id') id: string, @Body() body: { enabled: boolean }) {
-    this.requireUser(req);
+    const uid = this.requireUser(req);
     const enabled = !!body?.enabled;
-    const plugin = await this.svc.toggle(id, enabled);
-    // 「本地 agent 模式」= local-agent-bridge 启停；关闭 → 该插件建的引擎分组（含组内模型）一起去掉。
-    const cleaned = enabled ? null : this.models.removeGroupsByPlugin(id);
-    return {
-      plugin,
-      ...(cleaned ? { removed_groups: cleaned.removed_groups, removed_models: cleaned.removed_models } : {}),
-    };
+    // 停用 = 真停用（可逆，不删组/模型）；断开整组走 detach / detach-all 独立危险动作
+    const plugin = await this.svc.toggle(id, enabled, uid);
+    return { plugin };
   }
 
   /** 已停用：升级由用户自行下载新版插件本体，系统不代升级。 */
@@ -184,16 +242,16 @@ export class PluginController {
   /** 原样保存 config（不校验），保留给桥接 host/port 这类非 schema 字段 */
   @Post(':id/config')
   async saveConfig(@Req() req: Request, @Param('id') id: string, @Body() body: { config: Record<string, any> }) {
-    this.requireUser(req);
-    return { plugin: await this.svc.saveConfig(id, body?.config ?? {}) };
+    const uid = this.requireUser(req);
+    return { plugin: await this.svc.saveConfig(id, body?.config ?? {}, uid) };
   }
 
   /** 按 manifest.settings 校验后保存；errors 非空时 plugin.config 保持旧值。 */
   @Post(':id/settings')
   async saveSettings(@Req() req: Request, @Param('id') id: string, @Body() body: Record<string, any>) {
-    this.requireUser(req);
+    const uid = this.requireUser(req);
     const values = (body?.settings ?? body ?? {}) as Record<string, any>;
     delete (values as any).settings;
-    return this.svc.saveSettings(id, values);
+    return this.svc.saveSettings(id, values, uid);
   }
 }

@@ -1,6 +1,8 @@
 import { Global, Module } from '@nestjs/common';
 import { ModelsService } from './models.service';
 import { ModelsController } from './models.controller';
+import { MyModelsController } from './my-models.controller';
+import { AuthModule } from '../auth/auth.module';
 import { ModelRegistry } from './registry.service';
 import { SecretsService } from './secrets.service';
 import { BuiltinAdapter } from './adapters/builtin.adapter';
@@ -13,7 +15,8 @@ import { BridgeAdapter } from './adapters/bridge.adapter';
  */
 @Global()
 @Module({
-  controllers: [ModelsController],
+  imports: [AuthModule],
+  controllers: [ModelsController, MyModelsController],
   providers: [
     SecretsService,
     BuiltinAdapter,

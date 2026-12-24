@@ -102,11 +102,12 @@ async function load() {
 
 /**
  * 分组顺序：本地引擎分组（Codex CLI / OpenCode …）在前，其次 env 兜底与预置，最后手动添加的。
- * 停用的模型也列出来但标灰——用户配过却被停用，正是最该看见的状态。
+ * 在插件中心被隐藏（enabled=false）的模型不列；唯当前已选中的保留并标「已停用」，不报错、不丢选择。
  */
 const groups = computed(() => {
   const buckets = new Map<string, ModelView[]>();
   for (const m of models.value) {
+    if ((!m.enabled || m.engine_enabled === false) && m.key !== modelKey.value) continue;
     const g = m.group_key || (m.mode === 'byok' ? '自带 Key' : m.mode === 'bridge' ? '本机桥接' : '预置');
     const list = buckets.get(g) ?? [];
     list.push(m);

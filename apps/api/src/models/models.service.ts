@@ -14,7 +14,7 @@ import type { DiscoveredModel, LlmModelGroupRow, LlmModelGroupView, LlmModelRow,
 import { SecretsService } from './secrets.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { ModelRegistry } from './registry.service';
-import { detectBridgeAgents, engineLabel, LOCAL_ENGINE_PLUGIN_ID } from '../plugins/local-engines';
+import { detectBridgeAgents, engineLabel, isEngineDisabled, LOCAL_ENGINE_PLUGIN_ID } from '../plugins/local-engines';
 import { MODEL_KINDS, kindAllowed, parseKinds, readKindsInput, serializeKinds } from '../common/catalog/model-kinds';
 
 const now = () => new Date().toISOString();
@@ -258,10 +258,14 @@ export class ModelsService implements OnModuleInit {
       if (!Array.isArray((caps as any).ratios)) (caps as any).ratios = builtinDef.ratios;
       if (!Array.isArray((caps as any).resolutions)) (caps as any).resolutions = builtinDef.resolutions;
     }
+    // 存量引擎模型 label 带「引擎名 · 」前缀（旧拼接）：展示只留模型名，供应商走 group/provider
+    const enginePrefix = row.group_key?.startsWith('engine:')
+      ? `${engineLabel(row.group_key.slice('engine:'.length))} · `
+      : '';
     return {
       id: row.id,
       key: row.key,
-      label: row.label,
+      label: enginePrefix && row.label.startsWith(enginePrefix) ? row.label.slice(enginePrefix.length) : row.label,
       mode: row.mode,
       kinds: parseKinds(row.kind),
       provider: row.provider,
@@ -270,12 +274,19 @@ export class ModelsService implements OnModuleInit {
       capabilities: caps,
       credit_multiplier: row.credit_multiplier,
       enabled: !!row.enabled,
+      // 引擎整体停用（插件中心开关）与单模型展示开关独立：停用引擎的模型不进选择器，
+      // 前端 modelsOfKind / 副驾按 engine_enabled 过滤（已选中的保留并标停用）
+      engine_enabled: row.group_key?.startsWith('engine:')
+        ? !isEngineDisabled(row.group_key.slice('engine:'.length), row.owner_user_id || '')
+        : true,
       fallback: (row.fallback as 'none' | 'builtin') ?? 'none',
       workspace_id: row.workspace_id,
       sort_order: row.sort_order,
       source: row.source,
       builtin: row.source === 'builtin-seed',
       group_key: row.group_key ?? '',
+      owner_type: (row.owner_type as 'platform' | 'user') ?? 'platform',
+      instance_id: row.instance_id ?? '',
       // 绝不明文返回：只给末四位
       ...(row.secret_ref ? { secret_hint: this.secrets.hint(row.secret_ref) } : {}),
       created_at: row.created_at,
@@ -283,15 +294,42 @@ export class ModelsService implements OnModuleInit {
     };
   }
 
-  list(workspaceId = '', kind?: ModelKind, mode?: ModelMode) {
-    let rows = this.registry.listModels(workspaceId);
+  list(workspaceId = '', kind?: ModelKind, mode?: ModelMode, ownerUserId = '') {
+    let rows = this.registry.listModels(workspaceId, ownerUserId);
     if (kind) rows = rows.filter((r) => kindAllowed(r.kind, kind));
     if (mode) rows = rows.filter((r) => r.mode === mode);
     return rows.map((r) => this.toView(r));
   }
 
-  detail(id: string) {
-    return this.toView(this.row(id));
+  /** 后台模型中心：只看平台行，用户行只出聚合（安全红线） */
+  platformList() {
+    return this.db
+      .all<LlmModelRow>("SELECT * FROM llm_models WHERE owner_type='platform' ORDER BY sort_order, key")
+      .map((r) => this.toView(r));
+  }
+
+  /** 只读聚合巡检：不出用户级明细/endpoint/密钥提示 */
+  aggregateStats() {
+    const one = (sql: string) => Number(this.db.get<{ c: number }>(sql)?.c ?? 0);
+    return {
+      platform_models: one("SELECT count(*) c FROM llm_models WHERE owner_type='platform'"),
+      bridge_models: one("SELECT count(*) c FROM llm_models WHERE mode='bridge' AND owner_type='user'"),
+      bridge_groups: one("SELECT count(*) c FROM llm_model_groups WHERE owner_type='user'"),
+      bridge_users: one("SELECT count(DISTINCT owner_user_id) c FROM llm_model_groups WHERE owner_type='user' AND owner_user_id<>'legacy'"),
+      byok_instances: one("SELECT count(*) c FROM llm_provider_instances WHERE kind='byok'"),
+      byok_models: one("SELECT count(*) c FROM llm_models WHERE mode='byok' AND owner_type='user'"),
+      byok_users: one("SELECT count(DISTINCT owner_user_id) c FROM llm_provider_instances WHERE kind='byok' AND owner_user_id<>'legacy'"),
+      legacy_models: one("SELECT count(*) c FROM llm_models WHERE owner_user_id='legacy'"),
+      legacy_groups: one("SELECT count(*) c FROM llm_model_groups WHERE owner_user_id='legacy'"),
+    };
+  }
+
+  detail(id: string, ownerUserId = '') {
+    const row = this.row(id);
+    if (row.owner_type === 'user' && row.owner_user_id !== ownerUserId) {
+      throw new NotFoundException(`模型不存在：${id}`);
+    }
+    return this.toView(row);
   }
 
   /**
@@ -316,35 +354,21 @@ export class ModelsService implements OnModuleInit {
     }
     const mode = String(body?.mode ?? 'builtin') as ModelMode;
     if (!MODES.includes(mode)) throw new BadRequestException(`mode 必须是 ${MODES.join(' / ')}`);
+    if (mode !== 'builtin') {
+      throw new BadRequestException('后台只维护平台供给；BYOK 请到用户端「我的模型」、桥接请到用户端插件中心以本人账号接入');
+    }
     const kind = this.kindsFromBody(body, ['text']);
     const label = String(body?.label ?? '').trim();
     if (!label) throw new BadRequestException('label 不能为空');
 
-    // byok 必须给 key；加密不可用就拒绝，不落明文
-    let secretRef = '';
-    if (mode === 'byok') {
-      this.assertByokEnabled();
-      const apiKey = String(body?.api_key ?? '').trim();
-      if (apiKey) {
-        if (!this.secrets.available) {
-          throw new BadRequestException(
-            '未配置 SECRET_ENCRYPTION_KEY，无法安全存储 API Key；请先设置该环境变量',
-          );
-        }
-        secretRef = this.secrets.put(apiKey);
-      } else if (!body?.secret_ref) {
-        throw new BadRequestException('byok 模式必须提供 api_key');
-      } else {
-        secretRef = String(body.secret_ref);
-      }
-    }
+    const secretRef = '';
 
     const id = `m_${uid()}`;
     this.db.run(
       `INSERT INTO llm_models
        (id,key,label,mode,kind,provider,endpoint,model_id,secret_ref,capabilities,
-        credit_multiplier,enabled,fallback,workspace_id,sort_order,source,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'manual',?,?)`,
+        credit_multiplier,enabled,fallback,workspace_id,sort_order,source,owner_type,owner_user_id,instance_id,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'manual','platform','','',?,?)`,
       id,
       key,
       label,
@@ -368,6 +392,10 @@ export class ModelsService implements OnModuleInit {
 
   update(id: string, body: any) {
     const cur = this.row(id);
+    if (cur.owner_type === 'user') throw new NotFoundException(`模型不存在：${id}`);
+    if (body?.mode !== undefined && String(body.mode) !== 'builtin') {
+      throw new BadRequestException('后台只维护平台供给，不能把平台模型改成 BYOK/桥接');
+    }
     // 换 key 前先确认没有路由在引用旧 key
     const nextKey = body?.key !== undefined ? String(body.key).trim() : cur.key;
     if (nextKey !== cur.key) {
@@ -422,6 +450,7 @@ export class ModelsService implements OnModuleInit {
 
   remove(id: string) {
     const cur = this.row(id);
+    if (cur.owner_type === 'user') throw new NotFoundException(`模型不存在：${id}`);
     const used = this.usages(cur.workspace_id, cur.key);
     if (used.length) {
       throw new ConflictException(
@@ -463,17 +492,22 @@ export class ModelsService implements OnModuleInit {
    * 分组列表：llm_model_groups + 引擎实时状态（插件中心 detectBridgeAgents）+ 组内模型数。
    * 只读，不写库。详见 docs/LOCAL_AGENT_MODEL_GROUP_PLAN.md。
    */
-  async groups(workspaceId = ''): Promise<LlmModelGroupView[]> {
-    const agents = await detectBridgeAgents();
+  async groups(workspaceId = '', ownerUserId = ''): Promise<LlmModelGroupView[]> {
+    const agents = await detectBridgeAgents(false, ownerUserId);
     const byId = new Map(agents.map((a) => [a.id, a]));
-    const rows = this.db.all<LlmModelGroupRow>(
-      "SELECT * FROM llm_model_groups WHERE workspace_id='' OR workspace_id=? ORDER BY sort_order, key",
-      workspaceId || '',
-    );
+    // 无 owner = 后台视角：用户组一行都不出（只看聚合）
+    const rows = ownerUserId
+      ? this.db.all<LlmModelGroupRow>(
+          "SELECT * FROM llm_model_groups WHERE owner_type='user' AND owner_user_id=? ORDER BY sort_order, key",
+          ownerUserId,
+        )
+      : [];
     return rows.map((g) => {
       const a = byId.get(g.provider);
       const count =
-        this.db.get<{ c: number }>('SELECT count(*) c FROM llm_models WHERE group_key=?', g.key)?.c ?? 0;
+        this.db.get<{ c: number }>(
+          'SELECT count(*) c FROM llm_models WHERE group_key=? AND owner_user_id=?', g.key, g.owner_user_id,
+        )?.c ?? 0;
       return {
         key: g.key,
         label: g.label,
@@ -481,6 +515,7 @@ export class ModelsService implements OnModuleInit {
         provider: g.provider,
         plugin_id: g.plugin_id,
         workspace_id: g.workspace_id,
+        owner_type: g.owner_type,
         sort_order: g.sort_order,
         installed: a?.installed ?? false,
         enabled: a?.enabled ?? false,
@@ -502,25 +537,44 @@ export class ModelsService implements OnModuleInit {
    * enabledModelIds 传了的话 = 「只开放勾选的模型」：其余模型照样进组但 enabled=0
    * （之后可随时在本地引擎管理面板里再打开）；不传 = 全部开放（兼容旧调用）。
    */
-  async attachEngine(engineId: string, workspaceId = '', enabledModelIds?: string[] | null) {
-    const engine = await this.requireEngine(engineId);
-    const models = await this.listEngineModels(engine.id, engine.label);
-    const out = this.applyEngineModels(engine.id, engine.label, models, workspaceId || '', enabledModelIds);
-    return this.attachResult(`engine:${engine.id}`, workspaceId || '', out);
+  async attachEngine(engineId: string, workspaceId = '', enabledModelIds?: string[] | null, ownerUserId = '') {
+    if (!ownerUserId) throw new BadRequestException('桥接模型必须挂用户：请在用户端插件中心以本人账号接入');
+    const engine = await this.requireEngine(engineId, ownerUserId);
+    // WorkBuddy 与 CodeBuddy Code 是同一套 CLI 模型目录：首次接入时沿用 CodeBuddy
+    // 已配置的展示清单，避免同一批模型在选择器里以 18 个全量再刷一遍；之后各自独立开关。
+    if (engineId === 'workbuddy' && enabledModelIds == null) {
+      const shown = this.db.all<{ model_id: string }>(
+        "SELECT model_id FROM llm_models WHERE group_key='engine:codebuddy' AND owner_user_id=? AND enabled=1",
+        ownerUserId,
+      );
+      if (shown.length) enabledModelIds = shown.map((r) => r.model_id);
+    }
+    if (enabledModelIds == null) {
+      const pref = this.db.get<{ shown_model_ids: string }>(
+        'SELECT shown_model_ids FROM user_engine_prefs WHERE owner_user_id=? AND engine_id=?',
+        ownerUserId, engine.id,
+      );
+      if (pref) {
+        try { enabledModelIds = JSON.parse(pref.shown_model_ids || '[]'); } catch { enabledModelIds = null; }
+      }
+    }
+    const models = await this.listEngineModels(engine.id, engine.label, ownerUserId);
+    const out = this.applyEngineModels(engine.id, engine.label, models, '', enabledModelIds, ownerUserId);
+    return this.attachResult(`engine:${engine.id}`, '', out, ownerUserId);
   }
 
   /** 重新拉目录，增量同步一个已有分组 */
-  async syncGroup(key: string) {
-    const g = this.groupRow(key);
+  async syncGroup(key: string, ownerUserId = '') {
+    const g = this.groupRow(key, ownerUserId);
     if (!g) throw new NotFoundException(`分组不存在：${key}`);
-    const engine = await this.requireEngine(g.provider);
-    const models = await this.listEngineModels(engine.id, engine.label);
-    const out = this.applyEngineModels(engine.id, engine.label, models, g.workspace_id);
-    return this.attachResult(g.key, g.workspace_id, out);
+    const engine = await this.requireEngine(g.provider, ownerUserId);
+    const models = await this.listEngineModels(engine.id, engine.label, ownerUserId);
+    const out = this.applyEngineModels(engine.id, engine.label, models, g.workspace_id, null, ownerUserId);
+    return this.attachResult(g.key, g.workspace_id, out, ownerUserId);
   }
 
-  private async requireEngine(engineId: string) {
-    const agents = await detectBridgeAgents();
+  private async requireEngine(engineId: string, ownerUserId = '') {
+    const agents = await detectBridgeAgents(false, ownerUserId);
     const engine = agents.find((a) => a.id === engineId);
     if (!engine) throw new BadRequestException(`未知引擎：${engineId}`);
     if (!engine.installed) {
@@ -534,11 +588,11 @@ export class ModelsService implements OnModuleInit {
   }
 
   /** 拉引擎的模型目录；没有目录发现接口的引擎 → 一条「（默认模型）」（modelId=''） */
-  private async listEngineModels(engineId: string, label: string): Promise<DiscoveredModel[]> {
+  private async listEngineModels(engineId: string, label: string, ownerUserId = ''): Promise<DiscoveredModel[]> {
     const bridge = this.registry.adapterOf('bridge');
     let models: DiscoveredModel[] = [];
     try {
-      models = await bridge.listModels(this.engineProbeRow(engineId), undefined, true);
+      models = await bridge.listModels(this.engineProbeRow(engineId, ownerUserId), undefined, true);
     } catch (e) {
       throw new BadRequestException(`拉取 ${label} 模型目录失败：${(e as Error).message}`);
     }
@@ -558,6 +612,7 @@ export class ModelsService implements OnModuleInit {
     models: DiscoveredModel[],
     workspaceId: string,
     enabledModelIds?: string[] | null,
+    ownerUserId = '',
   ): { added: number; removed: number } {
     const groupKey = `engine:${engineId}`;
     const desired = new Map<string, { label: string; modelId: string; caps: Record<string, unknown> }>();
@@ -567,7 +622,8 @@ export class ModelsService implements OnModuleInit {
       // opencode 的模型 id 自带引擎前缀（opencode/xxx），展示时去掉避免重复
       const short = m.modelId.startsWith(`${engineId}/`) ? m.modelId.slice(engineId.length + 1) : m.modelId;
       desired.set(key, {
-        label: m.modelId ? `${label} · ${short}` : m.label || `${label}（默认模型）`,
+        // 模型名只写模型本身，不拼「引擎名 · 」前缀；供应商由分组/providerLabel 展示
+        label: m.modelId ? short : m.label || `${label}（默认模型）`,
         modelId: m.modelId,
         caps: {
           ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
@@ -580,9 +636,8 @@ export class ModelsService implements OnModuleInit {
     const out = this.db.tx(() => {
       const ts = now();
       const cur = this.db.get<{ id: string }>(
-        'SELECT id FROM llm_model_groups WHERE workspace_id=? AND key=?',
-        workspaceId,
-        groupKey,
+        "SELECT id FROM llm_model_groups WHERE owner_type='user' AND owner_user_id=? AND workspace_id=? AND key=?",
+        ownerUserId, workspaceId, groupKey,
       );
       if (cur) {
         // 标签跟随引擎展示名；组 key / provider / 创建时间不动
@@ -590,14 +645,15 @@ export class ModelsService implements OnModuleInit {
       } else {
         this.db.run(
           `INSERT INTO llm_model_groups
-           (id,key,label,source,provider,plugin_id,workspace_id,sort_order,created_at,updated_at)
-           VALUES (?,?,?,'local-engine',?,?,?,?,?,?)`,
+           (id,key,label,source,provider,plugin_id,workspace_id,owner_type,owner_user_id,sort_order,created_at,updated_at)
+           VALUES (?,?,?,'local-engine',?,?,?,'user',?,?,?,?)`,
           `g_${uid()}`,
           groupKey,
           label,
           engineId,
           LOCAL_ENGINE_PLUGIN_ID,
           workspaceId,
+          ownerUserId,
           100,
           ts,
           ts,
@@ -607,19 +663,25 @@ export class ModelsService implements OnModuleInit {
       let added = 0;
       let removed = 0;
       for (const [key, d] of desired) {
-        const exists = this.db.get<{ id: string }>(
-          'SELECT id FROM llm_models WHERE workspace_id=? AND key=?',
-          workspaceId,
-          key,
+        const exists = this.db.get<{ id: string; label: string; group_key: string }>(
+          "SELECT id,label,group_key FROM llm_models WHERE owner_type='user' AND owner_user_id=? AND workspace_id=? AND key=?",
+          ownerUserId, workspaceId, key,
         );
-        if (exists) continue; // 已存在（本组 / 手建 / 别组）：不动
+        if (exists) {
+          // 存量本组行去掉旧拼接的「引擎名 · 」前缀；其余字段（enabled 等）不动
+          const prefix = `${label} · `;
+          if (exists.group_key === groupKey && exists.label.startsWith(prefix)) {
+            this.db.run('UPDATE llm_models SET label=?, updated_at=? WHERE id=?', exists.label.slice(prefix.length), ts, exists.id);
+          }
+          continue;
+        }
         // 接入时只开放勾选的模型：没勾的照样进组但 enabled=0（之后可随时打开）
         const enabled = !enabledModelIds ? 1 : enabledModelIds.includes(d.modelId) ? 1 : 0;
         this.db.run(
           `INSERT INTO llm_models
            (id,key,label,mode,kind,provider,endpoint,model_id,secret_ref,capabilities,
-            credit_multiplier,enabled,fallback,workspace_id,sort_order,source,group_key,created_at,updated_at)
-           VALUES (?,?,?,'bridge','text',?,?,?,'',?,1,?,'none',?,?,?,?,?,?)`,
+            credit_multiplier,enabled,fallback,workspace_id,sort_order,source,group_key,owner_type,owner_user_id,instance_id,created_at,updated_at)
+           VALUES (?,?,?,'bridge','text',?,?,?,'',?,1,?,'none',?,?,?,?,?,'user',?,'',?,?)`,
           `m_${uid()}`,
           key,
           d.label,
@@ -632,6 +694,7 @@ export class ModelsService implements OnModuleInit {
           ENGINE_MODEL_SORT,
           ENGINE_GROUP_SOURCE,
           groupKey,
+          ownerUserId,
           ts,
           ts,
         );
@@ -639,9 +702,8 @@ export class ModelsService implements OnModuleInit {
       }
 
       const members = this.db.all<{ id: string; key: string }>(
-        'SELECT id,key FROM llm_models WHERE group_key=? AND workspace_id=?',
-        groupKey,
-        workspaceId,
+        'SELECT id,key FROM llm_models WHERE group_key=? AND workspace_id=? AND owner_user_id=?',
+        groupKey, workspaceId, ownerUserId,
       );
       for (const r of members) {
         if (desired.has(r.key)) continue;
@@ -658,64 +720,113 @@ export class ModelsService implements OnModuleInit {
   }
 
   /** 接入/同步后的统一返回：分组视图 + 增删计数 + 组内模型 */
-  private async attachResult(groupKey: string, workspaceId: string, out: { added: number; removed: number }) {
-    const group = (await this.groups(workspaceId)).find((g) => g.key === groupKey) ?? null;
+  private async attachResult(groupKey: string, workspaceId: string, out: { added: number; removed: number }, ownerUserId = '') {
+    const group = (await this.groups(workspaceId, ownerUserId)).find((g) => g.key === groupKey) ?? null;
     const models = this.db
       .all<LlmModelRow>(
-        'SELECT * FROM llm_models WHERE group_key=? AND workspace_id=? ORDER BY sort_order, key',
-        groupKey,
-        workspaceId,
+        'SELECT * FROM llm_models WHERE group_key=? AND workspace_id=? AND owner_user_id=? ORDER BY sort_order, key',
+        groupKey, workspaceId, ownerUserId,
       )
       .map((r) => this.toView(r));
     return { group, ...out, models };
   }
 
-  /**
-   * 移除分组：分组行 + 组内模型行一起删（整组一个动作，不做引用拦截）。
-   * 不静默改路由——悬空的 `route` 会按「模型已不存在」降级；key 稳定，重新接入同一引擎即自动恢复。
-   * affected_routes = 这些模型 key 当前被多少条路由引用（给确认框提示）。
-   */
-  removeGroup(key: string) {
-    const g = this.groupRow(key);
-    if (!g) throw new NotFoundException(`分组不存在：${key}`);
-    const rows = this.db.all<{ key: string }>('SELECT key FROM llm_models WHERE group_key=?', g.key);
-    let affected = 0;
-    if (rows.length) {
-      const ph = rows.map(() => '?').join(',');
-      affected =
-        this.db.get<{ c: number }>(
-          `SELECT count(*) c FROM llm_scene_routes WHERE model_key IN (${ph})`,
+  /** 断开预览：模型数 + 受影响路由清单（确认框预展示） */
+  detachPreview(key: string, ownerUserId = '') {
+    const g = this.groupRow(key, ownerUserId);
+    if (!g) return { exists: false, key, model_count: 0, affected_routes: [] as any[] };
+    const rows = this.db.all<{ key: string; label: string }>(
+      'SELECT key,label FROM llm_models WHERE group_key=? AND owner_user_id=?', g.key, g.owner_user_id,
+    );
+    const routes = rows.length
+      ? this.db.all<any>(
+          `SELECT workspace_id,surface,kind,model_key FROM llm_scene_routes WHERE model_key IN (${rows.map(() => '?').join(',')})`,
           ...rows.map((r) => r.key),
-        )?.c ?? 0;
-    }
+        )
+      : [];
+    return { exists: true, key: g.key, label: g.label, provider: g.provider, model_count: rows.length, affected_routes: routes };
+  }
+
+  /**
+   * 断开连接（整组级联删）：组行 + 组内全部模型同事务删，指向被删模型的路由同事务清理，
+   * 展示偏好存快照（clearPrefs 时连快照删）。幂等：已断开返回 already_deleted。
+   * 只删本人的组；WorkBuddy 与 CodeBuddy 两组独立，互不影响，不卸载本机 CLI。
+   */
+  detachGroup(key: string, ownerUserId = '', opts: { clearPrefs?: boolean } = {}) {
+    const g = this.groupRow(key, ownerUserId);
+    if (!g) return { deleted: key, already_deleted: true, removed_models: 0, affected_routes: 0, routes: [] as any[] };
+    const rows = this.db.all<{ id: string; key: string; model_id: string; enabled: number }>(
+      'SELECT id,key,model_id,enabled FROM llm_models WHERE group_key=? AND owner_user_id=?', g.key, g.owner_user_id,
+    );
+    const routes = rows.length
+      ? this.db.all<any>(
+          `SELECT workspace_id,surface,kind,model_key FROM llm_scene_routes WHERE model_key IN (${rows.map(() => '?').join(',')})`,
+          ...rows.map((r) => r.key),
+        )
+      : [];
     this.db.tx(() => {
-      this.db.run('DELETE FROM llm_models WHERE group_key=?', g.key);
+      if (opts.clearPrefs) {
+        this.db.run('DELETE FROM user_engine_prefs WHERE owner_user_id=? AND engine_id=?', g.owner_user_id, g.provider);
+      } else {
+        const shown = rows.filter((r) => r.enabled).map((r) => r.model_id);
+        this.db.run(
+          `INSERT INTO user_engine_prefs(owner_user_id,engine_id,shown_model_ids,updated_at) VALUES (?,?,?,?)
+           ON CONFLICT(owner_user_id,engine_id) DO UPDATE SET shown_model_ids=excluded.shown_model_ids, updated_at=excluded.updated_at`,
+          g.owner_user_id, g.provider, JSON.stringify(shown), now(),
+        );
+      }
+      if (rows.length) {
+        this.db.run(
+          `DELETE FROM llm_scene_routes WHERE model_key IN (${rows.map(() => '?').join(',')})`,
+          ...rows.map((r) => r.key),
+        );
+      }
+      this.db.run('DELETE FROM llm_models WHERE group_key=? AND owner_user_id=?', g.key, g.owner_user_id);
       this.db.run('DELETE FROM llm_model_groups WHERE id=?', g.id);
     });
-    this.logger.log(`移除引擎分组 ${g.key}：${rows.length} 个模型，${affected} 条路由将降级`);
-    return { deleted: g.key, removed_models: rows.length, affected_routes: affected };
+    this.logger.log(`断开引擎分组 ${g.key}（owner 隔离）：${rows.length} 个模型，清理路由 ${routes.length} 条`);
+    return { deleted: g.key, already_deleted: false, removed_models: rows.length, affected_routes: routes.length, routes };
   }
 
-  /** 本地 agent 模式关闭（插件停用/卸载）时：删掉该插件建的引擎分组（含组内模型） */
-  removeGroupsByPlugin(pluginId: string) {
-    const groups = this.db.all<{ key: string }>('SELECT key FROM llm_model_groups WHERE plugin_id=?', pluginId);
+  /** 旧后台移除分组入口：用户组一律 404（后台不管用户资产）；仅平台组可删 */
+  removeGroup(key: string, ownerUserId = '') {
+    if (ownerUserId) return this.detachGroup(key, ownerUserId);
+    const g = this.db.get<LlmModelGroupRow>(
+      "SELECT * FROM llm_model_groups WHERE key=? AND owner_type='platform' LIMIT 1", key,
+    );
+    if (!g) throw new NotFoundException(`分组不存在：${key}`);
+    return this.detachGroup(key, g.owner_user_id);
+  }
+
+  /** 断开全部（插件卡独立危险动作）：逐组断开本人的组；停用插件不走这里 */
+  removeGroupsByPlugin(pluginId: string, ownerUserId = '') {
+    const groups = this.db.all<{ key: string }>(
+      'SELECT key FROM llm_model_groups WHERE plugin_id=? AND owner_user_id=?', pluginId, ownerUserId,
+    );
     let removedModels = 0;
+    let affectedRoutes = 0;
     for (const g of groups) {
-      try {
-        removedModels += this.removeGroup(g.key).removed_models;
-      } catch (e) {
-        this.logger.warn(`按插件移除分组 ${g.key} 失败：${(e as Error).message}`);
-      }
+      const r = this.detachGroup(g.key, ownerUserId);
+      removedModels += r.removed_models;
+      affectedRoutes += r.affected_routes;
     }
-    return { removed_groups: groups.length, removed_models: removedModels };
+    return { removed_groups: groups.length, removed_models: removedModels, affected_routes: affectedRoutes };
   }
 
-  private groupRow(key: string): LlmModelGroupRow | undefined {
-    return this.db.get<LlmModelGroupRow>('SELECT * FROM llm_model_groups WHERE key=? LIMIT 1', key);
+  private groupRow(key: string, ownerUserId = ''): LlmModelGroupRow | undefined {
+    if (ownerUserId) {
+      return this.db.get<LlmModelGroupRow>(
+        "SELECT * FROM llm_model_groups WHERE key=? AND owner_type='user' AND owner_user_id=? LIMIT 1",
+        key, ownerUserId,
+      );
+    }
+    return this.db.get<LlmModelGroupRow>(
+      "SELECT * FROM llm_model_groups WHERE key=? AND owner_type='platform' LIMIT 1", key,
+    );
   }
 
-  /** 给 BridgeAdapter.listModels 用的临时行：只用到 provider / endpoint（引擎 id） */
-  private engineProbeRow(engineId: string): LlmModelRow {
+  /** 给 BridgeAdapter.listModels 用的临时行 */
+  private engineProbeRow(engineId: string, ownerUserId = ''): LlmModelRow {
     const ts = new Date(0).toISOString();
     return {
       id: `__engine__${engineId}`,
@@ -735,9 +846,268 @@ export class ModelsService implements OnModuleInit {
       sort_order: 0,
       source: 'engine-probe',
       group_key: '',
+      owner_type: 'user',
+      owner_user_id: ownerUserId,
+      instance_id: '',
       created_at: ts,
       updated_at: ts,
     };
+  }
+
+  /* ------------------------------ 我的模型（供应商卡） ------------------------------ */
+
+  /** API 地址校验：https 强制（回环 http 例外）；内网/元数据地址拒绝（SSRF 前置） */
+  assertSafeEndpoint(raw: string): string {
+    const endpoint = String(raw ?? '').trim().replace(/\/+$/, '');
+    if (!endpoint) throw new BadRequestException('API 地址不能为空');
+    let u: URL;
+    try { u = new URL(endpoint); } catch { throw new BadRequestException('API 地址格式不正确'); }
+    const host = u.hostname.toLowerCase();
+    const loopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    if (u.protocol !== 'https:' && !(loopback && u.protocol === 'http:')) {
+      throw new BadRequestException('API 地址必须使用 https（本地回环地址可用 http）');
+    }
+    const privateHost =
+      /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^169\.254\./.test(host) || host === 'metadata.google.internal' || host.endsWith('.local') ||
+      /^0\./.test(host) || host === '100.100.100.200';
+    if (privateHost && !loopback) throw new BadRequestException('API 地址不能指向内网/元数据地址');
+    return endpoint;
+  }
+
+  private clampAdvanced(body: any, prev: any = {}) {
+    const a = { ...prev, ...(body?.advanced ?? {}) };
+    const timeout = Math.min(300000, Math.max(5000, Number(a.timeout_ms ?? 60000) || 60000));
+    const retries = Math.min(5, Math.max(0, Math.floor(Number(a.max_retries ?? 2) || 0)));
+    return {
+      timeout_ms: timeout,
+      max_retries: retries,
+      retry_backoff: a.retry_backoff === 'fixed' ? 'fixed' : 'exponential',
+      fallback: a.fallback === 'builtin' ? 'builtin' : 'none',
+    };
+  }
+
+  private instanceRow(id: string, ownerUserId: string) {
+    const row = this.db.get<any>(
+      "SELECT * FROM llm_provider_instances WHERE id=? AND owner_type='user' AND owner_user_id=?",
+      id, ownerUserId,
+    );
+    if (!row) throw new NotFoundException(`供应商不存在：${id}`);
+    return row;
+  }
+
+  private instanceView(row: any) {
+    const models = this.db
+      .all<LlmModelRow>('SELECT * FROM llm_models WHERE instance_id=? AND owner_user_id=? ORDER BY sort_order, key', row.id, row.owner_user_id)
+      .map((r) => this.toView(r));
+    let advanced: any = {};
+    try { advanced = JSON.parse(row.advanced_json || '{}'); } catch { /* ignore */ }
+    return {
+      id: row.id, kind: row.kind, template_slug: row.template_slug, name: row.name, icon: row.icon,
+      endpoint: row.endpoint, status: row.status, advanced,
+      secret_hint: row.secret_ref ? this.secrets.hint(row.secret_ref) : '',
+      models, model_count: models.length,
+      created_at: row.created_at, updated_at: row.updated_at,
+    };
+  }
+
+  /** 我的模型三区：BYOK 卡 + 桥接卡 + 平台只读 */
+  async myInstances(ownerUserId: string) {
+    const byok = this.db
+      .all<any>("SELECT * FROM llm_provider_instances WHERE owner_type='user' AND owner_user_id=? AND kind='byok' ORDER BY sort_order, created_at", ownerUserId)
+      .map((r) => this.instanceView(r));
+    const groups = await this.groups('', ownerUserId);
+    const bridge = groups.map((g) => {
+      const models = this.db
+        .all<LlmModelRow>('SELECT * FROM llm_models WHERE group_key=? AND owner_user_id=? ORDER BY sort_order, key', g.key, ownerUserId)
+        .map((r) => this.toView(r));
+      return { ...g, kind: 'local_engine' as const, models, shown_count: models.filter((m) => m.enabled).length };
+    });
+    return { byok, bridge, platform: this.platformList(), aggregate: this.aggregateStats() };
+  }
+
+  private normalizeInstanceModels(body: any) {
+    const list = Array.isArray(body?.models) ? body.models : [];
+    const seen = new Set<string>();
+    const out: Array<{ model_id: string; label: string; kinds: string; enabled: boolean }> = [];
+    for (const m of list) {
+      const modelId = String(m?.model_id ?? m?.modelId ?? '').trim();
+      if (!modelId) throw new BadRequestException('模型 model_id 不能为空');
+      if (seen.has(modelId)) throw new BadRequestException(`模型重复：${modelId}`);
+      seen.add(modelId);
+      out.push({
+        model_id: modelId,
+        label: String(m?.label ?? modelId).trim() || modelId,
+        kinds: this.kindsFromBody(m, ['text']),
+        enabled: m?.enabled !== false,
+      });
+    }
+    return out;
+  }
+
+  createMyInstance(ownerUserId: string, body: any) {
+    this.assertByokEnabled();
+    const name = String(body?.name ?? '').trim();
+    if (!name) throw new BadRequestException('供应商名称不能为空');
+    const endpoint = this.assertSafeEndpoint(body?.endpoint ?? '');
+    const apiKey = String(body?.api_key ?? '').trim();
+    if (!apiKey) throw new BadRequestException('API 密钥不能为空');
+    if (!this.secrets.available) throw new BadRequestException('密钥加密不可用，拒绝明文存储');
+    const models = this.normalizeInstanceModels(body);
+    const advanced = this.clampAdvanced(body);
+    const id = `inst_${uid()}`;
+    const secretRef = this.secrets.put(apiKey);
+    try {
+      this.db.tx(() => {
+        const ts = now();
+        this.db.run(
+          `INSERT INTO llm_provider_instances
+           (id,owner_type,owner_user_id,workspace_id,kind,template_slug,name,icon,endpoint,secret_ref,advanced_json,status,sort_order,created_at,updated_at)
+           VALUES (?,'user',?,'','byok',?,?,?,?,?,?, 'enabled',100,?,?)`,
+          id, ownerUserId, String(body?.template_slug ?? body?.provider ?? 'custom'),
+          name, String(body?.icon ?? ''), endpoint, secretRef, JSON.stringify(advanced), ts, ts,
+        );
+        for (const m of models) this.insertInstanceModel(id, ownerUserId, endpoint, secretRef, advanced, m, body);
+      });
+    } catch (e) {
+      this.secrets.drop(secretRef);
+      throw e;
+    }
+    return this.instanceView(this.instanceRow(id, ownerUserId));
+  }
+
+  private insertInstanceModel(instId: string, ownerUserId: string, endpoint: string, secretRef: string, advanced: any, m: any, body: any) {
+    const ts = now();
+    this.db.run(
+      `INSERT INTO llm_models
+       (id,key,label,mode,kind,provider,endpoint,model_id,secret_ref,capabilities,
+        credit_multiplier,enabled,fallback,workspace_id,sort_order,source,group_key,owner_type,owner_user_id,instance_id,created_at,updated_at)
+       VALUES (?,?,?,'byok',?,?,?,?,?,'{}',1,?,?,'',200,'byok-instance','','user',?,?,?,?)`,
+      `m_${uid()}`, `byok:${instId}:${m.model_id}`, m.label, m.kinds,
+      String(body?.template_slug ?? body?.provider ?? 'custom'), endpoint, m.model_id, secretRef,
+      m.enabled ? 1 : 0, advanced.fallback === 'builtin' ? 'builtin' : 'none',
+      ownerUserId, instId, ts, ts,
+    );
+  }
+
+  updateMyInstance(ownerUserId: string, id: string, body: any) {
+    const cur = this.instanceRow(id, ownerUserId);
+    const name = body?.name !== undefined ? String(body.name).trim() || cur.name : cur.name;
+    const endpoint = body?.endpoint !== undefined ? this.assertSafeEndpoint(body.endpoint) : cur.endpoint;
+    let prevAdvanced: any = {};
+    try { prevAdvanced = JSON.parse(cur.advanced_json || '{}'); } catch { /* ignore */ }
+    const advanced = this.clampAdvanced(body, prevAdvanced);
+    const models = body?.models !== undefined ? this.normalizeInstanceModels(body) : null;
+    let secretRef = cur.secret_ref;
+    let oldSecret = '';
+    const apiKey = String(body?.api_key ?? '').trim();
+    if (apiKey) {
+      if (!this.secrets.available) throw new BadRequestException('密钥加密不可用，拒绝明文存储');
+      oldSecret = secretRef;
+      secretRef = this.secrets.put(apiKey);
+    }
+    try {
+      this.db.tx(() => {
+        const ts = now();
+        this.db.run(
+          `UPDATE llm_provider_instances SET name=?,template_slug=?,icon=?,endpoint=?,secret_ref=?,advanced_json=?,status=?,updated_at=? WHERE id=?`,
+          name,
+          body?.template_slug !== undefined ? String(body.template_slug) : cur.template_slug,
+          body?.icon !== undefined ? String(body.icon) : cur.icon,
+          endpoint, secretRef, JSON.stringify(advanced),
+          body?.status === 'disabled' ? 'disabled' : 'enabled', ts, id,
+        );
+        if (models) {
+          const existing = this.db.all<LlmModelRow>('SELECT * FROM llm_models WHERE instance_id=? AND owner_user_id=?', id, ownerUserId);
+          const keep = new Set(models.map((m) => m.model_id));
+          const removedKeys = existing.filter((r) => !keep.has(r.model_id)).map((r) => r.key);
+          if (removedKeys.length) {
+            this.db.run(`DELETE FROM llm_scene_routes WHERE model_key IN (${removedKeys.map(() => '?').join(',')})`, ...removedKeys);
+          }
+          this.db.run('DELETE FROM llm_models WHERE instance_id=? AND owner_user_id=?', id, ownerUserId);
+          for (const m of models) this.insertInstanceModel(id, ownerUserId, endpoint, secretRef, advanced, m, { ...body, template_slug: body?.template_slug ?? cur.template_slug });
+        } else {
+          this.db.run('UPDATE llm_models SET endpoint=?,secret_ref=?,fallback=?,updated_at=? WHERE instance_id=? AND owner_user_id=?',
+            endpoint, secretRef, advanced.fallback === 'builtin' ? 'builtin' : 'none', ts, id, ownerUserId);
+        }
+      });
+    } catch (e) {
+      if (apiKey && secretRef !== cur.secret_ref) this.secrets.drop(secretRef);
+      throw e;
+    }
+    if (oldSecret && oldSecret !== secretRef) this.secrets.drop(oldSecret);
+    return this.instanceView(this.instanceRow(id, ownerUserId));
+  }
+
+  myInstanceDeletePreview(ownerUserId: string, id: string) {
+    const cur = this.instanceRow(id, ownerUserId);
+    const rows = this.db.all<{ key: string }>('SELECT key FROM llm_models WHERE instance_id=? AND owner_user_id=?', id, ownerUserId);
+    const routes = rows.length
+      ? this.db.all<any>(`SELECT workspace_id,surface,kind,model_key FROM llm_scene_routes WHERE model_key IN (${rows.map(() => '?').join(',')})`, ...rows.map((r) => r.key))
+      : [];
+    return { id, name: cur.name, model_count: rows.length, affected_routes: routes, secret_destroyed: !!cur.secret_ref };
+  }
+
+  /** 删除供应商：实例+模型+密钥级联，幂等 */
+  deleteMyInstance(ownerUserId: string, id: string) {
+    const cur = this.db.get<any>(
+      "SELECT * FROM llm_provider_instances WHERE id=? AND owner_type='user' AND owner_user_id=?", id, ownerUserId,
+    );
+    if (!cur) return { deleted: id, already_deleted: true, removed_models: 0, affected_routes: 0 };
+    const preview = this.myInstanceDeletePreview(ownerUserId, id);
+    const secretRef = cur.secret_ref;
+    this.db.tx(() => {
+      const rows = this.db.all<{ key: string }>('SELECT key FROM llm_models WHERE instance_id=? AND owner_user_id=?', id, ownerUserId);
+      if (rows.length) {
+        this.db.run(`DELETE FROM llm_scene_routes WHERE model_key IN (${rows.map(() => '?').join(',')})`, ...rows.map((r) => r.key));
+      }
+      this.db.run('DELETE FROM llm_models WHERE instance_id=? AND owner_user_id=?', id, ownerUserId);
+      this.db.run('DELETE FROM llm_provider_instances WHERE id=?', id);
+    });
+    if (secretRef) this.secrets.drop(secretRef);
+    return { deleted: id, already_deleted: false, removed_models: preview.model_count, affected_routes: preview.affected_routes.length, routes: preview.affected_routes };
+  }
+
+  /** 获取可用模型：新密钥临时存放用完即删；或用已存实例密钥（不出服务端） */
+  async discoverMy(ownerUserId: string, body: any) {
+    const endpoint = this.assertSafeEndpoint(body?.endpoint ?? '');
+    let secretRef = '';
+    let temp = false;
+    const apiKey = String(body?.api_key ?? '').trim();
+    if (apiKey) { secretRef = this.stashSecret(apiKey); temp = true; }
+    else if (body?.instance_id) secretRef = this.instanceRow(String(body.instance_id), ownerUserId).secret_ref;
+    else throw new BadRequestException('请填写 API 密钥或选择已有供应商');
+    const fake: LlmModelRow = {
+      id: '__discover__', key: '__discover__', label: 'discover', mode: 'byok', kind: 'text',
+      provider: String(body?.template_slug ?? body?.provider ?? 'custom'), endpoint, model_id: '',
+      secret_ref: secretRef, capabilities: '{}', credit_multiplier: 1, enabled: 1, fallback: 'none',
+      workspace_id: '', sort_order: 0, source: 'discover', group_key: '',
+      owner_type: 'user', owner_user_id: ownerUserId, instance_id: '', created_at: '', updated_at: '',
+    };
+    try {
+      const models = await this.registry.adapterOf('byok').listModels(fake);
+      return { models };
+    } catch (e) {
+      return { models: [], error: (e as Error).message };
+    } finally {
+      if (temp) this.dropSecret(secretRef);
+    }
+  }
+
+  async probeMyInstance(ownerUserId: string, id: string) {
+    const cur = this.instanceRow(id, ownerUserId);
+    this.assertSafeEndpoint(cur.endpoint);
+    const first = this.db.get<LlmModelRow>('SELECT * FROM llm_models WHERE instance_id=? AND owner_user_id=? LIMIT 1', id, ownerUserId);
+    const row: LlmModelRow = first ?? {
+      id: '__probe__', key: '__probe__', label: cur.name, mode: 'byok', kind: 'text',
+      provider: cur.template_slug, endpoint: cur.endpoint, model_id: '', secret_ref: cur.secret_ref,
+      capabilities: '{}', credit_multiplier: 1, enabled: 1, fallback: 'none', workspace_id: '',
+      sort_order: 0, source: 'probe', group_key: '', owner_type: 'user', owner_user_id: ownerUserId,
+      instance_id: id, created_at: '', updated_at: '',
+    };
+    const probe = await this.registry.adapterOf('byok').probe(row);
+    this.db.run('UPDATE llm_provider_instances SET status=?,updated_at=? WHERE id=?', probe.ok ? 'enabled' : cur.status, now(), id);
+    return { probe };
   }
 
   /* ------------------------------ 场景路由 ------------------------------ */
@@ -783,6 +1153,9 @@ export class ModelsService implements OnModuleInit {
       }
       if (row.mode === 'bridge' && !ROUTE_KEY_SPEC[surface].allowsBridge) {
         throw new BadRequestException(`${ROUTE_KEY_SPEC[surface].label}不允许走本地 CLI（冷启动慢）`);
+      }
+      if (!workspaceId && row.owner_type === 'user') {
+        throw new BadRequestException('平台默认路由不能指向用户模型（桥接/BYOK 只属本人）');
       }
     }
     if (!modelKey) {

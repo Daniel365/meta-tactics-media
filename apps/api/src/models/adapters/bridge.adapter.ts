@@ -58,12 +58,13 @@ export class BridgeAdapter implements ModelAdapter {
     if (!force && hit && Date.now() - hit.at < this.catalogTtlMs) return hit.models;
 
     const { name } = this.bin(m);
-    if (isEngineDisabled(name)) throw new Error(`引擎 ${name} 已在本地桥接中禁用，请先启用开关`);
+    if (isEngineDisabled(name, (m as any).owner_user_id || '')) throw new Error(`引擎 ${name} 已在本地桥接中禁用，请先启用开关`);
     let models: DiscoveredModel[] = [];
     if (name === 'opencode') models = await this.opencodeModels(m, signal);
     else if (name === 'codex') models = this.codexModels();
     else if (name === 'pi') models = await this.piModels(m, signal);
-    else if (name === 'codebuddy') models = await this.codebuddyModels(m, signal);
+    // WorkBuddy 桌面应用没有模型目录接口，目录与调用都走同账号的 codebuddy CLI
+    else if (name === 'codebuddy' || name === 'workbuddy') models = await this.codebuddyModels(m, signal);
 
     this.cache.set(key, { at: Date.now(), models });
     return models;
@@ -159,7 +160,7 @@ export class BridgeAdapter implements ModelAdapter {
 
   async chat(m: LlmModelRow, req: ChatRequest): Promise<ChatResult> {
     const { name, path } = this.bin(m);
-    if (isEngineDisabled(name)) throw new Error(`引擎 ${name} 已在本地桥接中禁用，请先启用开关`);
+    if (isEngineDisabled(name, (m as any).owner_user_id || '')) throw new Error(`引擎 ${name} 已在本地桥接中禁用，请先启用开关`);
     const modelId = m.model_id || '';
     const full = `${req.system}\n\n---\n\n${req.prompt}`;
     const timeoutMs = req.timeoutMs ?? runtimeConfigNumber('model.codex_timeout_ms', 90_000);
@@ -253,7 +254,8 @@ export class BridgeAdapter implements ModelAdapter {
   async probe(m: LlmModelRow): Promise<ProbeResult> {
     const started = Date.now();
     const { name, path } = this.bin(m);
-    const bin = path || name;
+    // workbuddy 没有同名 CLI，探测的是它接入模型用的 codebuddy
+    const bin = path || (name === 'workbuddy' ? 'codebuddy' : name);
     const version = await this.exec(bin, ['--version'], 3000);
     if (!version) {
       return { ok: false, latencyMs: Date.now() - started, detail: `未发现可执行 ${bin}（或 --version 失败）` };

@@ -30,12 +30,15 @@ export interface LlmModelRow {
    * 'builtin' = 回落到内置通道。仅 bridge 模式有意义。
    */
   fallback: 'none' | 'builtin';
-  /** '' = 全局共享；非空 = 仅该工作台可见 */
+  /** 平台行 ''=全站；用户行 ''=仅本人，非空=共享给该工作台（所有权仍属 owner） */
   workspace_id: string;
   sort_order: number;
   source: string;
   /** 所属模型分组（llm_model_groups.key）；'' = 未分组（预置 / 手建 / BYOK） */
   group_key: string;
+  owner_type: 'platform' | 'user';
+  owner_user_id: string;
+  instance_id: string;
   created_at: string;
   updated_at: string;
 }
@@ -53,6 +56,8 @@ export interface LlmModelGroupRow {
   /** 由哪个插件产生（本地 agent 模式关闭时按它删组）：'local-agent-bridge' */
   plugin_id: string;
   workspace_id: string;
+  owner_type: 'platform' | 'user';
+  owner_user_id: string;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -66,6 +71,7 @@ export interface LlmModelGroupView {
   provider: string;
   plugin_id: string;
   workspace_id: string;
+  owner_type?: 'platform' | 'user';
   sort_order: number;
   installed: boolean;
   /** 是否启用（false = 已安装但被用户在本地桥接里手动禁用） */
@@ -101,6 +107,8 @@ export interface LlmModelView {
   capabilities: Record<string, unknown>;
   credit_multiplier: number;
   enabled: boolean;
+  /** 本地引擎分组模型：引擎整体开关（插件中心）是否启用；false = 引擎已停用，不进模型选择（enabled 是单模型展示开关，两者独立） */
+  engine_enabled?: boolean;
   fallback: 'none' | 'builtin';
   workspace_id: string;
   sort_order: number;
@@ -108,6 +116,8 @@ export interface LlmModelView {
   builtin: boolean;
   /** 所属分组 key（来自本地引擎的模型）；'' = 未分组 */
   group_key: string;
+  owner_type: 'platform' | 'user';
+  instance_id: string;
   /** byok 才有：密钥末四位 */
   secret_hint?: string;
   created_at: string;

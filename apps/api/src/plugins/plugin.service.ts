@@ -9,6 +9,7 @@ import {
   getBridgeInstallJob,
   LOCAL_ENGINE_PLUGIN_ID,
   setDisabledEngines,
+  setAllDisabledEngines,
   startBridgeAgentInstall,
   type BridgeAgentStatus,
 } from './local-engines';
@@ -232,11 +233,20 @@ export class PluginService implements OnModuleInit {
     )`);
     // 本地引擎的手动启停状态（已安装但不想用的引擎）：只影响桥接清单/模型接入，不卸载程序
     this.db.run(`CREATE TABLE IF NOT EXISTS plugin_engine_state (
+      owner_user_id TEXT NOT NULL DEFAULT '',
       plugin_id TEXT NOT NULL,
       engine_id TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT,
-      PRIMARY KEY (plugin_id, engine_id)
+      PRIMARY KEY (owner_user_id, plugin_id, engine_id)
+    )`);
+    this.db.run(`CREATE TABLE IF NOT EXISTS plugin_user_state (
+      owner_user_id TEXT NOT NULL,
+      plugin_id TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      config TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT,
+      PRIMARY KEY (owner_user_id, plugin_id)
     )`);
     this.loadEngineState();
     this.scan();
@@ -297,8 +307,29 @@ export class PluginService implements OnModuleInit {
     return this.recent.filter((e) => e.pluginId === id || (e.pluginId === '*' && e.kind === 'scan'));
   }
 
-  private row(id: string) {
+  private row(id: string, ownerUserId = '') {
+    if (ownerUserId) {
+      const mine = this.db.get<any>(
+        'SELECT plugin_id AS id, enabled, config, updated_at FROM plugin_user_state WHERE owner_user_id=? AND plugin_id=?',
+        ownerUserId, id,
+      );
+      if (mine) return mine;
+      // 本人尚无接入状态：默认开启、空配置（不继承全局，避免串号）
+      return { id, enabled: 1, config: '{}', installed_at: null, updated_at: null };
+    }
     return this.db.get<any>('SELECT * FROM plugins WHERE id = ?', id);
+  }
+
+  private upsertUserState(ownerUserId: string, id: string, patch: { enabled?: boolean; config?: Record<string, any> }) {
+    const cur = this.row(id, ownerUserId);
+    this.db.run(
+      `INSERT INTO plugin_user_state(owner_user_id,plugin_id,enabled,config,updated_at) VALUES (?,?,?,?,?)
+       ON CONFLICT(owner_user_id,plugin_id) DO UPDATE SET enabled=excluded.enabled, config=excluded.config, updated_at=excluded.updated_at`,
+      ownerUserId, id,
+      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (cur?.enabled ?? 1),
+      JSON.stringify(patch.config ?? this.parse(cur?.config)),
+      now(),
+    );
   }
 
   private parse(v: any) {
@@ -310,10 +341,10 @@ export class PluginService implements OnModuleInit {
   }
 
   /** select 的候选选项：静态 manifest.options，或按 optionsFrom 动态生成 */
-  private async resolveOptions(s: PluginSetting): Promise<PluginSettingOption[]> {
+  private async resolveOptions(s: PluginSetting, ownerUserId = ''): Promise<PluginSettingOption[]> {
     if (s.optionsFrom === 'installed-engines') {
       // 和「桥接与探测」的已安装引擎同一份检测：只列装了的、已启用的、且已接入非交互调用（chat）的引擎
-      const engines = await detectBridgeAgents();
+      const engines = await detectBridgeAgents(false, ownerUserId);
       return engines
         .filter((e) => e.installed && e.enabled && e.chat)
         .map((e) => ({ value: e.id, label: `${e.label}（${e.id}）` }));
@@ -328,6 +359,7 @@ export class PluginService implements OnModuleInit {
   private async resolveSettings(
     settings: PluginSetting[],
     config: Record<string, any>,
+    ownerUserId = '',
   ): Promise<PluginSetting[]> {
     const out: PluginSetting[] = [];
     for (const s of settings) {
@@ -335,7 +367,7 @@ export class PluginService implements OnModuleInit {
         out.push(s);
         continue;
       }
-      const options = await this.resolveOptions(s);
+      const options = await this.resolveOptions(s, ownerUserId);
       const cur = String(config?.[s.key] ?? s.default ?? '').trim();
       if (cur && !options.some((o) => o.value === cur)) {
         options.push({ value: cur, label: `${cur}（未安装）` });
@@ -345,26 +377,26 @@ export class PluginService implements OnModuleInit {
     return out;
   }
 
-  private async decorate(m: PluginManifest) {
-    const r = this.row(m.id);
+  private async decorate(m: PluginManifest, ownerUserId = '') {
+    const r = this.row(m.id, ownerUserId);
     const config = this.parse(r?.config);
     return {
       ...m,
-      settings: m.settings ? await this.resolveSettings(m.settings, config) : m.settings,
+      settings: m.settings ? await this.resolveSettings(m.settings, config, ownerUserId) : m.settings,
       enabled: r ? !!r.enabled : true,
       config,
       installed_at: r?.installed_at ?? null,
     };
   }
 
-  async list() {
-    return Promise.all(Array.from(this.manifests.values()).map((m) => this.decorate(m)));
+  async list(ownerUserId = '') {
+    return Promise.all(Array.from(this.manifests.values()).map((m) => this.decorate(m, ownerUserId)));
   }
 
-  async detail(id: string) {
+  async detail(id: string, ownerUserId = '') {
     const m = this.manifests.get(id);
     if (!m) return null;
-    return this.decorate(m);
+    return this.decorate(m, ownerUserId);
   }
 
   /** 侧栏聚合：只返回启用插件的 slot。全局路由，不带 workspace id。 */
@@ -383,23 +415,20 @@ export class PluginService implements OnModuleInit {
     return out.sort((a, b) => a.order - b.order);
   }
 
-  async toggle(id: string, enabled: boolean) {
+  async toggle(id: string, enabled: boolean, ownerUserId = '') {
     if (!this.manifests.has(id)) return null;
-    this.db.run('UPDATE plugins SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, now(), id);
-    this.record({ kind: 'toggle', pluginId: id, ok: true, detail: enabled ? '已启用' : '已停用' });
-    return this.decorate(this.manifests.get(id)!);
+    if (ownerUserId) this.upsertUserState(ownerUserId, id, { enabled });
+    else this.db.run('UPDATE plugins SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, now(), id);
+    this.record({ kind: 'toggle', pluginId: id, ok: true, detail: enabled ? '已启用' : '已停用（真停用，不删模型组）' });
+    return this.decorate(this.manifests.get(id)!, ownerUserId);
   }
 
-  async saveConfig(id: string, config: Record<string, any>) {
+  async saveConfig(id: string, config: Record<string, any>, ownerUserId = '') {
     if (!this.manifests.has(id)) return null;
-    this.db.run(
-      'UPDATE plugins SET config = ?, updated_at = ? WHERE id = ?',
-      JSON.stringify(config ?? {}),
-      now(),
-      id,
-    );
+    if (ownerUserId) this.upsertUserState(ownerUserId, id, { config: config ?? {} });
+    else this.db.run('UPDATE plugins SET config = ?, updated_at = ? WHERE id = ?', JSON.stringify(config ?? {}), now(), id);
     this.record({ kind: 'settings', pluginId: id, ok: true, detail: '配置已保存' });
-    return this.decorate(this.manifests.get(id)!);
+    return this.decorate(this.manifests.get(id)!, ownerUserId);
   }
 
   /**
@@ -409,11 +438,11 @@ export class PluginService implements OnModuleInit {
    * - required 且缺失 → 记 error 并保留旧值。
    * 未声明 settings 的插件等价于 saveConfig 空对象。
    */
-  async saveSettings(id: string, values: Record<string, any>) {
+  async saveSettings(id: string, values: Record<string, any>, ownerUserId = '') {
     const m = this.manifests.get(id);
     if (!m) return { plugin: null, errors: [{ key: '*', message: '插件不存在' }] };
     const schema = m.settings ?? [];
-    const prev = this.parse(this.row(id)?.config);
+    const prev = this.parse(this.row(id, ownerUserId)?.config);
     const errors: Array<{ key: string; message: string }> = [];
     const next: Record<string, any> = { ...prev };
 
@@ -451,7 +480,7 @@ export class PluginService implements OnModuleInit {
         }
         next[s.key] = n;
       } else if (kind === 'select') {
-        const allowed = (await this.resolveOptions(s)).map((o) => o.value);
+        const allowed = (await this.resolveOptions(s, ownerUserId)).map((o) => o.value);
         const val = String(raw);
         // 动态候选（optionsFrom）里，当前已保存的旧值也算合法：引擎暂时没装时别把整张表单卡死
         const keep = s.optionsFrom ? String(prev?.[s.key] ?? '') : '';
@@ -486,10 +515,10 @@ export class PluginService implements OnModuleInit {
         ok: false,
         detail: `校验失败: ${errors.map((e) => e.message).join('；')}`,
       });
-      return { plugin: await this.decorate(m), errors };
+      return { plugin: await this.decorate(m, ownerUserId), errors };
     }
 
-    const plugin = await this.saveConfig(id, next);
+    const plugin = await this.saveConfig(id, next, ownerUserId);
     return { plugin, errors: [] as Array<{ key: string; message: string }> };
   }
 
@@ -504,24 +533,72 @@ export class PluginService implements OnModuleInit {
    * 只有声明本地桥接能力（local.agent / offline）的插件才有引擎；其它插件返回 []。
    * 检测与 `models/bridge-agents` 是同一份实现（plugins/local-engines.ts，PATH 扫描 + 15s 缓存）。
    */
-  async engines(id: string, force = false): Promise<BridgeAgentStatus[] | null> {
+  async engines(id: string, force = false, ownerUserId = '') {
     const m = this.manifests.get(id);
     if (!m) return null;
     if (!needBridge(m)) return [];
-    return detectBridgeAgents(force);
+    const list = await detectBridgeAgents(force, ownerUserId);
+    // 附带每个引擎已接入分组的模型清单 + 展示开关（llm_models.enabled）：
+    // 插件中心行内展开直接配置哪些模型展示；关掉的模型不进成稿/成片等模型选择
+    // （后端 getCustomModels / modelsOfKind 已按 enabled 过滤，这里只负责把开关露出来）。
+    let rows: Array<{ id: string; key: string; label: string; model_id: string; enabled: number; group_key: string }> = [];
+    try {
+      rows = this.db.all(
+        `SELECT id,key,label,model_id,enabled,group_key FROM llm_models
+         WHERE group_key LIKE 'engine:%' AND owner_type='user' AND owner_user_id=?
+         ORDER BY sort_order, created_at, key`,
+        ownerUserId,
+      );
+    } catch (e) {
+      this.logger.warn(`load engine models failed: ${(e as Error).message}`);
+    }
+    return list.map((e) => ({
+      ...e,
+      attached: rows.some((r) => r.group_key === `engine:${e.id}`),
+      models: rows
+        .filter((r) => r.group_key === `engine:${e.id}`)
+        .map((r) => ({ id: r.id, key: r.key, label: r.label, model_id: r.model_id, enabled: !!r.enabled })),
+    }));
+  }
+
+  /**
+   * 配置一个本地引擎模型展示/隐藏（插件中心 → 本地桥接 → 引擎行内展开）。
+   * 复用原模型管理的开放开关 llm_models.enabled：展示=1 进模型选择，隐藏=0 不进；
+   * 模型行保留不删，重新打开即恢复。只允许动该引擎分组内的模型。
+   */
+  async setEngineModelEnabled(id: string, engineId: string, modelRowId: string, enabled: boolean, ownerUserId = '') {
+    const m = this.manifests.get(id);
+    if (!m) return { ok: false as const, error: '插件不存在' };
+    if (!needBridge(m)) return { ok: false as const, error: '该插件没有本地引擎' };
+    const spec = engineSpec(engineId);
+    if (!spec) return { ok: false as const, error: `未知引擎：${engineId}` };
+    const row = this.db.get<{ id: string; label: string }>(
+      "SELECT id,label FROM llm_models WHERE id=? AND group_key=? AND owner_type='user' AND owner_user_id=?",
+      modelRowId, `engine:${engineId}`, ownerUserId,
+    );
+    if (!row) return { ok: false as const, error: '该引擎下没有这个模型' };
+    const on = !!enabled;
+    this.db.run('UPDATE llm_models SET enabled=?, updated_at=? WHERE id=?', on ? 1 : 0, now(), row.id);
+    this.record({
+      kind: 'engine',
+      pluginId: id,
+      ok: true,
+      detail: `${on ? '展示' : '隐藏'}本地引擎模型 ${row.label}`,
+    });
+    return { ok: true as const, engine: engineId, model: { id: row.id, enabled: on } };
   }
 
   /** 从库里载入被禁用的引擎 id 到 local-engines 的内存集合 */
   private loadEngineState(): void {
     try {
-      const rows = this.db.all<{ engine_id: string }>(
-        'SELECT engine_id FROM plugin_engine_state WHERE plugin_id=? AND enabled=0',
+      const rows = this.db.all<{ owner_user_id: string; engine_id: string }>(
+        'SELECT owner_user_id,engine_id FROM plugin_engine_state WHERE plugin_id=? AND enabled=0',
         LOCAL_ENGINE_PLUGIN_ID,
       );
-      setDisabledEngines(rows.map((r) => r.engine_id));
+      setAllDisabledEngines(rows);
     } catch (e) {
       this.logger.warn(`load engine state failed: ${(e as Error).message}`);
-      setDisabledEngines([]);
+      setAllDisabledEngines([]);
     }
   }
 
@@ -529,7 +606,7 @@ export class PluginService implements OnModuleInit {
    * 启用/禁用一个本地引擎（插件中心 → 本地桥接的开关）。
    * 禁用只是「不参与桥接」，不卸载本机程序；重新启用立即恢复。
    */
-  async setEngineEnabled(id: string, engineId: string, enabled: boolean) {
+  async setEngineEnabled(id: string, engineId: string, enabled: boolean, ownerUserId = '') {
     const m = this.manifests.get(id);
     if (!m) return { ok: false as const, error: '插件不存在' };
     if (!needBridge(m)) return { ok: false as const, error: '该插件没有本地引擎' };
@@ -537,18 +614,15 @@ export class PluginService implements OnModuleInit {
     if (!spec) return { ok: false as const, error: `未知引擎：${engineId}` };
     const on = !!enabled;
     this.db.run(
-      `INSERT INTO plugin_engine_state(plugin_id,engine_id,enabled,updated_at) VALUES(?,?,?,?)
-       ON CONFLICT(plugin_id,engine_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`,
-      id,
-      engineId,
-      on ? 1 : 0,
-      now(),
+      `INSERT INTO plugin_engine_state(owner_user_id,plugin_id,engine_id,enabled,updated_at) VALUES(?,?,?,?,?)
+       ON CONFLICT(owner_user_id,plugin_id,engine_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`,
+      ownerUserId, id, engineId, on ? 1 : 0, now(),
     );
     const rows = this.db.all<{ engine_id: string }>(
-      'SELECT engine_id FROM plugin_engine_state WHERE plugin_id=? AND enabled=0',
-      id,
+      'SELECT engine_id FROM plugin_engine_state WHERE owner_user_id=? AND plugin_id=? AND enabled=0',
+      ownerUserId, id,
     );
-    setDisabledEngines(rows.map((r) => r.engine_id));
+    setDisabledEngines(rows.map((r) => r.engine_id), ownerUserId);
     this.record({
       kind: 'engine',
       pluginId: id,
@@ -611,7 +685,7 @@ export class PluginService implements OnModuleInit {
   }
 
   /** 探测某插件的桥接可用性：HTTP 端点 + 本机可执行文件，二者其一即 ok。 */
-  async probe(id: string): Promise<PluginProbeResult | null> {
+  async probe(id: string, ownerUserId = ''): Promise<PluginProbeResult | null> {
     const m = this.manifests.get(id);
     if (!m) return null;
     const started = Date.now();
@@ -627,7 +701,7 @@ export class PluginService implements OnModuleInit {
       return finish({ ok: true, online: true, detail: '该插件不需要桥接（无 local.agent / offline 能力）' });
     }
 
-    const cfg = this.parse(this.row(id)?.config);
+    const cfg = this.parse(this.row(id, ownerUserId)?.config);
     // 默认值来自 manifest.settings（单一配置来源），config 里用户改写优先；兼容旧 bridgeHost/bridgePort 键。
     const defaultOf = (key: string): any => m.settings?.find((s) => s.key === key)?.default;
     const host = String(cfg?.host ?? cfg?.bridgeHost ?? defaultOf('host') ?? '127.0.0.1');
@@ -652,7 +726,7 @@ export class PluginService implements OnModuleInit {
 
     // 引擎检测复用 plugins/local-engines.ts 的唯一实现（与 GET /plugins/:id/engines 同一份）
     // 被用户禁用的引擎不算「本机可用」：装了很多但只用其中一两个是常态
-    const found = (await detectBridgeAgents())
+    const found = (await detectBridgeAgents(false, ownerUserId))
       .filter((a) => a.installed && a.enabled)
       .map((a) => ({ name: a.id, path: a.path ?? '' }));
 

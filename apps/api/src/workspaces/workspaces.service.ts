@@ -4,7 +4,7 @@ import { ContentRepository } from '../content/content.repository';
 import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
 import { MODELS, RATIOS, RESOLUTIONS, SCENE_CONFIG, allowedModelsForScene, effectiveScene, modelAllowsRatioFor, modelAllowsResolutionFor, normalizePlatform, normalizePlatformConfig, resolutionLabel, resolveModelDef, type CustomModelDef, type EffectiveScene, type RatioKey, type ResolutionKey, type SceneKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
 import { parseKinds } from '../common/catalog/model-kinds';
-import { engineLabel } from '../plugins/local-engines';
+import { engineLabel, isEngineDisabled } from '../plugins/local-engines';
 import { runtimeConfigString } from '../config-center/runtime-config';
 
 const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
@@ -683,18 +683,23 @@ export class WorkspacesService {
         .all<{ key: string; label: string }>('SELECT key,label FROM llm_model_groups')
         .map((g) => [g.key, g.label] as const),
     );
+    // 归属：只出工作台 owner 本人的桥接/BYOK + 共享给本工作台的行，不再全站同一份
+    const wsOwner = (this.db.get<{ owner_id: string }>('SELECT owner_id FROM workspaces WHERE id=?', id)?.owner_id) ?? '';
     const rows = this.db.all<{
       key: string; label: string; kind: string; provider: string;
-      capabilities: string; created_at: string; group_key: string;
+      capabilities: string; created_at: string; group_key: string; owner_user_id: string;
     }>(
-      `SELECT key,label,kind,provider,capabilities,created_at,group_key FROM llm_models
-       WHERE enabled = 1 AND mode <> 'builtin'
-         AND (workspace_id = ? OR workspace_id = '')
+      `SELECT key,label,kind,provider,capabilities,created_at,group_key,owner_user_id FROM llm_models
+       WHERE enabled = 1 AND mode <> 'builtin' AND owner_type='user'
+         AND (owner_user_id = ? OR workspace_id = ?)
        ORDER BY sort_order, created_at`,
-      id,
+      wsOwner, id,
     );
     const bridged: CustomModelDef[] = [];
     for (const r of rows) {
+      // 引擎整体停用（插件中心开关）→ 其模型不进成片/封面/图卡/规则的模型选择；
+      // 与单模型展示开关（enabled=1 才进上面 SQL）是两层，任一关掉都不出现
+      if (r.group_key?.startsWith('engine:') && isEngineDisabled(r.group_key.slice('engine:'.length), r.owner_user_id || '')) continue;
       if (seen.has(r.key)) continue;
       seen.add(r.key);
       let caps: any = {};
@@ -713,7 +718,10 @@ export class WorkspacesService {
       if (r.group_key) {
         // 本地引擎分组模型是文本模型：不是视频/生图模型，但三个生成场景都能选它
         const group = groupLabels.get(r.group_key) || engineLabel(r.provider) || r.group_key;
-        bridged.push({ ...base, usage: 'text', group });
+        // 存量 label 带旧拼接的「引擎名 · 」前缀：只留模型名，供应商由 group 展示
+        const prefix = `${group} · `;
+        const label = base.label.startsWith(prefix) ? base.label.slice(prefix.length) : base.label;
+        bridged.push({ ...base, label, usage: 'text', group });
         continue;
       }
       const kinds = parseKinds(r.kind);

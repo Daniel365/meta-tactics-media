@@ -3,14 +3,11 @@
     <!-- embedded：嵌进插件中心统一列表的本地 Agent 桥行内，不再自带面板头与状态条（行头已有） -->
     <Panel
       :title="embedded ? undefined : '本地桥接'"
-      :description="embedded ? undefined : '真实检测本地 Agent 桥回连状态；引擎由你自行安装到本机（系统不代装），Host / Port 等参数在「编辑配置」里维护。'"
+      :description="embedded ? undefined : '真实检测本地 Agent 桥回连状态；引擎由你自行安装到本机（系统不代装），Host / Port 等接入参数在「接入配置」里维护。'"
       :padded="!embedded"
       :class="embedded ? 'border-0 bg-transparent' : undefined"
     >
       <template #actions>
-        <Button v-if="(plugin.settings?.length ?? 0) > 0" size="sm" variant="ghost" @click="emit('configure', plugin.id)">
-          <SlidersHorizontal class="size-3.5" />编辑配置
-        </Button>
         <Button size="sm" variant="default" :disabled="probing" @click="emit('probe', plugin.id)">
           <RefreshCw :class="cn('size-3.5', probing && 'animate-spin')" />{{ probing ? '探测中…' : '重新探测' }}
         </Button>
@@ -114,7 +111,7 @@
                       class="truncate text-[13px] font-medium leading-tight"
                       :class="cn(e.installed && e.enabled === false && 'text-muted-foreground')"
                     >{{ e.label }}</span>
-                    <span class="truncate text-[11px] leading-tight text-muted-foreground">{{ e.vendor }}</span>
+                    <span class="truncate text-[11px] leading-tight text-muted-foreground">{{ e.vendor }}<template v-if="e.models?.length"> · 模型展示 {{ shownModelCount(e) }}/{{ e.models.length }}</template></span>
                   </span>
                 </button>
 
@@ -174,6 +171,62 @@
                     <Info class="mt-[3px] size-3 shrink-0" />
                     <span>已禁用：不参与桥接探测与模型接入，本机程序保持原样；打开右上角开关即可恢复。</span>
                   </p>
+
+                  <!-- 模型展示/隐藏：恢复原模型管理的开放开关，就在引擎行内展开配置，不另开一页。
+                       关掉后该模型不出现在成稿/成片等模型选择里；已选中的被隐藏时那边保留标注或自动回落。 -->
+                  <div v-if="e.installed && e.models?.length" class="grid gap-1.5">
+                    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span class="text-[11.5px] font-medium text-foreground/90">模型展示</span>
+                      <span class="text-[11px] text-muted-foreground">{{ shownModelCount(e) }}/{{ e.models.length }} 个展示中</span>
+                      <span class="text-[11px] text-muted-foreground/80">关掉后不在成稿 / 成片等模型选择里出现</span>
+                      <span class="flex-1" />
+                      <button type="button" class="text-[11px] font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-60" :disabled="engineBusy.has(e.id)" @click="syncEngine(e)">同步目录</button>
+                      <button type="button" class="text-[11px] font-medium text-destructive underline-offset-2 hover:underline disabled:opacity-60" :disabled="engineBusy.has(e.id)" @click="detachEngine(e)">断开连接</button>
+                    </div>
+                    <ul class="grid max-h-[264px] gap-0.5 overflow-y-auto overscroll-contain rounded-[8px] border border-border/60 bg-background/50 p-1">
+                      <li
+                        v-for="m in e.models"
+                        :key="m.id"
+                        class="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-secondary/60"
+                      >
+                        <span class="grid min-w-0 flex-1 gap-0">
+                          <span
+                            class="truncate text-[12px] leading-tight"
+                            :class="m.enabled ? 'text-foreground/90' : 'text-muted-foreground'"
+                            :title="m.label"
+                          >{{ engineModelLabel(e, m) }}</span>
+                          <span v-if="m.model_id && m.model_id !== engineModelLabel(e, m)" class="truncate font-mono text-[10px] leading-tight text-muted-foreground/70" :title="m.model_id">{{ m.model_id }}</span>
+                        </span>
+                        <span class="shrink-0 text-[10.5px]" :class="m.enabled ? 'text-primary' : 'text-muted-foreground'">
+                          {{ m.enabled ? '已展示' : '已隐藏' }}
+                        </span>
+                        <Switch
+                          :model-value="m.enabled"
+                          :disabled="modelBusy.has(m.id)"
+                          size="sm"
+                          :label="`${m.enabled ? '隐藏' : '展示'} ${engineModelLabel(e, m)}`"
+                          @update:model-value="(v: boolean) => toggleEngineModel(e, m, v)"
+                        />
+                      </li>
+                    </ul>
+                  </div>
+                  <div v-else-if="e.installed && e.chat !== false" class="flex flex-wrap items-center gap-2">
+                    <span class="text-muted-foreground">该引擎还没有接入模型分组。</span>
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-wait disabled:opacity-70"
+                      :disabled="engineBusy.has(e.id)"
+                      @click="attachEngine(e)"
+                    >
+                      {{ engineBusy.has(e.id) ? '接入中…' : '接入模型' }}
+                    </button>
+                  </div>
+                  <div v-else-if="e.installed && e.id === 'workbuddy'" class="grid gap-1.5">
+                    <p class="text-muted-foreground">
+                      桌面应用本身没有非交互调用接口，模型接入走同账号的 WorkBuddy Code CLI（codebuddy）。本机还没装 CLI，执行下面命令装好后重新检测即可接入模型：
+                    </p>
+                    <code class="block select-all break-all rounded-md bg-secondary/70 px-2 py-1.5 font-mono text-[11px] text-foreground/90">{{ e.install }}</code>
+                  </div>
 
                   <div v-if="!e.installed" class="grid gap-1.5">
                     <p class="text-muted-foreground">
@@ -237,11 +290,11 @@
 </template>
 
 <script setup lang="ts">
-import { Check, ChevronDown, Copy, Download, ExternalLink, Info, RefreshCw, SlidersHorizontal, Terminal } from 'lucide-vue-next';
+import { Check, ChevronDown, Copy, Download, ExternalLink, Info, RefreshCw, Terminal } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { notify } from '~/composables/useSession';
 import type { PluginBridgeProbe, PluginEvent, PluginItem } from '~/types/plugin';
-import type { EngineView } from '~/composables/useModels';
+import type { EngineModelView, EngineView } from '~/composables/useModels';
 
 const props = defineProps<{
   plugin: PluginItem;
@@ -257,8 +310,6 @@ const emit = defineEmits<{
   'probe': [id: string];
   /** 插件总开关（桥接运行/停止） */
   'toggle': [id: string, enabled: boolean];
-  /** 请求打开该插件的配置表单（唯一入口在插件详情页的「配置」段） */
-  'configure': [id: string];
 }>();
 
 const online = computed(() => props.probe?.ok ?? props.probe?.online ?? false);
@@ -275,6 +326,7 @@ const enginesError = ref('');
 const copied = ref('');
 const expanded = reactive(new Set<string>());
 const engineBusy = reactive(new Set<string>());
+const modelBusy = reactive(new Set<string>());
 const failedLogos = reactive(new Set<string>());
 
 /**
@@ -369,6 +421,90 @@ const toggleEngine = async (e: EngineView, enabled: boolean) => {
     emit('probe', props.plugin.id);
   } catch (err: any) {
     notify(err?.message || '引擎开关失败');
+  } finally {
+    engineBusy.delete(e.id);
+  }
+};
+
+/** 该引擎展示中的模型数（行副标题与展开区共用） */
+const shownModelCount = (e: EngineView) => (e.models ?? []).filter((m) => m.enabled).length;
+
+/** 模型展示名去掉「引擎名 · 」前缀，避免行内重复（与原模型管理同一口径） */
+const engineModelLabel = (e: EngineView, m: EngineModelView) => {
+  const prefix = `${e.label} · `;
+  return m.label.startsWith(prefix) ? m.label.slice(prefix.length) : m.label;
+};
+
+/** 单个模型展示/隐藏：保存后模型选择弹窗只显示展示的（后端按 enabled 过滤） */
+const toggleEngineModel = async (e: EngineView, m: EngineModelView, enabled: boolean) => {
+  if (modelBusy.has(m.id)) return;
+  modelBusy.add(m.id);
+  try {
+    const res = await api.post<{ ok: boolean; model?: { id: string; enabled: boolean }; error?: string }>(
+      `/plugins/${encodeURIComponent(props.plugin.id)}/engines/${encodeURIComponent(e.id)}/models/${encodeURIComponent(m.id)}/toggle`,
+      { enabled },
+    );
+    if (!res?.ok) {
+      notify(res?.error || '模型展示开关失败');
+      return;
+    }
+    m.enabled = res.model?.enabled ?? enabled;
+    notify(`「${engineModelLabel(e, m)}」已${enabled ? '展示' : '隐藏'}${enabled ? '' : '，不再出现在模型选择里'}`);
+  } catch (err: any) {
+    notify(err?.message || '模型展示开关失败');
+  } finally {
+    modelBusy.delete(m.id);
+  }
+};
+
+/** 接入引擎模型分组：建组后重新拉引擎清单，行内直接出现模型展示开关 */
+const attachEngine = async (e: EngineView) => {
+  if (engineBusy.has(e.id)) return;
+  engineBusy.add(e.id);
+  try {
+    const res = await api.post<any>(
+      `/plugins/${encodeURIComponent(props.plugin.id)}/engines/${encodeURIComponent(e.id)}/attach`,
+      {},
+    );
+    const count = res?.models?.length ?? res?.model_count;
+    notify(`${e.label} 模型已接入${typeof count === 'number' ? `（${count} 个）` : ''}`);
+    await loadEngines(true);
+    expanded.add(e.id);
+  } catch (err: any) {
+    notify(err?.message || '接入模型失败');
+  } finally {
+    engineBusy.delete(e.id);
+  }
+};
+
+/** 同步目录：增量更新本人组 */
+const syncEngine = async (e: EngineView) => {
+  if (engineBusy.has(e.id)) return;
+  engineBusy.add(e.id);
+  try {
+    const res = await api.post<any>(`/plugins/${encodeURIComponent(props.plugin.id)}/engines/${encodeURIComponent(e.id)}/sync`, {});
+    notify(`${e.label} 已同步：新增 ${res.added ?? 0}，移除 ${res.removed ?? 0}`);
+    await loadEngines(true);
+  } catch (err: any) {
+    notify(err?.message || '同步失败');
+  } finally {
+    engineBusy.delete(e.id);
+  }
+};
+
+/** 断开连接：整组级联删本人下级模型（停用开关不删组，两者分开） */
+const detachEngine = async (e: EngineView) => {
+  if (engineBusy.has(e.id)) return;
+  const preview = await api.get<any>(`/plugins/${encodeURIComponent(props.plugin.id)}/engines/${encodeURIComponent(e.id)}/detach-preview`).catch(() => null);
+  const routes = preview?.affected_routes?.length ?? 0;
+  if (!window.confirm(`断开「${e.label}」？将整组删除 ${preview?.model_count ?? e.models?.length ?? 0} 个下级模型、清理 ${routes} 条路由。只删这一组，不卸载本机 CLI，不影响其它引擎组。展示偏好保留，重新接入可恢复。`)) return;
+  engineBusy.add(e.id);
+  try {
+    const res = await api.post<any>(`/plugins/${encodeURIComponent(props.plugin.id)}/engines/${encodeURIComponent(e.id)}/detach`, {});
+    notify(`${e.label} 已断开，删除 ${res.removed_models ?? 0} 个模型`);
+    await loadEngines(true);
+  } catch (err: any) {
+    notify(err?.message || '断开失败');
   } finally {
     engineBusy.delete(e.id);
   }

@@ -163,7 +163,6 @@
               :saving="center.loading.value"
               @probe="doProbe"
               @toggle="(id, v) => center.setEnabled(id, v)"
-              @configure="(id) => gotoDetail(id, 'plugin-settings')"
             />
           </div>
         </section>

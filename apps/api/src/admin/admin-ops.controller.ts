@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  GoneException,
   Body,
   Controller,
   Delete,
@@ -167,11 +168,21 @@ export class AdminOpsController {
   @RequirePermission('models:read')
   @Get('model-center')
   async modelCenter() {
+    // 后台只看平台行 + 聚合；用户桥接/BYOK 行级明细不出后台
     return {
-      models: this.models.list(''),
-      groups: await this.models.groups(''),
+      models: this.models.platformList(),
+      groups: [],
       routes: this.models.sceneRoutes(''),
+      aggregate: this.models.aggregateStats(),
+      byok: this.models.byokStats(),
     };
+  }
+
+  /** 插件中心只读巡检聚合（不看单个用户配置/Key，不替用户开关） */
+  @RequirePermission('models:read')
+  @Get('plugin-center')
+  async pluginCenter() {
+    return { aggregate: this.models.aggregateStats(), byok: this.models.byokStats() };
   }
 
   @RequirePermission('models:write')
@@ -234,25 +245,20 @@ export class AdminOpsController {
 
   @RequirePermission('models:write')
   @Post('model-center/groups')
-  attachGroup(@Req() req: any, @Body() body: any) {
-    const enabled = Array.isArray(body?.models) ? body.models.map((m: any) => String(m)) : null;
-    this.audit(req, 'models:group_attach', String(body?.engine ?? ''), { reason: body?.reason ?? '' });
-    return this.models.attachEngine(String(body?.engine ?? '').trim(), '', enabled);
+  attachGroup() {
+    throw new GoneException('桥接组属用户本人：请到用户端插件中心以本人账号接入，后台不管用户插件');
   }
 
   @RequirePermission('models:write')
   @Post('model-center/groups/:key/sync')
-  syncGroup(@Req() req: any, @Param('key') key: string, @Body() body: any) {
-    this.audit(req, 'models:group_sync', key, { reason: body?.reason ?? '' });
-    return this.models.syncGroup(key);
+  syncGroup() {
+    throw new GoneException('桥接组属用户本人：同步请到用户端插件中心/我的模型');
   }
 
   @RequirePermission('models:write')
   @Delete('model-center/groups/:key')
-  removeGroup(@Req() req: any, @Param('key') key: string, @Query('reason') reason?: string) {
-    const result = this.models.removeGroup(key);
-    this.audit(req, 'models:group_delete', key, { reason: reason ?? '' });
-    return result;
+  removeGroup() {
+    throw new GoneException('桥接组属用户本人：断开请到用户端插件中心/我的模型，后台不删用户组');
   }
 
   /* ================= 技能中心 ================= */

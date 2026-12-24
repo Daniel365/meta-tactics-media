@@ -140,7 +140,9 @@ const SEED_MENUS = [
   { id: 'menu_risk_alerts', parent_id: null, type: 'menu', name: '风控告警', path: '/risk-alerts', permission: 'risk:read', sort_order: 26, visible: 1 },
   { id: 'menu_digital_human_center', parent_id: null, type: 'menu', name: '数字人中心', path: '/digital-human-center', permission: 'gateway:read', sort_order: 27, visible: 1 },
   // 管理端插件（surface=admin）：管理员自己装的管理插件，不是用户插件管控（用户插件中心在 3100）
-  { id: 'menu_admin_plugins', parent_id: null, type: 'menu', name: '插件', path: '/plugins', permission: 'admin-plugins:read', sort_order: 28, visible: 1 },
+  { id: 'menu_admin_plugins', parent_id: null, type: 'menu', name: '管理插件', path: '/plugins', permission: 'admin-plugins:read', sort_order: 28, visible: 1 },
+  // 插件中心入口：跳 3100 以普通用户身份使用 + 只读聚合；后台不复制不管控用户插件
+  { id: 'menu_plugin_center_entry', parent_id: null, type: 'menu', name: '插件中心 ↗', path: '/plugin-center', permission: 'models:read', sort_order: 29, visible: 1 },
   // ---- 旧目录（保留兼容，visible=0） ----
   { id: 'dir_system', parent_id: null, type: 'directory', name: '系统管理', path: null, permission: null, sort_order: 110, visible: 0 },
   { id: 'dir_orders', parent_id: null, type: 'directory', name: '订单管理', path: null, permission: null, sort_order: 120, visible: 0 },
@@ -363,6 +365,8 @@ export class AdminService implements OnModuleInit {
       }
       // 退役菜单清理（2026-12-23 定版）：插件中心回用户端，管理端不管插件。
       // 只删菜单/权限点行与角色授权，插件数据（plugins 表/config）原样保留兼容。
+      // 存量库菜单改名同步（种子只插入缺失行）
+      this.db.run("UPDATE admin_menus SET name='管理插件' WHERE id='menu_admin_plugins'");
       for (const retiredId of ['menu_plugin_center', 'perm_plugins_read', 'perm_plugins_write']) {
         this.db.run('DELETE FROM admin_role_menus WHERE menu_id = ?', retiredId);
         this.db.run('DELETE FROM admin_menus WHERE id = ?', retiredId);

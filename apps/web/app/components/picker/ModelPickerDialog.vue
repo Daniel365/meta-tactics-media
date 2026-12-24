@@ -19,29 +19,33 @@
     empty-title="没有符合条件的模型"
     empty-description="换个关键词、切回「全部」用途，或在左侧切换供应商看看。"
     :anchor="anchor"
+    :min-width="680"
+    :max-width="860"
+    split-scroll
     @update:model-value="emit('update:modelValue', $event)"
     @load-more="visibleCount += PAGE_SIZE"
   >
-    <div class="grid items-start gap-3 sm:grid-cols-[196px_minmax(0,1fr)]" data-model-picker>
-      <!-- 左侧：供应商（独立滚动，不与右侧同步；悬停 title 看全名；已选为右上角对勾） -->
-      <nav class="flex gap-1.5 overflow-x-auto overscroll-contain pb-1 sm:sticky sm:top-0 sm:max-h-[min(440px,62vh)] sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto sm:pb-0 sm:pr-1 [scrollbar-gutter:stable]" aria-label="供应商">
+    <!-- 按面板宽度（容器查询）分档，不看视口：窄面板单列+顶部横向供应商条，≥560 左右分栏 -->
+    <div class="grid max-h-[min(480px,56vh)] min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-3 @min-[560px]:grid-cols-[212px_minmax(0,1fr)] @min-[560px]:grid-rows-[minmax(0,1fr)]" data-model-picker>
+      <!-- 左侧：供应商（自身 overflow 独立滚动，不与右侧同步；悬停 title 看全名；已选为右上角对勾） -->
+      <nav class="flex min-h-0 min-w-0 gap-1.5 overflow-x-auto overscroll-contain pb-1 @min-[560px]:h-full @min-[560px]:flex-col @min-[560px]:overflow-x-hidden @min-[560px]:overflow-y-auto @min-[560px]:pb-0 @min-[560px]:pr-1" aria-label="供应商">
         <button
           v-for="p in providers"
           :key="p.key"
           type="button"
           :title="p.label"
-          class="relative flex shrink-0 items-center gap-2 rounded-[10px] border px-3 py-2 text-left text-[12.5px] transition-colors sm:w-full"
+          class="relative flex shrink-0 items-center gap-2 rounded-[10px] border px-3 py-2 text-left text-[12.5px] transition-colors @min-[560px]:w-full"
           :class="[
             activeProvider === p.key
               ? 'border-primary bg-primary/10 font-medium text-primary'
               : 'border-border text-muted-foreground hover:bg-secondary hover:text-foreground',
-            p.hasSelected ? 'pr-8' : '',
+            p.hasSelected ? 'pr-7' : '',
           ]"
           :aria-pressed="activeProvider === p.key"
           @click="activeProvider = p.key"
         >
-          <ProviderIcon v-if="p.key !== 'all'" :provider-key="p.key" :provider-label="p.label" :size="28" />
-          <span v-else class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-secondary text-[12px] font-semibold text-foreground">全</span>
+          <ProviderIcon v-if="p.key !== 'all'" :provider-key="p.key" :provider-label="p.label" :size="24" />
+          <span v-else class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-secondary text-[12px] font-semibold text-foreground">全</span>
           <span class="min-w-0 flex-1 truncate">{{ p.label }}</span>
           <span class="shrink-0 text-[11px] text-muted-foreground">{{ p.count }}</span>
           <span v-if="p.hasSelected" class="absolute right-1.5 top-1.5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-primary-foreground" aria-label="已选模型在此供应商">
@@ -50,12 +54,12 @@
         </button>
       </nav>
 
-      <!-- 右侧：模型 -->
-      <div class="grid content-start gap-2.5 @min-[720px]:grid-cols-2">
+      <!-- 右侧：模型（自身 overflow 独立滚动，滚右侧不带动左侧） -->
+      <div class="grid min-h-0 min-w-0 content-start gap-2.5 overflow-y-auto overscroll-contain pr-1 @min-[760px]:grid-cols-2">
         <article
           v-for="m in shown"
           :key="m.key"
-          class="relative grid cursor-pointer content-start gap-2 rounded-[12px] border bg-background p-3 transition-all hover:border-primary/60 hover:shadow-md" 
+          class="relative grid min-w-0 cursor-pointer content-start gap-2 rounded-[12px] border bg-background p-3 transition-all hover:border-primary/60 hover:shadow-md" 
           :class="m.key === selectedKey ? 'border-primary ring-2 ring-primary/30' : 'border-border'"
           role="button"
           tabindex="0"
@@ -66,13 +70,14 @@
         >
           <div class="flex items-start gap-2.5">
             <ProviderIcon :provider-key="m.providerKey" :provider-label="m.providerLabel" :name="m.label" :size="40" />
-            <div class="grid min-w-0 flex-1 gap-0.5">
-              <div class="flex flex-wrap items-center gap-1.5" :class="m.key === selectedKey ? 'pr-6' : ''">
-                <strong class="truncate text-[13.5px] font-semibold" :title="m.label">{{ m.label }}</strong>
+            <div class="grid min-w-0 flex-1 gap-1">
+              <!-- 名称独占一行截断，已选时右侧留白避开右上角对勾；徽标另起一行不挤名称 -->
+              <strong class="block min-w-0 truncate text-[13.5px] font-semibold" :class="m.key === selectedKey ? 'pr-7' : ''" :title="m.label">{{ m.label }}</strong>
+              <div v-if="m.usage || m.isCustom" class="flex flex-wrap items-center gap-1.5">
                 <Badge v-if="m.usage" tone="muted">{{ USAGE_LABEL[m.usage] || m.usage }}</Badge>
                 <Badge v-if="m.isCustom" tone="outline">自定义</Badge>
               </div>
-              <small class="truncate text-[11px] text-muted-foreground">{{ m.providerLabel }}<template v-if="m.description"> · {{ m.description }}</template></small>
+              <small class="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{{ m.providerLabel }}<template v-if="m.description"> · {{ m.description }}</template></small>
             </div>
           </div>
           <span v-if="m.key === selectedKey" class="absolute right-2 top-2 grid h-5 w-5 place-items-center rounded-full bg-primary text-primary-foreground" aria-label="已选">
@@ -127,6 +132,8 @@ const allItems = computed<PickerModel[]>(() => {
   const items: PickerModel[] = [];
   for (const g of props.groups) {
     for (const o of g.options) {
+      // 隐藏/停用（单模型展示开关关、或引擎整体停用）不进选择；当前已选保留并可看见停用状态
+      if (o.enabled === false && o.key !== props.selectedKey) continue;
       // 结构化字段优先；旧分组（无 providerSlug）才走组名兜底解析
       let providerLabel = o.providerLabel || g.providerLabel || '';
       let providerKey = o.providerSlug || g.providerSlug || '';
@@ -139,9 +146,12 @@ const allItems = computed<PickerModel[]>(() => {
       }
       if (!providerKey) providerKey = providerLabel;
       const isCustom = origin ? !['platform', 'template'].includes(origin) : g.label === '自定义';
+      // 模型名不拼供应商前缀（存量 label 可能带「供应商 · 」）：只留模型名，供应商在副标题
+      const prefix = `${providerLabel} · `;
+      const name = o.label.startsWith(prefix) ? o.label.slice(prefix.length) : o.label;
       items.push({
         key: o.key,
-        label: o.label,
+        label: name,
         providerKey,
         providerLabel,
         usage: o.usage,
