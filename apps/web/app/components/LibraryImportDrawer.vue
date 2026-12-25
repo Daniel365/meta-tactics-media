@@ -13,7 +13,7 @@
   >
     <div class="grid min-w-0 gap-3.5">
       <!--
-        六个 tab（PRD §3.2）：前五个是入口，第六个是同一个记录列表的全量视图。
+        七个 tab：前六个是入口，最后一个是同一个记录列表的全量视图。
         记录不是第六个 tab 的私有物，而是各路共用的落库结果——所以五个入口 tab 下方
         都渲染同一个 IntakeRecordList，只是精简视图。
       -->
@@ -29,7 +29,7 @@
           @click="switchTab(t.key)"
         >{{ t.label }}</button>
         <!--
-          #15 根因：说明原来用 ml-auto 与六个 tab 挤同一行，只剩窄条宽度，
+          #15 根因：说明原来用 ml-auto 与 tab 挤同一行，只剩窄条宽度，
           长说明被挤压/裁切。改占整行、正常换行，标题与说明都不再被截断。
         -->
         <span class="w-full min-w-0 basis-full break-words text-[11.5px] leading-relaxed text-muted-foreground">{{ currentTab?.desc }}</span>
@@ -68,6 +68,65 @@
             {{ urlCount }} 条 · 剔除 {{ urlEntries.length - urlCount }}
           </span>
         </div>
+      </section>
+
+      <!-- ①b 文章解析：单篇/批量粘贴（每行一链）→ 逐篇状态 → 预览后保存进选题池/素材 -->
+      <section v-else-if="tab === 'article'" class="grid min-w-0 gap-2">
+        <Label label="文章链接（每行一条）">
+          <Textarea
+            :model-value="articleText"
+            rows="5"
+            placeholder="https://mp.weixin.qq.com/s/…&#10;https://juejin.cn/post/…&#10;https://zhuanlan.zhihu.com/p/…"
+            @update:model-value="articleText = $event"
+          />
+        </Label>
+        <p class="text-[11px] leading-relaxed text-muted-foreground">
+          支持公众号 / 掘金 / 知乎等公开文章，一次最多 20 篇；解析只预览，保存后才进选题池/素材。
+        </p>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" :disabled="articleBusy || articleSaving || !articleLineCount" @click="submitArticleParse">
+            <FileText class="h-3.5 w-3.5" />{{ articleBusy ? '解析中…' : '解析文章' }}
+          </Button>
+          <Button
+            v-if="articleSucceededCount"
+            size="sm"
+            :disabled="articleBusy || articleSaving"
+            @click="saveArticleParsed"
+          >
+            <Save class="h-3.5 w-3.5" />{{ articleSaving ? '保存中…' : `保存 ${articleSucceededCount} 篇到选题池/素材` }}
+          </Button>
+          <Button size="sm" :disabled="articleBusy || articleSaving || !articleText" @click="resetArticle">清空</Button>
+          <span v-if="articleError" class="text-[11.5px] text-destructive">{{ articleError }}</span>
+          <span v-else-if="articleLineCount" class="text-[11px] text-muted-foreground">{{ articleLineCount }} 篇</span>
+        </div>
+        <ul v-if="articleRows.length" class="grid min-w-0 gap-1.5">
+          <li
+            v-for="(row, i) in articleRows"
+            :key="`${i}-${row.url || row.input}`"
+            class="min-w-0 rounded-lg border border-border bg-card px-3 py-2"
+          >
+            <div class="flex min-w-0 items-center gap-2">
+              <Badge :tone="articleBadgeTone(row.status)">{{ articleStatusLabel(row.status) }}</Badge>
+              <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+                {{ row.preview?.title || row.url || row.input }}
+              </span>
+            </div>
+            <p v-if="row.preview" class="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
+              {{ row.preview.platform_label }}<template v-if="row.preview.publisher || row.preview.author"> · {{ row.preview.publisher || row.preview.author }}</template><template v-if="row.preview.word_count"> · {{ row.preview.word_count.toLocaleString('zh-CN') }} 字</template><template v-if="row.preview.image_count"> · {{ row.preview.image_count }} 图</template>
+            </p>
+            <p v-if="row.preview?.excerpt" class="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-muted-foreground">
+              {{ row.preview.excerpt }}
+            </p>
+            <p v-if="row.error" class="mt-1 text-[11.5px] leading-relaxed text-destructive">{{ row.error }}</p>
+            <a
+              v-if="row.preview?.canonical_url || row.url"
+              :href="row.preview?.canonical_url || row.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="mt-1 block truncate text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+            >{{ row.preview?.canonical_url || row.url }}</a>
+          </li>
+        </ul>
       </section>
 
       <!-- ② 粘贴文稿 -->
@@ -191,7 +250,7 @@ import IntakeRecordDetail from '~/components/intake/IntakeRecordDetail.vue';
 /**
  * 导入素材抽屉（PRD §3，实现拆分 B1 / B2）。
  *
- * 六个 tab 只改「怎么把内容送进库」，落库结果全部收敛到 intake_records 一张表，
+ * 七个 tab 只改「怎么把内容送进库」，落库结果全部收敛到 intake_records 一张表，
  * 因此每个入口 tab 下方都是同一个 IntakeRecordList —— 用户在哪一路导入，
  * 都能在同一个位置确认「这条进来了、状态是什么、点开看全文」。
  */
@@ -219,6 +278,7 @@ const workspaceId = computed(() => useWorkspace().value?.id ?? '');
 const tabs = [
   { key: 'resolve', label: '解析视频去水印', desc: '贴作品链接取回无水印原片，可直接入库' },
   { key: 'url', label: '公开链接', desc: '粘贴作品链接，提取标题、封面与口播全文' },
+  { key: 'article', label: '文章解析', desc: '公众号/掘金/知乎文章单篇或批量粘贴，预览后保存进选题池/素材' },
   { key: 'text', label: '粘贴文稿', desc: '已经有文案了？直接存进素材库，不用再转写' },
   { key: 'file', label: '本地文稿', desc: '导入本机 .txt / .md，单文件不超过 2 MB' },
   { key: 'media', label: '上传音视频', desc: '上传原片，走本地 faster-whisper 转写' },
@@ -270,6 +330,98 @@ const submitUrl = async () => {
     urlError.value = e?.message ?? '提交失败';
   } finally {
     busy.value = false;
+  }
+};
+
+/* ---------- ①b 文章解析 ---------- */
+
+interface ArticleRow {
+  input: string;
+  url: string;
+  status: 'parsing' | 'succeeded' | 'failed' | 'saved' | 'duplicate';
+  error?: string;
+  preview?: {
+    platform_label: string;
+    title: string;
+    author: string;
+    publisher: string;
+    word_count: number | null;
+    excerpt: string;
+    canonical_url: string;
+    image_count: number;
+  };
+}
+
+const articleText = ref('');
+const articleError = ref('');
+const articleBusy = ref(false);
+const articleSaving = ref(false);
+const articleRows = ref<ArticleRow[]>([]);
+
+const articleLines = computed(() => articleText.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+const articleLineCount = computed(() => articleLines.value.length);
+const articleSucceededCount = computed(() => articleRows.value.filter((r) => r.status === 'succeeded').length);
+
+const articleStatusLabel = (s: ArticleRow['status']) =>
+  ({ parsing: '解析中', succeeded: '可保存', failed: '失败', saved: '已保存', duplicate: '已在库' })[s];
+const articleBadgeTone = (s: ArticleRow['status']) =>
+  s === 'succeeded' || s === 'saved' ? 'success' : s === 'failed' ? 'danger' : 'muted';
+
+const resetArticle = () => {
+  articleText.value = '';
+  articleError.value = '';
+  articleRows.value = [];
+};
+
+const submitArticleParse = async () => {
+  if (articleBusy.value || !articleLineCount.value) return;
+  articleError.value = '';
+  articleBusy.value = true;
+  // 先逐篇亮「解析中」，后端逐篇结果回来再对齐替换（顺序与粘贴行一致）
+  articleRows.value = articleLines.value.map((input) => ({ input, url: '', status: 'parsing' as const }));
+  try {
+    const res = await api.post<{ total: number; succeeded: number; failed: number; results: ArticleRow[] }>(
+      `/workspaces/${encodeURIComponent(workspaceId.value)}/sources/article-parse`,
+      { text: articleText.value },
+    );
+    articleRows.value = Array.isArray(res?.results) ? res.results : [];
+    if (res?.succeeded) notify(`解析成功 ${res.succeeded} 篇，确认后保存`);
+    else articleError.value = '没有解析成功的文章，原因见下方逐篇状态';
+  } catch (e: any) {
+    articleRows.value = articleLines.value.map((input) => ({
+      input,
+      url: '',
+      status: 'failed' as const,
+      error: e?.message ?? '解析失败',
+    }));
+    articleError.value = e?.message ?? '解析失败';
+  } finally {
+    articleBusy.value = false;
+  }
+};
+
+const saveArticleParsed = async () => {
+  const urls = articleRows.value.filter((r) => r.status === 'succeeded' && r.url).map((r) => r.url);
+  if (articleSaving.value || !urls.length) return;
+  articleError.value = '';
+  articleSaving.value = true;
+  try {
+    // 只回传链接：后端重解析入库，不信任前端回传的标题/正文
+    const res = await api.post<{ saved: number; duplicates: number; failed: number; results: ArticleRow[] }>(
+      `/workspaces/${encodeURIComponent(workspaceId.value)}/sources/article-parse/save`,
+      { urls },
+    );
+    const byUrl = new Map((res?.results ?? []).map((r) => [r.url, r]));
+    articleRows.value = articleRows.value.map((row) => {
+      const hit = row.url ? byUrl.get(row.url) : undefined;
+      return hit ? { ...row, status: hit.status, error: hit.error, preview: hit.preview ?? row.preview } : row;
+    });
+    notify(`已保存 ${res?.saved ?? 0} 篇${res?.duplicates ? `，${res.duplicates} 篇已在库` : ''}`);
+    emit('imported');
+  } catch (e: any) {
+    articleError.value = e?.message ?? '保存失败';
+  } finally {
+    articleSaving.value = false;
   }
 };
 
@@ -467,6 +619,7 @@ watch(
     if (!open) {
       detailOpen.value = false;
       urlError.value = '';
+      articleError.value = '';
       textError.value = '';
       fileError.value = '';
       mediaError.value = '';

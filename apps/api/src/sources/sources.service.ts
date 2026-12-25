@@ -12,6 +12,13 @@ import { transcribePython } from '../common/python-runtime';
 import { runtimeConfigString } from '../config-center/runtime-config';
 import { SourceAnalysisService, isRealTranscript } from './source-analysis.service';
 import { resolveWebArticle } from './web-article.resolver';
+import {
+  ARTICLE_PARSE_CHUNK,
+  articleDedupeKey,
+  humanizeParseError,
+  toArticlePreview,
+  validateArticleUrls,
+} from './article-parse';
 import { VideoIntelService } from '../video-intel/video-intel.service';
 import { RiskService } from '../risk/risk.service';
 import type { VideoItem } from '../video-intel/video-intel.adapter';
@@ -670,6 +677,195 @@ export class SourcesService {
       }
     }
     return { total: results.length, ok: results.filter((r) => r.ok).length, results };
+  }
+
+  /**
+   * 文章解析（P0 消费入口）：单篇/批量粘贴（每行一链）→ 网关 /v1/parse/articles。
+   *
+   * 后端不信任前端：篇数/协议/内网地址在这里校验（validateArticleUrls），
+   * 密钥只走服务端 gateway 配置；按网关 sync 上限 5 篇分批顺序调用，
+   * 逐篇状态对齐 client_ref 返回，部分成功不整批失败，失败给人话原因。
+   * 只回预览（标题/作者/字数/摘要），整篇 markdown 不进列表响应；
+   * 保存时 saveParsedArticles 服务端重解析入库，不收前端回传的正文。
+   */
+  async parseArticles(workspaceId: string, body: any, ctx: { userId?: string } = {}) {
+    const rows = validateArticleUrls(body ?? {});
+    if (!rows.length) throw new BadRequestException('请粘贴文章链接，每行一条');
+    const results: any[] = rows.map((r) =>
+      r.url
+        ? { input: r.input, url: r.url, status: 'failed', error: '解析未完成' }
+        : { input: r.input, url: '', status: 'failed', error: r.reason ?? '链接无效' },
+    );
+    const valid = rows.map((r, i) => ({ ...r, index: i })).filter((r) => r.url);
+    for (let start = 0; start < valid.length; start += ARTICLE_PARSE_CHUNK) {
+      const chunk = valid.slice(start, start + ARTICLE_PARSE_CHUNK);
+      const items = chunk.map((r) => ({ url: r.url, client_ref: `row-${r.index}` }));
+      // 幂等键按工作台+本批链接+10 分钟窗：同批重试不重复打网关，过期自然刷新
+      const digest = createHash('sha256').update(chunk.map((r) => r.url).join('\n')).digest('hex').slice(0, 24);
+      const idempotencyKey = `metadream:${workspaceId}:${digest}:${Math.floor(Date.now() / 600_000)}`;
+      try {
+        const resp = await this.gateway.parseArticles(
+          items,
+          { workspaceId, userId: ctx.userId },
+          idempotencyKey,
+        );
+        const byRef = new Map<string, any>(
+          (Array.isArray(resp?.results) ? resp.results : []).map((r: any) => [String(r?.client_ref ?? ''), r]),
+        );
+        for (const r of chunk) {
+          const hit = byRef.get(`row-${r.index}`);
+          if (hit?.status === 'succeeded' && hit.content) {
+            results[r.index] = {
+              input: r.input,
+              url: r.url,
+              status: 'succeeded',
+              preview: toArticlePreview(hit.content, r.url),
+            };
+          } else if (hit) {
+            results[r.index] = {
+              input: r.input,
+              url: r.url,
+              status: 'failed',
+              error: humanizeParseError(hit.error?.code, hit.error?.message),
+            };
+          } else if (resp?.mode === 'async' || resp?.status === 'queued') {
+            results[r.index] = {
+              input: r.input,
+              url: r.url,
+              status: 'failed',
+              error: '网关已排队异步解析，P0 暂不支持排队结果；请减少篇数后重试',
+            };
+          }
+        }
+      } catch (e: any) {
+        // 整批调用失败（网关未配置/连不上/鉴权）：逐篇标同一人话原因，不假成功
+        const code =
+          e?.code ??
+          (e?.status === 401 ? 'unauthorized' : e?.status === 403 ? 'forbidden' : e?.status === 429 ? 'rate_limited' : 'gateway_unreachable');
+        const error = humanizeParseError(code, e?.message);
+        for (const r of chunk) results[r.index] = { input: r.input, url: r.url, status: 'failed', error };
+      }
+    }
+    const succeeded = results.filter((r) => r.status === 'succeeded').length;
+    return { total: results.length, succeeded, failed: results.length - succeeded, results };
+  }
+
+  /**
+   * 保存解析成功的文章进选题池/素材（sources，saved=1）。
+   *
+   * 不收前端回传的标题/正文：只收链接，服务端重走网关解析（命中网关缓存）
+   * 再入库，标来源平台与原文链接（canonical 优先）；同工作台同文已存在
+   * 则不重复建行，补齐缺失正文/封面并标 duplicate。
+   */
+  async saveParsedArticles(workspaceId: string, body: any, ctx: { userId?: string } = {}) {
+    const rows = validateArticleUrls(body ?? {});
+    if (!rows.length) throw new BadRequestException('没有可保存的文章链接');
+    const urls = rows.filter((r) => r.url).map((r) => r.url);
+    const contents = await this.fetchArticleContents(workspaceId, urls, ctx);
+    const results: any[] = [];
+    let saved = 0;
+    let duplicates = 0;
+    for (const row of rows) {
+      if (!row.url) {
+        results.push({ input: row.input, url: '', status: 'failed', error: row.reason ?? '链接无效' });
+        continue;
+      }
+      const hit = contents.get(row.url);
+      if (!hit?.content) {
+        results.push({
+          input: row.input,
+          url: row.url,
+          status: 'failed',
+          error: hit?.error ?? '解析失败，未保存',
+        });
+        continue;
+      }
+      const c = hit.content;
+      const preview = toArticlePreview(c, row.url);
+      const canonical = preview.canonical_url || row.url;
+      const existing = this.findSourceByArticleUrl(workspaceId, [canonical, preview.source_url, row.url]);
+      const fulltext = String(c.markdown ?? '').trim() || String(c.text ?? '').trim();
+      const images = (Array.isArray(c.images) ? c.images : [])
+        .map((im: any) => String(im?.url ?? '').trim())
+        .filter((u: string) => /^https?:\/\//i.test(u));
+      if (existing) {
+        duplicates++;
+        const patch: string[] = ['saved=1'];
+        const args: any[] = [];
+        if (!isRealTranscript(String(existing.fulltext ?? '')) && fulltext) { patch.push('fulltext=?'); args.push(fulltext); }
+        if ((!String(existing.title ?? '').trim() || /^导入作品 /.test(String(existing.title))) && preview.title) { patch.push('title=?'); args.push(preview.title); }
+        if (!String(existing.cover_url ?? '').trim() && preview.cover_url) { patch.push('cover_url=?'); args.push(preview.cover_url); }
+        if (existing.platform === 'other' && preview.platform !== 'other') { patch.push('platform=?'); args.push(preview.platform); }
+        this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=? AND workspace_id=?`, ...args, existing.id, workspaceId);
+        if (images.length && !this.imagesOf(existing.id).length) this.saveImages(images, existing.id);
+        results.push({ input: row.input, url: row.url, status: 'duplicate', id: existing.id, title: preview.title, preview });
+        continue;
+      }
+      const author = preview.publisher || preview.author || '本人导入';
+      const created = this.create(workspaceId, {
+        platform: preview.platform,
+        title: preview.title,
+        author,
+        url: canonical,
+        kind: 'work',
+        likes: typeof c.metrics?.likes === 'number' ? c.metrics.likes : 0,
+        published_at: preview.published_at ?? now(),
+        fulltext,
+        saved: 1,
+        cover_url: preview.cover_url,
+        images,
+      });
+      saved++;
+      results.push({ input: row.input, url: row.url, status: 'saved', id: created.id, title: preview.title, preview });
+    }
+    return { total: results.length, saved, duplicates, failed: results.length - saved - duplicates, results };
+  }
+
+  /** 保存入库专用：取整篇 ParsedContent（与 parseArticles 同分批/幂等口径，命中网关缓存） */
+  private async fetchArticleContents(
+    workspaceId: string,
+    urls: string[],
+    ctx: { userId?: string },
+  ): Promise<Map<string, { content?: any; error?: string }>> {
+    const out = new Map<string, { content?: any; error?: string }>();
+    for (let start = 0; start < urls.length; start += ARTICLE_PARSE_CHUNK) {
+      const chunk = urls.slice(start, start + ARTICLE_PARSE_CHUNK);
+      const digest = createHash('sha256').update(chunk.join('\n')).digest('hex').slice(0, 24);
+      const idempotencyKey = `metadream:${workspaceId}:${digest}:${Math.floor(Date.now() / 600_000)}`;
+      try {
+        const resp = await this.gateway.parseArticles(
+          chunk.map((url, i) => ({ url, client_ref: `row-${start + i}` })),
+          { workspaceId, userId: ctx.userId },
+          idempotencyKey,
+        );
+        const byRef = new Map<string, any>(
+          (Array.isArray(resp?.results) ? resp.results : []).map((r: any) => [String(r?.client_ref ?? ''), r]),
+        );
+        chunk.forEach((url, i) => {
+          const hit = byRef.get(`row-${start + i}`);
+          if (hit?.status === 'succeeded' && hit.content) out.set(url, { content: hit.content });
+          else out.set(url, { error: humanizeParseError(hit?.error?.code, hit?.error?.message) });
+        });
+      } catch (e: any) {
+        const code =
+          e?.code ??
+          (e?.status === 401 ? 'unauthorized' : e?.status === 403 ? 'forbidden' : e?.status === 429 ? 'rate_limited' : 'gateway_unreachable');
+        const error = humanizeParseError(code, e?.message);
+        for (const url of chunk) out.set(url, { error });
+      }
+    }
+    return out;
+  }
+
+  /** 同工作台同文防重复：canonical/source/原链任一命中（含去跟踪参数后相等） */
+  private findSourceByArticleUrl(workspaceId: string, candidates: string[]) {
+    const keys = new Set(candidates.filter(Boolean).map((u) => articleDedupeKey(u)));
+    if (!keys.size) return null;
+    const rows = this.db.all(
+      "SELECT * FROM sources WHERE workspace_id=? AND url IS NOT NULL AND url<>'' ORDER BY created_at DESC LIMIT 500",
+      workspaceId,
+    ) as any[];
+    return rows.find((r) => keys.has(articleDedupeKey(String(r.url)))) ?? null;
   }
 
   /**

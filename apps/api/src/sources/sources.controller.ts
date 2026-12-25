@@ -28,6 +28,24 @@ export class SourcesController {
     return this.svc.importUrls(id, Array.isArray(body?.urls) ? body.urls : []);
   }
 
+  /**
+   * 文章解析预览（P0）：单篇/批量粘贴每行一链，后端校验后代理网关
+   * POST /v1/parse/articles，逐篇状态+预览/人话失败；密钥不下发前端。
+   * 与采集同守卫：IP 黑名单 + 限流。
+   */
+  @UseGuards(CollectRiskGuard)
+  @Post('article-parse')
+  parseArticles(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.svc.parseArticles(id, body ?? {}, { userId: this.risk.userIdForRequest(req, id) });
+  }
+
+  /** 保存解析文章进选题池/素材：只收链接，服务端重解析入库并防重复 */
+  @UseGuards(CollectRiskGuard)
+  @Post('article-parse/save')
+  saveParsedArticles(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.svc.saveParsedArticles(id, body ?? {}, { userId: this.risk.userIdForRequest(req, id) });
+  }
+
   /** 封面代理：服务端拉取并缓存，浏览器不直连会过期的平台签名直链 */
   @Get(':sid/cover')
   async cover(@Param('id') id: string, @Param('sid') sid: string, @Res() res: Response) {

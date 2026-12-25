@@ -166,18 +166,25 @@ export class GatewayProxyService {
    * 429 RATE_LIMITED（detail.risk_code=COLLECT_RISK_THROTTLED）转成明确中文提示，
    * 采集免费、不扣费；错误对象带 status/code/risk_code 供上层识别。
    */
-  private async post(path: string, payload: any, ctx: GatewayCollectCtx = {}) {
+  private async post(
+    path: string,
+    payload: any,
+    ctx: GatewayCollectCtx = {},
+    opts: { timeoutMs?: number; bearer?: boolean } = {},
+  ) {
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       'X-API-KEY': this.key,
     };
+    // 文章解析契约（设计 §4.1）以 Authorization: Bearer 为准；采集旧口径只带 X-API-KEY，不动
+    if (opts.bearer && this.key) headers.Authorization = `Bearer ${this.key}`;
     if (ctx.workspaceId) headers['X-Workspace-Id'] = String(ctx.workspaceId);
     if (ctx.userId) headers['X-User-Id'] = String(ctx.userId);
     const res = await request(`${this.base}${path}`, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
-      timeoutMs: 60_000,
+      timeoutMs: opts.timeoutMs ?? 60_000,
     });
     const text = await res.text();
     let data: any;
@@ -290,5 +297,44 @@ export class GatewayProxyService {
       sourceWords: r?.source_words ?? [],
       meta: r?.meta,
     };
+  }
+
+  /**
+   * 文章解析 POST /v1/parse/articles（设计 §4.1，批量内核，单篇=长度 1）。
+   *
+   * 梦媒只消费 ParsedContent，不在本地写公众号/掘金/知乎解析器；密钥只在
+   * 服务端（配置中心 gateway.base_url/api_key，base 已含 /api），前端永不接触。
+   * 调用方按 sync 上限 5 篇分批；逐篇 results 原样返回，部分成功不整批失败。
+   * 网关未配置时抛带 code 的错误，由上层转人话逐篇展示，不假成功。
+   */
+  async parseArticles(
+    items: { url: string; client_ref: string }[],
+    ctx: GatewayCollectCtx = {},
+    idempotencyKey?: string,
+  ) {
+    if (!this.configured) {
+      const err: any = new Error('网关未配置：请在后台配置中心填写 gateway.base_url 与 gateway.api_key');
+      err.code = 'gateway_not_configured';
+      throw err;
+    }
+    return this.post(
+      '/v1/parse/articles',
+      {
+        items,
+        mode: 'sync',
+        options: {
+          formats: ['markdown', 'text'],
+          include_images: true,
+          localize_images: false,
+          include_metrics: true,
+          cache: 'prefer',
+          timeout_ms: 20_000,
+        },
+        ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+      },
+      ctx,
+      // 5 篇 × 单篇 20s 并行抓取，整批给足余量；超时由上层逐篇人话化
+      { timeoutMs: 120_000, bearer: true },
+    );
   }
 }
