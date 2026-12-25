@@ -78,6 +78,10 @@
           rel="noopener noreferrer"
           class="mt-1 block truncate text-[11px] text-muted-foreground underline-offset-2 hover:underline"
         >{{ row.preview?.canonical_url || row.url }}</a>
+        <div v-if="(row.status === 'saved' || row.status === 'duplicate') && row.id" class="mt-2 flex flex-wrap items-center gap-2">
+          <span class="text-[11px] text-muted-foreground">已保存到选题池/素材（已保存）</span>
+          <NuxtLink :to="`/repurpose?source=${row.id}`" class="text-[12px] font-semibold text-accent hover:underline">去一稿多吃改写 →</NuxtLink>
+        </div>
       </li>
     </ul>
   </section>
@@ -94,6 +98,7 @@ const api = useApi();
 interface ArticleRow {
   input: string;
   url: string;
+  id?: string;
   status: 'parsing' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'saved' | 'duplicate';
   error?: string;
   preview?: {
@@ -305,9 +310,9 @@ const saveParsed = async () => {
     const byUrl = new Map((res?.results ?? []).map((r) => [r.url, r]));
     rows.value = rows.value.map((row) => {
       const hit = row.url ? byUrl.get(row.url) : undefined;
-      return hit ? { ...row, status: hit.status, error: hit.error, preview: hit.preview ?? row.preview } : row;
+      return hit ? { ...row, id: hit.id, status: hit.status, error: hit.error, preview: hit.preview ?? row.preview } : row;
     });
-    notify(`已保存 ${res?.saved ?? 0} 篇${res?.duplicates ? `，${res.duplicates} 篇已在库` : ''}`);
+    notify(`已保存 ${res?.saved ?? 0} 篇到选题池/素材${res?.duplicates ? `，${res.duplicates} 篇已在库` : ''}，可去一稿多吃改写`);
     emit('saved');
   } catch (e: any) {
     error.value = e?.message ?? '保存失败';

@@ -29,15 +29,32 @@
       <Panel>
         <template #header><h2 class="text-[15px] font-bold">生成{{ repurposeFormatLabel(format) }}</h2></template>
         <div class="grid gap-3">
-          <p class="text-[11.5px] text-muted">选择成稿中已确认的稿件版本。</p>
-          <Label label="母稿">
-            <Select v-model="pickedContent">
-              <option value="">请选择已保存的稿件</option>
-              <option v-for="c in contents" :key="c.id" :value="c.id">{{ c.title }}</option>
-            </Select>
+          <Label label="母稿来源">
+            <Segmented v-model="motherMode" :options="motherModeOptions" />
           </Label>
-          <Label label="定稿版本"><Select model-value="none" disabled><option value="none">先保存正式版本</option></Select></Label>
-          <p class="text-[11px] text-muted">基于当前选中的定稿版本生成长文；后续如重新改稿，可再生成新版。</p>
+          <template v-if="motherMode === 'content'">
+            <Label label="母稿">
+              <Select v-model="pickedContent">
+                <option value="">请选择已保存的稿件</option>
+                <option v-for="c in contents" :key="c.id" :value="c.id">{{ c.title }}</option>
+              </Select>
+            </Label>
+            <Label label="定稿版本"><Select model-value="none" disabled><option value="none">先保存正式版本</option></Select></Label>
+            <p class="text-[11px] text-muted">基于当前选中的定稿版本生成长文；后续如重新改稿，可再生成新版。</p>
+          </template>
+          <template v-else>
+            <Label label="解析保存的文章">
+              <Select v-model="pickedSource">
+                <option value="">请选择已保存的解析文章</option>
+                <option v-for="s in articleSources" :key="s.id" :value="s.id">{{ s.title }}</option>
+              </Select>
+            </Label>
+            <p class="text-[11px] leading-relaxed text-muted">
+              文章解析保存后进选题池/素材（已保存），在这里直接选来改写，不必先转成稿。
+              <NuxtLink to="/resources?tab=article" class="text-accent hover:underline">去解析新文章 →</NuxtLink>
+            </p>
+            <p v-if="!articleSources.length" class="text-[11.5px] text-muted">还没有已保存的解析文章，先解析公众号/掘金/知乎链接并保存。</p>
+          </template>
           <Label v-if="format !== 'xiaohongshu'" label="长文类型">
             <Select v-model="articleType">
               <option v-for="t in ARTICLE_TYPES" :key="t.key" :value="t.key">{{ t.label }}</option>
@@ -111,7 +128,7 @@
         </div>
       </div>
       <p v-else class="text-[12.5px] text-muted">暂无{{ formatLabel('wechat') }}长文任务。</p>
-      <p class="mt-3 text-[11.5px] leading-relaxed text-muted">💡 选择已保存的定稿，生成其他内容形式；生成的改写稿单独保存；发布后的表现到「07 复盘」查看。</p>
+      <p class="mt-3 text-[11.5px] leading-relaxed text-muted">💡 母稿可选已确认稿件，或解析保存的文章；生成的改写稿单独保存，点「一键发布」发布，表现到「07 复盘」查看。</p>
     </Panel>
 
     <PublishDrawer v-model="publishOpen" source-type="repurpose" :source-id="result?.id ?? ''" />
@@ -219,6 +236,13 @@ const format = ref('wechat');
 const articleType = ref('auto');
 const requirements = ref('');
 const pickedContent = ref('');
+const motherMode = ref<'content' | 'source'>(route.query.source ? 'source' : 'content');
+const motherModeOptions = [
+  { key: 'content', label: '已确认稿件' },
+  { key: 'source', label: '解析保存文章' },
+];
+const pickedSource = ref(String(route.query.source ?? ''));
+const articleSources = ref<any[]>([]);
 const theme = ref('book_purple');
 const contents = ref<any[]>([]);
 const records = ref<any[]>([]);
@@ -289,6 +313,26 @@ const loadContents = async () => {
   else if (!pickedContent.value && contents.value.length) pickedContent.value = contents.value[0].id;
 };
 
+/** 解析保存的文章在 sources（saved=1）；只列有正文的文章类平台，视频转写不混进来 */
+const loadArticleSources = async () => {
+  const ws = await ensureWorkspace();
+  const id = ws?.id;
+  if (!id) return;
+  try {
+    const rows = await api.get<any[]>(`/workspaces/${id}/sources?platform=saved`);
+    articleSources.value = (Array.isArray(rows) ? rows : []).filter(
+      (s) => s.saved && s.has_fulltext && ['wechat', 'juejin', 'zhihu', 'xiaohongshu', 'other'].includes(s.platform),
+    );
+  } catch { articleSources.value = []; }
+  const fromParse = String(route.query.source ?? '');
+  if (fromParse && articleSources.value.some((s) => s.id === fromParse)) {
+    motherMode.value = 'source';
+    pickedSource.value = fromParse;
+  } else if (!pickedSource.value && articleSources.value.length) {
+    pickedSource.value = articleSources.value[0].id;
+  }
+};
+
 const refreshQuote = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
@@ -317,7 +361,7 @@ const load = async () => {
       customModels.value = Array.isArray(list?.custom) ? list.custom : [];
     } catch { /* 模型列表加载失败不阻塞 */ }
   };
-  await Promise.all([loadContents(), loadRecords(), refreshQuote(), loadConfig()]);
+  await Promise.all([loadContents(), loadArticleSources(), loadRecords(), refreshQuote(), loadConfig()]);
   busy.value = false;
 };
 
@@ -342,11 +386,13 @@ const generate = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
+  if (motherMode.value === 'source' && !pickedSource.value) { notify('先选择一篇解析保存的文章'); return; }
+  if (motherMode.value === 'content' && !pickedContent.value) { notify('先选择一篇已保存的稿件'); return; }
   busy.value = true;
   try {
     const res = await api.post(`/workspaces/${id}/repurpose`, {
       format: format.value,
-      content_id: pickedContent.value,
+      ...(motherMode.value === 'source' ? { source_id: pickedSource.value } : { content_id: pickedContent.value }),
       article_type: articleType.value,
       requirements: requirements.value,
       images: format.value === 'xiaohongshu' ? 0 : imageCount.value,

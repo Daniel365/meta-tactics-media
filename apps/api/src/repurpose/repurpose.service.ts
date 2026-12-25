@@ -49,6 +49,7 @@ export class RepurposeService {
     return rows.map((r) => ({
       id: r.id,
       content_id: r.content_id,
+      source_id: r.source_id ?? '',
       revision_id: r.revision_id,
       format: canonicalFormat(r.format),
       title: r.title,
@@ -66,6 +67,7 @@ export class RepurposeService {
     return {
       id: r.id,
       content_id: r.content_id,
+      source_id: r.source_id ?? '',
       revision_id: r.revision_id,
       format: canonicalFormat(r.format),
       title: r.title,
@@ -170,8 +172,22 @@ export class RepurposeService {
   }
 
   async start(workspaceId: string, body: any) {
-    const content = this.content.getContent(workspaceId, body.content_id);
-    if (!content) throw new NotFoundException('母稿不存在');
+    // 母稿两种来源：已确认稿件 content_id，或解析保存的文章 source_id（sources.saved=1）。
+    // 解析文章保存进选题池/素材，不先转成稿也能直接在一稿多吃改写。
+    const sourceId = String(body?.source_id ?? '').trim();
+    const contentId = String(body?.content_id ?? '').trim();
+    let content: any;
+    if (sourceId) {
+      const src = this.db.get('SELECT * FROM sources WHERE id = ? AND workspace_id = ?', sourceId, workspaceId) as any;
+      if (!src) throw new NotFoundException('解析保存的文章不存在');
+      const fulltext = String(src.fulltext ?? '').trim();
+      if (!fulltext) throw new BadRequestException('这篇还没有正文，先在解析管理重新解析并保存');
+      content = { id: '', title: src.title ?? '未命名文章', body: fulltext, revision: '' };
+    } else {
+      content = this.content.getContent(workspaceId, contentId);
+      if (!content) throw new NotFoundException('母稿不存在');
+    }
+    const motherRef = sourceId || contentId;
     const format = canonicalFormat(body.format);
     this.assertFormatAllowed(workspaceId, format);
     const imageOptions = this.resolveImageOptions(workspaceId, format, body);
@@ -183,7 +199,7 @@ export class RepurposeService {
       'deep_article',
       label,
       q.credits,
-      body.content_id,
+      motherRef,
       workspaceId,
     );
     const outId = uid();
@@ -204,7 +220,7 @@ export class RepurposeService {
             model: imageOptions.model,
           }));
           this.content.insertRepurpose({
-            id: outId, workspace_id: workspaceId, content_id: body.content_id,
+            id: outId, workspace_id: workspaceId, content_id: contentId, source_id: sourceId,
             revision_id: body.revision_id ?? content.revision ?? '1',
             format: 'xiaohongshu', title: content.title,
             body: cards.map((c) => `${c.heading}\n${c.text}`).join('\n\n'),
@@ -221,7 +237,7 @@ export class RepurposeService {
             local: i === 0,
           }));
           this.content.insertRepurpose({
-            id: outId, workspace_id: workspaceId, content_id: body.content_id,
+            id: outId, workspace_id: workspaceId, content_id: contentId, source_id: sourceId,
             revision_id: body.revision_id ?? content.revision ?? '1',
             format, title: content.title, body: md, images: JSON.stringify(images),
             theme: body.theme ?? 'classic_blue', article_type: articleType, created_at: now(),

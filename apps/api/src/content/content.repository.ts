@@ -816,7 +816,7 @@ export class ContentRepository {
   }
 
   insertRepurpose(row: any): void {
-    const threadId = this.ensureThread(row.workspace_id, { sourceId: row.content_id, threadId: row.id });
+    const threadId = this.ensureThread(row.workspace_id, { sourceId: row.source_id || row.content_id, threadId: row.id, title: row.title ?? '' });
     const t = this.getThread(threadId)!;
     const items = this.readJson<any[]>(t, 'repurpose');
     if (!items.some((r: any) => r.id === row.id)) items.push(row);
