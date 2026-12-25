@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
 import { fmtDate, num, pick, queryString, shortId, toPaged } from '~/utils/format'
 import { LEDGER_KIND_OPTIONS, optionLabel } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -86,7 +85,6 @@ function deltaClass(row: Row): string {
       <template #actions>
         <!-- 管理插件行操作 slot 入口：积分异常检测在插件页扫描并生成提议 -->
         <NuxtLink to="/plugins"><Button variant="outline" size="sm">积分异常检测</Button></NuxtLink>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

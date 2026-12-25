@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RefreshCw, RefreshCcw } from 'lucide-vue-next'
+import { RefreshCcw } from 'lucide-vue-next'
 import { fenToYuan, fmtDate, num, pick, toPaged } from '~/utils/format'
 import {
   ASSET_KIND_OPTIONS,
@@ -228,7 +228,6 @@ const mappingAssetOptions = computed(() => {
   <div class="grid gap-5">
     <PageHeader title="网关监控" desc="meta-tactics-gateway 数据面：同步状态、调用量、内部成本与异常；资产目录在模型 / 音色 / 数字人中心">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button variant="outline" size="sm" @click="navigateTo('/digital-human-center')">数字人中心</Button>
         <Button size="sm" :disabled="syncing" @click="sync"><RefreshCcw />{{ syncing ? '同步中…' : '立即同步' }}</Button>
       </template>

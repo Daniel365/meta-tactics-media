@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
 import { fenToYuan, fmtDate, num, pick, queryString, shortId, toPaged, yuanToFen } from '~/utils/format'
 import {
   ORDER_CHANNEL_OPTIONS, ORDER_FULFILLMENT_OPTIONS, ORDER_SOURCE_OPTIONS,
@@ -164,7 +163,6 @@ async function closeOrder(row: Row) {
   <div class="grid gap-5">
     <PageHeader title="订单管理" desc="会员与积分购买订单；点击行查看详情，金额以元显示">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

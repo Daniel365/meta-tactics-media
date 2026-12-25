@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Plus } from 'lucide-vue-next'
 import { fenToYuan, fmtDate, num, pick, queryString, toPaged, yuanToFen } from '~/utils/format'
 import type { ConfigGroup, Row } from '~/types/admin'
 
@@ -172,7 +172,6 @@ onMounted(() => { loadOverview(); loadCommissions(); loadSettlements() })
   <div class="grid gap-5">
     <PageHeader title="邀请分佣" desc="佣金明细、结算批次与分佣规则；金额以元显示">
       <template #actions>
-        <Button variant="outline" size="sm" @click="loadOverview(); loadCommissions(); loadSettlements()"><RefreshCw />刷新</Button>
         <Button v-if="canSettle" size="sm" @click="createOpen = true"><Plus />生成结算批次</Button>
       </template>
     </PageHeader>

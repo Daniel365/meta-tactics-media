@@ -14,7 +14,7 @@
           <p class="text-[12.5px] text-muted">搜索已入库素材的标题和正文。</p>
         </div>
         <form class="flex flex-col gap-2 sm:flex-row" @submit.prevent="doSearch">
-          <Input v-model="keyword" placeholder="搜索标题或正文关键词…" aria-label="搜索知识库选题" />
+          <div class="min-w-0 flex-1"><SearchBox v-model="keyword" clearable placeholder="搜索标题或正文关键词…" aria-label="搜索知识库选题" /></div>
           <Button variant="primary" type="submit" class="shrink-0">搜索素材 ↗</Button>
         </form>
         <small class="text-[11.5px] text-muted">已有 {{ sourceCount }} 份素材可供参考</small>
@@ -28,7 +28,7 @@
         <div class="rounded-[12px] border border-border bg-paper px-4 py-3.5 font-serif text-[15px] font-semibold leading-relaxed">
           {{ pick?.title ?? '从收集第一份素材开始' }}
         </div>
-        <p class="text-[11.5px] text-muted">{{ pick ? `${pick.author} · 点赞 ${pick.likes} · 粉丝 ${pick.fans}` : '导入作品链接，或去选题雷达发现新内容。' }}</p>
+        <p class="text-[11.5px] text-muted">{{ pick ? `${pick.author ?? '—'} · 点赞 ${pick.likes ?? '—'} · 粉丝 ${pick.fans ?? '—'}` : '导入作品链接，或去选题雷达发现新内容。' }}</p>
         <div class="mt-auto flex items-center justify-between gap-2 border-t border-border pt-3">
           <span class="font-mono text-[10.5px] uppercase tracking-wider text-muted">创作起点</span>
           <Button variant="link" @click="navigateTo(pick ? `/writing?source=${pick.id}` : '/sources')">去发现选题 →</Button>

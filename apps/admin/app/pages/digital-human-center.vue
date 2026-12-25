@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Play, RefreshCw, RefreshCcw, ScanFace, Square } from 'lucide-vue-next'
+import { Play, RefreshCcw, ScanFace, Square } from 'lucide-vue-next'
 import { fenToYuan, fmtDate, num, pick, toPaged } from '~/utils/format'
 import {
   optionLabel,
@@ -171,7 +171,6 @@ onBeforeUnmount(stopTrial)
     <PageHeader title="数字人中心" desc="平台数字人目录（网关供给，本地只读同步）；用户自加数字人在「用户资产审核」走合规审核">
       <template #actions>
         <Button variant="outline" size="sm" @click="navigateTo('/gateway-assets')">网关监控</Button>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button size="sm" :disabled="syncing" @click="sync"><RefreshCcw />{{ syncing ? '同步中…' : '立即同步' }}</Button>
       </template>
     </PageHeader>

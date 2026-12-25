@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Plus } from 'lucide-vue-next'
 import { fmtDate, isTruthy, pick, toPaged } from '~/utils/format'
 import type { Row } from '~/types/admin'
 
@@ -94,7 +94,6 @@ const LEVEL_LABELS: Record<string, string> = { info: '通知', warning: '提醒'
   <div class="grid gap-5">
     <PageHeader title="公告管理" desc="前台公告与维护通知">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button size="sm" @click="openCreate"><Plus />新建公告</Button>
       </template>
     </PageHeader>

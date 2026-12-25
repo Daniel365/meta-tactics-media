@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RefreshCw, ShieldAlert } from 'lucide-vue-next'
-import { fmtDate, num, pick, queryString, shortId, toPaged } from '~/utils/format'
+import { fmtDate, num, queryString, toPaged } from '~/utils/format'
 import {
   RISK_ALERT_STATUS_OPTIONS,
   RISK_LEVEL_OPTIONS,
@@ -10,6 +10,7 @@ import {
   type OptionItem,
 } from '~/utils/options'
 import type { Row } from '~/types/admin'
+import { riskActionLabel, riskMetricLabel, riskMetricValue, riskRuleLabel, riskSubjectLabel } from '~/utils/risk-labels'
 
 /**
  * 风控告警：网关风控信号处理台（采集免费，异常在此处罚）。
@@ -146,19 +147,19 @@ const alert = computed<Row>(() => detail.value?.alert ?? {})
 const metricsText = computed(() => {
   const m = alert.value?.metrics
   if (!m || typeof m !== 'object' || !Object.keys(m).length) return '—'
-  return JSON.stringify(m, null, 2)
+  return Object.entries(m).map(([k, v]) => `${riskMetricLabel(k)}：${riskMetricValue(k, v)}`).join('\n')
 })
 function metricsSummary(row: Row): string {
   const m = row.metrics
   if (!m || typeof m !== 'object') return '—'
-  const parts = Object.entries(m).slice(0, 3).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`)
+  const parts = Object.entries(m).slice(0, 3).map(([k, v]) => `${riskMetricLabel(k)} ${riskMetricValue(k, v)}`)
   return parts.length ? parts.join(' · ') : '—'
 }
 
 async function act(kind: 'ban' | 'ip-blacklist' | 'throttle' | 'ignore' | 'handled') {
   const row = alert.value
   if (!row?.id) return
-  const target = pick(row, ['user_label', 'user_id', 'account_id'], '该账号')
+  const target = riskSubjectLabel(row.user_label)
   const conf: Record<string, { title: string; desc: string; confirmText: string; danger?: boolean }> = {
     ban: {
       title: '封禁该账号？',
@@ -296,9 +297,9 @@ async function lift(p: Row) {
               <TableRow v-for="r in items" :key="String(r.id)">
                 <TableCell><OptionLabel :options="RISK_LEVEL_OPTIONS" :value="r.level" badge /></TableCell>
                 <TableCell>
-                  <p class="font-medium">{{ pick(r, ['user_label', 'user_id', 'account_id'], '—') }}</p>
-                  <p class="font-mono text-[11px] text-muted-foreground">
-                    {{ r.workspace_id ? `工作台 ${shortId(r.workspace_id, 12)}` : shortId(r.event_id, 16) }}
+                  <p class="font-medium">{{ riskSubjectLabel(r.user_label) }}</p>
+                  <p class="text-[11px] text-muted-foreground">
+                    {{ r.workspace_id ? '已关联工作台' : '未关联工作台' }}
                   </p>
                 </TableCell>
                 <TableCell class="font-mono text-[12px]">{{ r.ip || '—' }}</TableCell>
@@ -333,7 +334,7 @@ async function lift(p: Row) {
           <TableBody>
             <TableRow v-for="p in punishments" :key="String(p.id)">
               <TableCell><OptionLabel :options="RISK_PUNISHMENT_TYPE_OPTIONS" :value="p.type" badge /></TableCell>
-              <TableCell class="font-mono text-[12px]">{{ p.target_ip || shortId(p.target_user_id, 16) }}</TableCell>
+              <TableCell class="font-mono text-[12px]">{{ p.target_ip || '该账号' }}</TableCell>
               <TableCell class="max-w-64 truncate text-muted-foreground">
                 {{ p.reason || '—' }}<span v-if="p.limit_per_hour"> · {{ p.limit_per_hour }} 次/小时</span>
               </TableCell>
@@ -359,17 +360,17 @@ async function lift(p: Row) {
           <dt class="text-muted-foreground">状态</dt>
           <dd><OptionLabel :options="RISK_ALERT_STATUS_OPTIONS" :value="alert.status" badge /></dd>
           <dt class="text-muted-foreground">账号</dt>
-          <dd>{{ detail?.user?.email || alert.user_label || '未解析到平台账号' }}
+          <dd>{{ riskSubjectLabel(detail?.user?.email, alert.user_label) }}
             <span v-if="detail?.user" class="text-muted-foreground">（{{ detail.user.status }}）</span>
           </dd>
           <dt class="text-muted-foreground">工作台</dt>
-          <dd class="break-all font-mono text-[12px]">{{ detail?.workspace_id || alert.workspace_id || '—' }}</dd>
+          <dd>{{ (detail?.workspace_id || alert.workspace_id) ? '已关联工作台（原始 ID 不展示）' : '—' }}</dd>
           <dt class="text-muted-foreground">IP</dt>
           <dd class="font-mono text-[12px]">{{ alert.ip || '—' }}</dd>
           <dt class="text-muted-foreground">来源</dt>
           <dd><OptionLabel :options="RISK_SOURCE_OPTIONS" :value="alert.source" badge /></dd>
           <dt class="text-muted-foreground">建议动作</dt>
-          <dd>{{ alert.suggested_action || '—' }}<span v-if="alert.rule" class="text-muted-foreground"> · 规则 {{ alert.rule }}</span></dd>
+          <dd>{{ riskActionLabel(alert.suggested_action) }}<span v-if="alert.rule" class="text-muted-foreground"> · {{ riskRuleLabel(alert.rule) }}</span></dd>
           <dt v-if="alert.endpoint || alert.platform" class="text-muted-foreground">采集面</dt>
           <dd v-if="alert.endpoint || alert.platform" class="font-mono text-[12px]">{{ [alert.platform, alert.endpoint, alert.scene].filter(Boolean).join(' · ') }}</dd>
           <dt v-if="alert.throttle_until" class="text-muted-foreground">网关限流至</dt>
@@ -382,7 +383,7 @@ async function lift(p: Row) {
           <dd v-if="alert.handle_note">{{ alert.handle_note }}（{{ alert.handled_by || '' }} {{ fmtDate(alert.handled_at) }}）</dd>
         </dl>
         <div>
-          <p class="mb-1 text-[13px] text-muted-foreground">指标 metrics</p>
+          <p class="mb-1 text-[13px] text-muted-foreground">指标</p>
           <pre class="max-h-48 overflow-auto rounded-md bg-muted p-3 font-mono text-[12px] leading-relaxed">{{ metricsText }}</pre>
         </div>
 
@@ -390,7 +391,7 @@ async function lift(p: Row) {
           <p class="text-[13px] font-medium">该目标生效中处罚</p>
           <div v-for="p in detail.active_punishments" :key="String(p.id)" class="flex flex-wrap items-center gap-2 text-[13px]">
             <OptionLabel :options="RISK_PUNISHMENT_TYPE_OPTIONS" :value="p.type" badge />
-            <span class="font-mono text-[12px]">{{ p.target_ip || shortId(p.target_user_id, 16) }}</span>
+            <span class="font-mono text-[12px]">{{ p.target_ip || '该账号' }}</span>
             <span class="text-muted-foreground">{{ p.reason || '' }}</span>
             <Button v-if="canWrite" variant="ghost" size="sm" @click="lift(p)">解除</Button>
           </div>

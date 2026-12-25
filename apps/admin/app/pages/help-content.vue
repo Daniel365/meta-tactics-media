@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Plus } from 'lucide-vue-next'
 import { fmtDate } from '~/utils/format'
 import type { OptionItem } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -106,7 +106,6 @@ async function remove(row: Row) {
   <div class="grid gap-5">
     <PageHeader title="帮助手册" desc="前台帮助与产品手册内容：章节与常见问题，排序越小越靠前">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button size="sm" @click="openCreate"><Plus />新建内容</Button>
       </template>
     </PageHeader>

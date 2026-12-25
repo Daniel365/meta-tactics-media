@@ -32,6 +32,7 @@
     :disabled="disabled"
     :readonly="readonly"
     :voice="voice"
+    :clearable="clearable"
     @clear="emit('clear')"
     @keydown.enter="emit('submit')"
   />
@@ -56,8 +57,10 @@ const props = withDefaults(
     readonly?: boolean
     /** 3102 不挂载（无管理员转写鉴权/记账），仅 dev 告警 */
     voice?: boolean
+    /** 输入后显示清空 X，默认开 */
+    clearable?: boolean
   }>(),
-  { trigger: false, voice: false },
+  { trigger: false, voice: false, clearable: true },
 )
 const model = defineModel<string>({ default: '' })
 const emit = defineEmits<{ activate: []; submit: []; clear: [] }>()

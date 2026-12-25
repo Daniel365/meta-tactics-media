@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowRight, Check, RefreshCw, TriangleAlert } from 'lucide-vue-next'
+import { ArrowRight, Check, TriangleAlert } from 'lucide-vue-next'
 import { fenToYuan, fmtDate, num, statusLabel } from '~/utils/format'
 import { chartAxes, chartColors, chartLegend, chartTooltip, tokenColor } from '~/utils/chart-theme'
 
@@ -373,17 +373,6 @@ const AUDIT_LABELS: Record<string, string> = {
             {{ r.label }}
           </ToggleGroupItem>
         </ToggleGroup>
-        <Tooltip>
-          <TooltipTrigger as-child>
-            <Button
-              variant="ghost" size="icon" class="size-8 text-ink-tertiary" :disabled="loading"
-              aria-label="刷新看板数据" @click="load"
-            >
-              <RefreshCw :class="{ 'animate-spin': loading }" class="size-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>刷新</TooltipContent>
-        </Tooltip>
       </template>
     </PageHeader>
 

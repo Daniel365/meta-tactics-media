@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
 import { num, pick, toPaged } from '~/utils/format'
 import type { Row } from '~/types/admin'
 
@@ -126,7 +125,6 @@ async function submitEdit() {
   <div class="grid gap-5">
     <PageHeader title="功能定价" desc="组合型积分定价：一次生成 = 购物车，基础行为 + 技能商品 + 增值项逐行结算；技能默认免费">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

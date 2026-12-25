@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Plus } from 'lucide-vue-next'
 import { fmtDate } from '~/utils/format'
 import type { OptionItem } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -176,7 +176,6 @@ async function remove(row: Row) {
   <div class="grid gap-5">
     <PageHeader title="合规规则库" desc="敏感词 / 违禁词规则维护：分类、命中动作与启停，保存即参与前台检测">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button size="sm" @click="openCreate()"><Plus />新建自定义规则</Button>
       </template>
     </PageHeader>

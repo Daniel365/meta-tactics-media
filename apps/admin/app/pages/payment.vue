@@ -174,7 +174,6 @@ async function copyText(text: string) {
       <template #actions>
         <Button variant="outline" size="sm" @click="openJson"><FileJson />JSON 导入/导出</Button>
         <Button variant="outline" size="sm" @click="navigateTo('/configs')">其他系统配置</Button>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

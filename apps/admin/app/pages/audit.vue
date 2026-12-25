@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
 import { fmtDate, pick, queryString, toPaged } from '~/utils/format'
 import type { Row } from '~/types/admin'
 
@@ -69,7 +68,6 @@ function prettyDetail(row: Row | null): string {
   <div class="grid gap-5">
     <PageHeader title="审计日志" desc="管理员写操作留痕：调账、退款、改配置、结算打款等（只读）">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

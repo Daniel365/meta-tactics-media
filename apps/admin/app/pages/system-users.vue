@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Plus } from 'lucide-vue-next'
 import { fmtDate, isTruthy, pick, queryString, shortId, toPaged } from '~/utils/format'
 import type { OptionItem } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -242,7 +242,6 @@ async function removeUser(row: Row) {
   <div class="grid gap-5">
     <PageHeader title="系统用户" desc="后台管理员账号（用户名或邮箱登录），与前台用户相互独立">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button v-if="canWrite" size="sm" @click="openCreate"><Plus />新建系统用户</Button>
       </template>
     </PageHeader>

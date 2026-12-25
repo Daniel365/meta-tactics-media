@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RefreshCw, Upload } from 'lucide-vue-next'
+import { Upload } from 'lucide-vue-next'
 import { fmtDate } from '~/utils/format'
 import {
   optionLabel,
@@ -214,7 +214,6 @@ function togglePreviewId(id: string) {
   <div class="grid gap-5">
     <PageHeader title="技能中心" desc="平台内置技能的启停、环节挂载、安装导入与注入预览；用户自加技能在用户端本工作台维护，管理端不管">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

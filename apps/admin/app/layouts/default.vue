@@ -320,6 +320,7 @@ async function onLogout() {
               v-model="searchKeyword"
               :placeholder="searchPlaceholder"
               class="w-44 text-[13px] lg:w-52"
+              clearable
               aria-label="全局搜索关键词"
             />
             <Tooltip>
@@ -406,6 +407,7 @@ async function onLogout() {
             v-model="searchKeyword"
             :placeholder="searchPlaceholder"
             class="min-w-0 flex-1 text-[14px]"
+            clearable
             aria-label="全局搜索关键词"
           />
           <Button type="submit" size="sm">搜索</Button>

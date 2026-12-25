@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Pause, Play, Plus, RefreshCw } from 'lucide-vue-next'
+import { Pause, Play, Plus } from 'lucide-vue-next'
 import { fmtDate, num } from '~/utils/format'
 import {
   optionLabel,
@@ -227,7 +227,6 @@ async function remove(row: Row) {
   <div class="grid gap-5">
     <PageHeader title="音色中心" desc="平台全局音色维护（全部工作台可见）；用户自加音色在前台由各工作台自管，不在此维护">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button size="sm" @click="openCreate"><Plus />新增全局音色</Button>
       </template>
     </PageHeader>

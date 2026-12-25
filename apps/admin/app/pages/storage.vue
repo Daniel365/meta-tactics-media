@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
 import { fmtDate, num } from '~/utils/format'
 
 /**
@@ -135,7 +134,6 @@ async function executeCleanup() {
   <div class="grid gap-5">
     <PageHeader title="存储治理" desc="文件用量按工作台与类型盘点、配额配置与临时文件清理">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

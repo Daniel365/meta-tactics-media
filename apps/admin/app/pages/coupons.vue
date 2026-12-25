@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Plus } from 'lucide-vue-next'
 import { fmtDate, num, pick, queryString, toPaged } from '~/utils/format'
 import type { Row } from '~/types/admin'
 
@@ -115,7 +115,6 @@ async function disableBatch(row: Row) {
   <div class="grid gap-5">
     <PageHeader title="兑换码" desc="积分 / 会员兑换码批次生成与核销查询">
       <template #actions>
-        <Button variant="outline" size="sm" @click="loadBatches(); loadCodes()"><RefreshCw />刷新</Button>
         <Button size="sm" @click="createOpen = true"><Plus />生成批次</Button>
       </template>
     </PageHeader>

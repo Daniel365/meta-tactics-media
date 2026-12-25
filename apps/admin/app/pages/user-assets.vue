@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
 import { fmtDate, pick, queryString, toPaged } from '~/utils/format'
 import type { Row } from '~/types/admin'
 
@@ -77,7 +76,6 @@ function openPreview(row: Row) {
   <div class="grid gap-5">
     <PageHeader title="用户资产审核" desc="用户提交资产的审核队列：通过 / 驳回 / 下架">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

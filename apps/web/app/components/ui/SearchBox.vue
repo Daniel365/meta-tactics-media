@@ -35,6 +35,7 @@
     :aria-label="($attrs['aria-label'] as string) || placeholder"
     :data-testid="testId"
     :voice="voice"
+    :clearable="clearable"
     voice-trigger="tap-toggle"
     voice-insert-mode="replace"
     @update:model-value="emit('update:modelValue', String($event ?? ''))"
@@ -62,8 +63,10 @@ const props = withDefaults(
     shortcut?: string;
     /** 是否渲染语音按钮（默认 false；仅全局搜索弹窗打开） */
     voice?: boolean;
+    /** 输入后显示清空 X，默认开 */
+    clearable?: boolean;
   }>(),
-  { modelValue: '', size: 'md', trigger: false, voice: false },
+  { modelValue: '', size: 'md', trigger: false, voice: false, clearable: true },
 );
 const emit = defineEmits<{
   'update:modelValue': [value: string];

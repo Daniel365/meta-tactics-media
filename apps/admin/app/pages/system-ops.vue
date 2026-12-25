@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Play, RefreshCw } from 'lucide-vue-next'
+import { Play } from 'lucide-vue-next'
 import { fmtDate, num } from '~/utils/format'
 
 /**
@@ -75,7 +75,6 @@ onMounted(loadByok)
     <PageHeader title="系统运维" desc="采集通道、自动采集调度与服务状态；配置统一在配置中心维护">
       <template #actions>
         <Button variant="outline" size="sm" @click="navigateTo('/configs')">去配置中心</Button>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

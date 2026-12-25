@@ -27,6 +27,28 @@ import {
  *   加载失败只告警回落单实例，不拖垮进程。
  */
 
+/** 风控 rule 代码人话化（通知不露内部代码与原始主体 ID） */
+function riskKindLabel(code: unknown): string {
+  const raw = String(code ?? '').trim();
+  const metrics: Record<string, string> = {
+    real_fetches: '真实采集次数异常偏高', cache_miss_rate: '缓存未命中率异常偏高',
+    cache_hit_rate: '缓存命中率异常偏低', calls: '调用次数异常偏高',
+    cached_calls: '缓存调用次数异常偏高', calls_per_min: '每分钟调用次数异常偏高',
+    cost_fen: '采集成本异常偏高', keywords: '关键词数量异常偏高',
+  };
+  const actions: Record<string, string> = {
+    observe: '建议观察', throttle_collect: '建议限流采集', throttle: '建议限流',
+    ban_user: '建议封禁账号', ban_account: '建议封禁账号', ban_ip: '建议禁止该 IP 采集',
+    warn: '提醒', ban_suggest: '建议封禁（待确认）',
+  };
+  if (!raw) return '异常消耗';
+  if (actions[raw]) return actions[raw];
+  const m = /^(\d+)(m|h|d)\.([a-z0-9_]+)$/i.exec(raw);
+  if (m) return `近 ${m[1]} ${m[2] === 'm' ? '分钟' : m[2] === 'h' ? '小时' : '天'}${metrics[m[3]] ?? '采集消耗异常偏高'}`;
+  if (metrics[raw]) return metrics[raw];
+  return /^[a-z0-9_.:-]+$/i.test(raw) ? '异常消耗' : raw;
+}
+
 export type PrincipalKind = 'user' | 'admin';
 
 export interface Principal {
@@ -793,10 +815,12 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
       this.broadcastSurface('user', 'catalog:updated', { scope: p.scope ?? 'gateway' });
     });
     on('risk.signal', (p) => {
-      this.broadcastSurface('admin', 'risk:signal', { level: p.level ?? 'warn', kind: p.kind ?? '', alertId: p.alertId ?? '' });
+      const label = riskKindLabel(p.kind || p.level);
+      this.broadcastSurface('admin', 'risk:signal', { level: p.level ?? 'warn', kind: label, alertId: p.alertId ?? '' });
       this.notifyAllAdmins({
         level: p.level === 'ban_suggest' ? 'error' : 'warn',
-        title: `风控信号：${p.kind || p.level || '异常消耗'}`,
+        title: `风控信号：${label}`,
+        body: '采集消耗出现异常，请到后台「风控告警」查看处理。',
         refType: 'risk_alert', refId: String(p.alertId ?? ''),
       });
     });

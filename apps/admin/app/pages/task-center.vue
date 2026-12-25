@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
 import { fmtDate, num } from '~/utils/format'
 import { useRealtimeStore } from '~/stores/realtime'
 
@@ -128,7 +127,6 @@ async function cancelTask(t: any) {
   <div class="grid gap-5">
     <PageHeader title="任务中心" desc="跨工作台任务查询、筛选与取消">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
     </PageHeader>
 

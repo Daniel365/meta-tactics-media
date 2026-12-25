@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Plus } from 'lucide-vue-next'
 import { fmtDate, num, pick, queryString, shortId, toPaged } from '~/utils/format'
 import type { OptionItem } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -290,7 +290,6 @@ async function submitMember() {
   <div class="grid gap-5">
     <PageHeader title="用户管理" desc="前台注册用户（邮箱账号），与管理员账号相互独立">
       <template #actions>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button v-if="canWrite" size="sm" @click="openCreate"><Plus />新建用户</Button>
       </template>
     </PageHeader>

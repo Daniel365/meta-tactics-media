@@ -66,8 +66,8 @@
                   class="rounded-lg px-3 py-2 text-[12px]"
                   :class="n.read_at ? 'text-muted-foreground' : 'bg-secondary/60'"
                 >
-                  <p class="font-medium text-foreground">{{ n.title }}</p>
-                  <p v-if="n.body" class="mt-0.5 leading-relaxed text-muted-foreground">{{ n.body }}</p>
+                  <p class="font-medium text-foreground">{{ humanizeRiskText(n.title) }}</p>
+                  <p v-if="n.body" class="mt-0.5 leading-relaxed text-muted-foreground">{{ humanizeRiskText(n.body) }}</p>
                   <p class="mt-1 font-mono text-[10px] text-muted-foreground">{{ String(n.created_at ?? '').replace('T', ' ').slice(0, 16) }}</p>
                 </li>
               </ul>
@@ -85,6 +85,7 @@
 <script setup lang="ts">
 import { Bell, X } from 'lucide-vue-next'
 import { useRealtimeStore } from '~/stores/realtime'
+import { humanizeRiskText } from '~/utils/risk-labels'
 
 /** 管理端顶栏通知铃：点击打开右侧侧边栏；连接状态点 + 未读数 + 落库通知列表 */
 const realtime = useRealtimeStore()

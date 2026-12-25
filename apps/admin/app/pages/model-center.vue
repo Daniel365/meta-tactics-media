@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight, Plus, RefreshCw } from 'lucide-vue-next'
+import { ChevronRight, Plus } from 'lucide-vue-next'
 import { fmtDate } from '~/utils/format'
 import {
   ASSET_STATUS_OPTIONS, MODEL_CAPABILITY_OPTIONS, PROVIDER_ORIGIN_OPTIONS,
@@ -284,7 +284,6 @@ async function attachGroup() {
     <PageHeader title="模型中心" desc="只管平台供给与场景默认路由；用户桥接/BYOK 在用户端「我的模型」，后台只看聚合">
       <template #actions>
         <Button variant="outline" size="sm" @click="navigateTo('/gateway-assets')">去网关监控</Button>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
         <Button size="sm" @click="openCreate"><Plus />新增模型</Button>
       </template>
     </PageHeader>
