@@ -57,11 +57,11 @@
                   <ChevronDown class="h-4 w-4 shrink-0 text-muted-foreground transition-transform" :class="avatarPickerOpen ? 'rotate-180' : ''" />
                 </div>
                 <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                  平台数字人与我的数字人均可出片：本地形象合成（形象图 + 配音 + 字幕 + 轻动效），非真口型驱动。形象与授权在「资源 › 数字人」里维护；没手选音色时用形象绑定的音色。
+                  平台数字人与我的专属均可出片：本地形象合成（形象图 + 配音 + 字幕 + 轻动效），非真口型驱动。形象与授权在「资源 › 数字人」里维护；没手选音色时用形象绑定的音色。
                 </p>
               </Label>
               <div v-else class="rounded-[10px] border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[12px] leading-relaxed">
-                还没有可用的数字人（平台数字人维护中，或我的数字人未启用/未确认授权/驱动不可用）。
+                还没有可用的数字人（平台数字人维护中，或我的专属未启用/未确认授权/驱动不可用）。
                 <NuxtLink to="/digital-humans" class="font-medium text-primary underline-offset-2 hover:underline">去新建 →</NuxtLink>
               </div>
             </template>

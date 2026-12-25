@@ -1,13 +1,13 @@
 <template>
   <!--
     数字人选择弹窗：复用 /digital-humans 的列表数据（useDigitalHumans.selectable，
-    平台 + 我的、启用+已授权）与卡片形态，统一走弹窗选择，不再在成片页内联筛选+下拉。
+    平台 + 我的专属（workspace_id 非空）、启用+已授权）与卡片形态，统一走弹窗选择，不再在成片页内联筛选+下拉。
     锚定选择框的下拉面板：标题（已加载/总数）、搜索、筛选标签、点击卡片即选用、试看、已选徽标、加载更多。
   -->
   <PickerDialogShell
     :model-value="modelValue"
     :title="`选择数字人形象（已加载 ${shown.length} / ${filtered.length}）`"
-    description="平台数字人与我的数字人均可出片：本地形象合成，非真口型驱动。点击卡片即选用，可先试看。"
+    description="平台数字人与我的专属均可出片：本地形象合成，非真口型驱动。点击卡片即选用，可先试看。"
     :anchor="anchor"
     v-model:search="search"
     search-placeholder="搜索形象名称或标签（如：商务、坐姿、国风）…"
@@ -48,7 +48,7 @@
           <div class="flex flex-wrap items-center gap-1.5">
             <strong class="text-[14px] font-semibold">{{ trial.name }} · 试看</strong>
             <Badge v-if="normalizeGender(trial.gender)" tone="muted">{{ normalizeGender(trial.gender) === 'female' ? '女性' : '男性' }}</Badge>
-            <Badge tone="outline">{{ trial.source === 'gateway' ? '平台' : '我的专属' }}</Badge>
+            <Badge tone="outline">{{ trial.workspace_id ? '我的专属' : '平台' }}</Badge>
           </div>
           <p class="rounded-[8px] bg-black/70 px-2.5 py-1.5 text-[12.5px] text-white">{{ trialText }}</p>
           <p class="text-[11px] leading-relaxed text-muted-foreground">
@@ -102,7 +102,7 @@
             class="absolute right-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground"
           >✓ 已选</span>
           <span class="absolute left-1.5 top-1.5 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
-            {{ a.source === 'gateway' ? '平台' : '我的专属' }}
+            {{ a.workspace_id ? '我的专属' : '平台' }}
           </span>
         </div>
         <div class="grid gap-1.5 p-2.5">
@@ -111,7 +111,7 @@
             <Badge v-if="normalizeGender(a.gender)" tone="muted">{{ normalizeGender(a.gender) === 'female' ? '女性' : '男性' }}</Badge>
           </div>
           <small class="truncate text-[11px] text-muted-foreground">
-            {{ a.description || (a.source === 'gateway' ? '平台供给 · 形象合成' : '我的数字人 · 已授权') }}
+            {{ a.description || (a.workspace_id ? '我的专属 · 已授权' : '平台供给 · 形象合成') }}
           </small>
           <small v-if="!a.driver_available" class="text-[11px] leading-snug text-amber-600">驱动不可用，暂不可出片</small>
           <div class="flex gap-1.5 pt-0.5">
@@ -154,7 +154,8 @@ const presentTags = computed(() =>
 
 const filters = computed(() => [
   { key: 'all', label: '全部', count: props.items.length },
-  { key: 'mine', label: '我的专属', count: props.items.filter((a) => a.source !== 'gateway').length },
+  { key: 'platform', label: '平台', count: props.items.filter((a) => !a.workspace_id).length },
+  { key: 'mine', label: '我的专属', count: props.items.filter((a) => !!a.workspace_id).length },
   ...presentTags.value.map((t) => ({
     key: `tag:${t}`,
     label: t,
@@ -167,11 +168,12 @@ const filters = computed(() => [
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase();
   return props.items.filter((a) => {
-    if (activeFilter.value === 'mine' && a.source === 'gateway') return false;
+    if (activeFilter.value === 'mine' && !a.workspace_id) return false;
+    if (activeFilter.value === 'platform' && a.workspace_id) return false;
     if (activeFilter.value === 'female' && normalizeGender(a.gender) !== 'female') return false;
     if (activeFilter.value === 'male' && normalizeGender(a.gender) !== 'male') return false;
     if (activeFilter.value.startsWith('tag:') && !`${a.name} ${a.description}`.includes(activeFilter.value.slice(4))) return false;
-    if (q && !`${a.name} ${a.description} ${a.source === 'gateway' ? '平台' : '我的专属'}`.toLowerCase().includes(q)) return false;
+    if (q && !`${a.name} ${a.description} ${a.workspace_id ? '我的专属' : '平台'}`.toLowerCase().includes(q)) return false;
     return true;
   });
 });

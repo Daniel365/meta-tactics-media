@@ -1,15 +1,14 @@
 <template>
   <div class="page-stack">
     <PageHeader
-      eyebrow="AVATAR"
       title="数字人"
-      description="我的数字人：上传形象图、绑定音色、确认授权后在「成片」里选用。平台内置数字人由网关供给，驱动与可用状态由平台维护，这里无需配置。"
+      description="平台数字人由网关供给、只读可用；我的专属只属于当前工作台，上传形象图并确认授权后即可在「成片」里选用。"
     >
       <template #actions>
         <Button variant="ghost" :disabled="loading" @click="reload">
           {{ loading ? '刷新中…' : '刷新' }}
         </Button>
-        <Button variant="primary" @click="startCreate">新增数字人</Button>
+        <Button variant="primary" @click="startCreate">新增我的数字人</Button>
       </template>
     </PageHeader>
 
@@ -17,40 +16,182 @@
       {{ error }}
     </div>
 
-
-    <!-- 默认形象：解析链 工作台默认 → 全局 → 无 -->
-    <Panel title="默认形象" description="成片页选「数字人」但没指定形象时用它。工作台默认留空则回落到全局。">
-      <div class="grid gap-3 sm:grid-cols-2">
-        <Label label="当前生效">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <strong class="text-[13px] font-semibold">{{ defaultAvatar.name || '未设置' }}</strong>
-            <Badge tone="outline">{{ AVATAR_DEFAULT_SOURCE_LABEL[defaultAvatar.source] }}</Badge>
-          </div>
-        </Label>
-        <Label label="设为本工作台默认">
-          <div class="flex items-center gap-1.5">
-            <Select v-model="defaultPick">
-              <option value="">跟随全局</option>
-              <option v-for="v in usableAvatars" :key="v.id" :value="v.id">{{ v.name }}</option>
-            </Select>
-            <Button variant="primary" :disabled="defaultSaving || defaultPick === defaultAvatar.id" @click="applyDefault">
-              {{ defaultSaving ? '保存中…' : '保存' }}
-            </Button>
-          </div>
-        </Label>
+    <Panel title="数字人列表" :description="`平台 ${platformCount} 个 · 我的专属 ${mineCount} 个`">
+      <!-- 默认形象：Panel 内紧凑条，解析链 工作台默认 → 平台默认 → 无 -->
+      <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-secondary/40 px-3 py-2">
+        <span class="text-[12.5px] font-medium text-muted-foreground">默认形象</span>
+        <span class="flex items-center gap-1.5">
+          <strong class="text-[13px] font-semibold">{{ defaultAvatar.name || '未设置' }}</strong>
+          <Badge tone="outline">{{ DEFAULT_SOURCE_LABEL[defaultAvatar.source] }}</Badge>
+        </span>
+        <span class="flex min-w-0 flex-1 items-center gap-1.5 sm:justify-end">
+          <div class="w-[220px] max-w-full"><Select v-model="defaultPick">
+            <option value="">跟随平台默认</option>
+            <option v-for="v in usableAvatars" :key="v.id" :value="v.id">{{ v.name }}{{ v.workspace_id ? '（我的专属）' : '（平台）' }}</option>
+          </Select></div>
+          <Button size="sm" variant="primary" :disabled="defaultSaving || defaultPick === (defaultAvatar.source === 'workspace' ? defaultAvatar.id : '')" @click="applyDefault">
+            {{ defaultSaving ? '保存中…' : '设为默认' }}
+          </Button>
+        </span>
+        <span class="w-full text-[11px] text-muted-foreground">成片没指定形象时用默认形象；被停用或未授权的形象不会被选中。</span>
       </div>
-      <p class="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-        解析链：本工作台默认 → 全局默认 → 无。被停用或未授权的形象不会被选中。
-      </p>
+
+      <!-- 筛选行：归属 + 性别 + 搜索，叠加生效；性别计数为当前归属下的数量 -->
+      <div class="mb-3 flex flex-wrap items-center gap-1.5">
+        <Button
+          v-for="opt in ownershipFilters"
+          :key="opt.key"
+          size="sm"
+          :variant="ownership === opt.key ? 'primary' : 'ghost'"
+          :aria-pressed="ownership === opt.key"
+          @click="ownership = opt.key"
+        >
+          {{ opt.label }}（{{ opt.count }}）
+        </Button>
+        <span class="mx-1 hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
+        <Button
+          v-for="opt in genderFilters"
+          :key="opt.key"
+          size="sm"
+          :variant="genderFilter === opt.key ? 'primary' : 'ghost'"
+          :aria-pressed="genderFilter === opt.key"
+          @click="genderFilter = opt.key"
+        >
+          {{ opt.label }}（{{ opt.count }}）
+        </Button>
+        <div class="min-w-[180px] flex-1 sm:max-w-[280px]">
+          <SearchBox v-model="search" clearable placeholder="搜索名称或说明…" aria-label="搜索数字人" />
+        </div>
+      </div>
+
+      <SkeletonCards v-if="loading && !allRows.length" :count="4" cols-class="grid-cols-2 md:grid-cols-3" />
+      <Empty
+        v-else-if="ownership === 'mine' && !mineCount"
+        mark="人"
+        title="还没有我的专属数字人"
+        description="上传一张本人或已授权的形象图、绑定音色并确认授权，就能在成片里用自己的形象出片。"
+      >
+        <Button size="sm" variant="primary" @click="startCreate">新增我的数字人</Button>
+      </Empty>
+      <Empty
+        v-else-if="!shownRows.length"
+        mark="人"
+        title="没有符合条件的数字人"
+        description="换个关键词，或清除筛选查看全部；未标注性别的形象只在性别「全部」中出现。"
+      >
+        <Button size="sm" variant="outline" @click="clearFilters">清除筛选</Button>
+      </Empty>
+      <div v-else class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-avatar-list>
+        <article
+          v-for="row in shownRows"
+          :key="row.key"
+          class="grid content-start gap-2 overflow-hidden rounded-[12px] border border-border"
+          :class="row.kind === 'platform' && !row.p.available && 'opacity-75'"
+        >
+          <div class="relative aspect-[3/4] bg-secondary">
+            <img
+              v-if="rowImg(row)"
+              :src="rowImg(row)"
+              :alt="rowName(row)"
+              loading="lazy"
+              class="h-full w-full object-cover"
+              @error="onRowImgError(row)"
+            />
+            <span v-else class="grid h-full w-full place-items-center bg-gradient-to-br from-secondary to-background">
+              <span class="grid place-items-center gap-1.5 text-center">
+                <span class="grid h-12 w-12 place-items-center rounded-full bg-background/70 text-[18px] font-semibold text-muted-foreground">{{ rowName(row).slice(0, 1) }}</span>
+                <span class="text-[11px] text-muted-foreground">无形象图</span>
+              </span>
+            </span>
+            <span class="absolute left-1.5 top-1.5 flex flex-wrap gap-1">
+              <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">{{ rowMine(row) ? '我的专属' : '平台' }}</span>
+              <span v-if="row.kind === 'platform' && row.p.basic" class="rounded bg-primary/85 px-1.5 py-0.5 text-[10px] font-medium text-white">基础库</span>
+              <span v-if="row.kind === 'avatar' && row.a.id === defaultAvatar.id" class="rounded bg-primary/85 px-1.5 py-0.5 text-[10px] font-medium text-white">默认</span>
+            </span>
+            <span
+              v-if="row.kind === 'platform'"
+              class="absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-white"
+              :class="row.p.available ? 'bg-emerald-500/90' : 'bg-amber-600/90'"
+            >{{ row.p.available ? '可用' : '维护中' }}</span>
+            <span
+              v-else
+              class="absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-white"
+              :class="row.a.consent ? 'bg-emerald-500/90' : 'bg-amber-600/90'"
+            >{{ row.a.consent ? '已授权' : '未授权' }}</span>
+          </div>
+
+          <div class="grid gap-1.5 p-2.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <strong class="truncate text-[13.5px] font-semibold">{{ rowName(row) }}</strong>
+              <Badge tone="outline">{{ rowMine(row) ? '我的专属' : '平台' }}</Badge>
+              <Badge v-if="rowGender(row)" tone="muted">{{ rowGender(row) === 'female' ? '女' : '男' }}</Badge>
+              <Badge v-if="row.kind === 'avatar' && !row.a.enabled" tone="danger">已停用</Badge>
+            </div>
+            <p class="line-clamp-2 min-h-[16px] text-[12px] text-muted-foreground">{{ rowDesc(row) || '暂无说明' }}</p>
+            <p class="truncate font-mono text-[11px] text-muted-foreground">{{ rowMeta(row) }}</p>
+            <small v-if="row.kind === 'platform' && !row.p.available" class="text-[11px] leading-snug text-amber-600">维护中，暂不可出片（驱动待接入）</small>
+            <small v-else-if="row.kind === 'avatar' && !row.a.driver_available" class="text-[11px] leading-snug text-amber-600">维护中，暂不可出片（驱动由平台维护）</small>
+
+            <div class="flex flex-wrap items-center gap-1 pt-0.5">
+              <Button size="sm" variant="ghost" @click="openTrial(row)">试看</Button>
+              <Button
+                v-if="row.kind === 'avatar' && row.a.enabled && row.a.consent && row.a.id !== defaultAvatar.id"
+                size="sm"
+                variant="ghost"
+                :disabled="busy === row.a.id"
+                @click="setAsDefault(row.a)"
+              >设为默认</Button>
+              <template v-if="row.kind === 'avatar' && row.a.workspace_id">
+                <Button size="sm" variant="ghost" :disabled="busy === row.a.id" @click="startEdit(row.a)">编辑</Button>
+                <Button size="sm" variant="ghost" :disabled="busy === row.a.id" @click="toggleEnabled(row.a)">
+                  {{ row.a.enabled ? '停用' : '启用' }}
+                </Button>
+                <Button size="sm" variant="destructive" :disabled="busy === row.a.id" @click="removeAvatar(row.a)">删除</Button>
+              </template>
+            </div>
+          </div>
+        </article>
+      </div>
     </Panel>
 
-    <!-- 新增 / 编辑：一律走右侧抽屉（见 docs/UI_FORM_CONVENTION.md） -->
+    <!-- 试看：样片视频优先；没有则形象图 + 浏览器样例语音，明示非真口型 -->
+    <Dialog
+      v-model="trialOpen"
+      class="sm:max-w-lg"
+      :title="trial ? `${trial.name} · 试看` : '试看'"
+      :description="trial ? `${trial.mine ? '我的专属' : '平台'} · ${trial.video ? '样片试看' : '形象合成 / 非真口型'}` : undefined"
+    >
+      <div v-if="trial" class="flex flex-col gap-3 sm:flex-row">
+        <div class="relative aspect-[3/4] w-36 shrink-0 overflow-hidden rounded-[10px] bg-secondary">
+          <video v-if="trial.video" :src="trial.video" class="h-full w-full object-cover" controls autoplay playsinline />
+          <img v-else-if="trial.img" :src="trial.img" :alt="trial.name" class="h-full w-full object-cover" />
+          <span v-else class="grid h-full w-full place-items-center text-[20px] font-semibold text-muted-foreground">{{ trial.name.slice(0, 1) }}</span>
+        </div>
+        <div class="grid min-w-0 flex-1 content-start gap-2">
+          <p class="rounded-[8px] bg-black/70 px-2.5 py-1.5 text-[12.5px] text-white">{{ trialText }}</p>
+          <p class="text-[11px] leading-relaxed text-muted-foreground">
+            <template v-if="trial.video">样片为平台供给的试看视频，成片以所选音色与口播稿为准。</template>
+            <template v-else>暂无样片视频：左侧为形象图，语音为浏览器样例音色，仅供试看节奏；成片配音以所选音色为准，非真口型驱动。</template>
+          </p>
+          <div class="flex flex-wrap gap-1.5">
+            <Button v-if="!trial.video" size="sm" variant="outline" @click="toggleTrialVoice">
+              {{ trialSpeaking ? '停止' : '▶ 播放试看' }}
+            </Button>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <Button variant="ghost" @click="closeTrial">关闭</Button>
+      </template>
+    </Dialog>
+
+    <!-- 新增 / 编辑我的专属：右侧抽屉（表单含上传图与授权，保留抽屉形态） -->
     <SideDrawer
       v-model="formOpen"
       size="md"
       :loading="saving"
-      :title="editing ? '编辑数字人' : '新增数字人'"
-      :description="editing ? `正在修改：${editing.name}` : '一张正脸形象图 + 绑定音色 + 授权确认，就能出片。'"
+      :title="editing ? '编辑我的专属数字人' : '新增我的专属数字人'"
+      :description="editing ? `正在修改：${editing.name}（只对当前工作台可见）` : '一张正脸形象图 + 绑定音色 + 授权确认，就能出片；只对当前工作台可见。'"
     >
       <div class="grid gap-4">
         <Label label="形象图">
@@ -100,7 +241,6 @@
           </p>
         </Label>
 
-
         <Label label="说明">
           <Input v-model="form.description" placeholder="适合的题材 / 风格" />
         </Label>
@@ -130,125 +270,18 @@
         </Button>
       </template>
     </SideDrawer>
-
-
-    <!-- 性别筛选：全部 / 男 / 女，未标注只在全部出现；平台与我的数字人共用同一筛选 -->
-    <div class="flex flex-wrap items-center gap-2">
-      <span class="text-[12.5px] font-medium text-muted-foreground">性别</span>
-      <Segmented :model-value="genderFilter" :options="[...GENDER_FILTER_OPTIONS]" @update:model-value="genderFilter = $event as GenderFilter" />
-      <span class="text-[11px] text-muted-foreground">平台 {{ shownPlatformAvatars.length }} · 我的 {{ shownAvatars.length }}</span>
-    </div>
-
-    <!-- 平台数字人：网关供给，只读；maintenance 明示不隐藏 -->
-    <Panel title="平台数字人（网关供给）" :description="`共 ${platformAvatars.length} 个，由网关统一供给，驱动与可用状态由平台维护。维护中的暂不可出片，驱动接通后自动可用。`">
-      <SkeletonCards v-if="loading && !platformAvatars.length" :count="4" cols-class="grid-cols-2 md:grid-cols-3" />
-      <Empty v-else-if="!platformAvatars.length" mark="人" title="平台数字人未同步" description="网关目录暂无数字人，或尚未同步。请在后台「网关资产」手动同步一次。" />
-      <Empty v-else-if="!shownPlatformAvatars.length" mark="人" title="该性别下暂无平台数字人" description="切回「全部」可查看所有平台数字人（未标注性别的只在全部出现）。" />
-      <div v-else class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-platform-avatar-list>
-        <article v-for="a in shownPlatformAvatars"  :key="a.id" class="grid content-start gap-2 overflow-hidden rounded-[12px] border border-border" :class="!a.available && 'opacity-75'">
-          <div class="relative aspect-[3/4] bg-secondary">
-            <img v-if="platformImg(a)" :src="platformImg(a)" :alt="a.name" loading="lazy" class="h-full w-full object-cover" @error="onPlatformImgError(a)" />
-            <span v-else class="grid h-full w-full place-items-center bg-gradient-to-br from-secondary to-background">
-              <span class="grid place-items-center gap-1.5 text-center">
-                <span class="grid h-12 w-12 place-items-center rounded-full bg-background/70 text-[18px] font-semibold text-muted-foreground">{{ a.name.slice(0, 1) }}</span>
-                <span class="text-[11px] text-muted-foreground">无预览图</span>
-              </span>
-            </span>
-            <span class="absolute left-1.5 top-1.5 flex flex-wrap gap-1">
-              <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">平台</span>
-              <span v-if="a.basic" class="rounded bg-primary/85 px-1.5 py-0.5 text-[10px] font-medium text-white">基础库</span>
-            </span>
-            <span class="absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-white" :class="a.available ? 'bg-emerald-500/90' : 'bg-amber-600/90'">{{ a.available ? '可用' : '维护中' }}</span>
-          </div>
-          <div class="grid gap-1.5 p-2.5">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <strong class="truncate text-[13px] font-semibold">{{ a.name }}</strong>
-              <Badge v-if="a.gender" tone="muted">{{ a.gender === 'female' ? '女' : a.gender === 'male' ? '男' : a.gender }}</Badge>
-            </div>
-            <small v-if="a.description" class="truncate text-[11px] text-muted-foreground">{{ a.description }}</small>
-            <small v-if="!a.available" class="text-[11px] leading-snug text-amber-600">维护中，暂不可出片（驱动待接入）</small>
-            <small v-else class="text-[11px] text-muted-foreground">可在「成片」里选用，会员免费供给</small>
-          </div>
-        </article>
-      </div>
-    </Panel>
-
-    <!-- 我的数字人 -->
-    <Panel title="我的数字人" :description="`共 ${avatars.length} 个（全局 ${globalCount} · 本工作台 ${localCount}）`">
-      <SkeletonCards v-if="loading && !avatars.length" :count="4" cols-class="grid-cols-2 md:grid-cols-3" />
-      <Empty v-else-if="!avatars.length" mark="人" title="还没有数字人" description="点右上角「新增数字人」，上传一张形象图并确认授权。" />
-      <Empty v-else-if="!shownAvatars.length" mark="人" title="该性别下暂无我的数字人" description="切回「全部」可查看所有数字人；新增/编辑时可标注性别。" />
-      <div v-else class="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4" data-avatar-list>
-        <article
-          v-for="a in shownAvatars" 
-          :key="a.id"
-          class="grid content-start gap-2 overflow-hidden rounded-[12px] border border-border"
-        >
-          <div class="relative aspect-[3/4] bg-secondary">
-            <img
-              v-if="a.image_url && !brokenImgs.has(`mine:${a.id}`)"
-              :src="apiUrl(a.image_url)"
-              :alt="a.name"
-              loading="lazy"
-              class="h-full w-full object-cover"
-              @error="markBroken(`mine:${a.id}`)"
-            />
-            <span v-else class="grid h-full w-full place-items-center bg-gradient-to-br from-secondary to-background">
-              <span class="grid place-items-center gap-1.5 text-center">
-                <span class="grid h-12 w-12 place-items-center rounded-full bg-background/70 text-[18px] font-semibold text-muted-foreground">{{ a.name.slice(0, 1) }}</span>
-                <span class="text-[11px] text-muted-foreground">无形象图</span>
-              </span>
-            </span>
-            <span class="absolute left-1.5 top-1.5 flex flex-wrap gap-1">
-              <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">{{ a.workspace_id ? '本工作台' : '全局' }}</span>
-              <span v-if="a.is_default" class="rounded bg-primary/85 px-1.5 py-0.5 text-[10px] font-medium text-white">默认</span>
-            </span>
-            <span
-              class="absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-white"
-              :class="a.consent ? 'bg-emerald-500/90' : 'bg-amber-600/90'"
-            >{{ a.consent ? '已授权' : '未授权' }}</span>
-          </div>
-
-          <div class="grid gap-1.5 p-2.5">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <strong class="truncate text-[13px] font-semibold">{{ a.name }}</strong>
-              <Badge v-if="a.gender" tone="muted">{{ a.gender === 'female' ? '女' : a.gender === 'male' ? '男' : a.gender }}</Badge>
-              <Badge v-if="!a.enabled" tone="danger">已停用</Badge>
-            </div>
-            <small class="truncate text-[11px] text-muted-foreground">
-              {{ a.consent ? '授权已确认' : '待确认授权' }} · {{ a.voice_key ? voiceLabel(a.voice_key) : '不绑定音色' }}
-            </small>
-            <small v-if="!a.driver_available" class="text-[11px] leading-snug text-amber-600">
-              维护中，暂不可出片（驱动由平台维护）
-            </small>
-            <small v-else-if="a.description" class="truncate text-[11px] text-muted-foreground">{{ a.description }}</small>
-
-            <div v-if="a.workspace_id" class="flex flex-wrap items-center gap-1.5 pt-0.5">
-              <Button size="sm" variant="ghost" :disabled="busy === a.id" @click="startEdit(a)">编辑</Button>
-              <Button size="sm" :variant="a.enabled ? 'ghost' : 'outline'" :disabled="busy === a.id" @click="toggleEnabled(a)">
-                {{ a.enabled ? '已启用' : '已停用' }}
-              </Button>
-              <Button size="sm" variant="destructive" :disabled="busy === a.id" @click="removeAvatar(a)">删除</Button>
-            </div>
-            <p v-else class="pt-0.5 text-[11px] text-muted-foreground">平台数字人 · 只读，由管理员维护</p>
-          </div>
-        </article>
-      </div>
-    </Panel>
   </div>
 </template>
 
 <script setup lang="ts">
 import {
-  AVATAR_DEFAULT_SOURCE_LABEL,
-  GENDER_FILTER_OPTIONS,
-  matchesGenderFilter,
+  normalizeGender,
   readImageAsDataUrl,
   useDigitalHumans,
   type DigitalHuman,
   type GenderFilter,
   type PlatformDigitalHuman,
-} from '~/composables/useDigitalHumans'; 
+} from '~/composables/useDigitalHumans';
 
 useHead({ title: `数字人 · ${useAppConfig().brand.name}` });
 
@@ -258,51 +291,105 @@ const tts = useTtsVoices();
 const { avatars, platformAvatars, defaultAvatar, loading, error } = dh;
 
 /** 形象图是后端相对路径（/digital-humans/...），要补上 /api 前缀才能被 nitro 代理 */
-const apiUrl = (p: string) => (p.startsWith('/api') ? p : `/api${p}`);
+const apiUrl = (p: string) => (p.startsWith('/api') || p.startsWith('http') ? p : `/api${p}`);
 
 /** 图片加载失败（预览图 404 / 形象图文件丢失）时回落到占位，不留破图图标 */
 const brokenImgs = reactive(new Set<string>());
-const markBroken = (key: string) => { brokenImgs.add(key); };
 
 /**
- * 平台数字人卡片图：本地形象图（后端 image_url，随包内置图）优先——不依赖网关
- * 目录同步是否已带 preview_url、也不依赖网关 3301 是否可达；本地图加载失败再
- * 回落网关 preview_url，两条都失败才显示「无预览图」占位。
+ * 归属口径（严格）：我的专属 = 本工作台私有行（workspace_id 非空）；
+ * 平台 = 网关供给（platform_items）+ 全局行（workspace_id 为空）。
  */
-const platformImg = (a: PlatformDigitalHuman): string => {
-  if (a.image_url && !brokenImgs.has(`platform:${a.id}:local`)) return apiUrl(a.image_url);
-  if (a.preview_url && !brokenImgs.has(`platform:${a.id}:preview`)) return a.preview_url;
+type Row =
+  | { kind: 'platform'; key: string; p: PlatformDigitalHuman }
+  | { kind: 'avatar'; key: string; a: DigitalHuman };
+
+const rowMine = (row: Row) => row.kind === 'avatar' && !!row.a.workspace_id;
+const rowName = (row: Row) => (row.kind === 'platform' ? row.p.name : row.a.name);
+const rowDesc = (row: Row) => (row.kind === 'platform' ? row.p.description : row.a.description);
+const rowGender = (row: Row) => normalizeGender(row.kind === 'platform' ? row.p.gender : row.a.gender);
+const rowMeta = (row: Row) => {
+  const gender = rowGender(row) === 'female' ? '女' : rowGender(row) === 'male' ? '男' : '未标注';
+  if (row.kind === 'platform') return `${gender} · 平台供给 · ${row.p.available ? '可用' : '维护中'}`;
+  const a = row.a;
+  return `${gender} · ${a.voice_key ? voiceLabel(a.voice_key) : '不绑定音色'} · ${a.consent ? '已授权' : '未授权'} · ${a.enabled ? '已启用' : '已停用'}`;
+};
+const rowImg = (row: Row): string => {
+  if (row.kind === 'avatar') {
+    return row.a.image_url && !brokenImgs.has(`mine:${row.a.id}`) ? apiUrl(row.a.image_url) : '';
+  }
+  const p = row.p;
+  if (p.image_url && !brokenImgs.has(`platform:${p.id}:local`)) return apiUrl(p.image_url);
+  if (p.preview_url && !brokenImgs.has(`platform:${p.id}:preview`)) return p.preview_url;
   return '';
 };
-const onPlatformImgError = (a: PlatformDigitalHuman) => {
-  if (a.image_url && !brokenImgs.has(`platform:${a.id}:local`)) {
-    brokenImgs.add(`platform:${a.id}:local`);
-  } else {
-    brokenImgs.add(`platform:${a.id}:preview`);
-  }
+const onRowImgError = (row: Row) => {
+  if (row.kind === 'avatar') { brokenImgs.add(`mine:${row.a.id}`); return; }
+  if (row.p.image_url && !brokenImgs.has(`platform:${row.p.id}:local`)) brokenImgs.add(`platform:${row.p.id}:local`);
+  else brokenImgs.add(`platform:${row.p.id}:preview`);
 };
+
+/** 全部行：我的专属在前，其后平台（网关供给 + 全局行） */
+const allRows = computed<Row[]>(() => [
+  ...avatars.value.filter((a) => !!a.workspace_id).map((a) => ({ kind: 'avatar' as const, key: `a:${a.id}`, a })),
+  ...platformAvatars.value.map((p) => ({ kind: 'platform' as const, key: `p:${p.id}`, p })),
+  ...avatars.value.filter((a) => !a.workspace_id).map((a) => ({ kind: 'avatar' as const, key: `a:${a.id}`, a })),
+]);
+const mineCount = computed(() => avatars.value.filter((a) => !!a.workspace_id).length);
+const platformCount = computed(() => allRows.value.length - mineCount.value);
+
+const ownership = ref<'all' | 'platform' | 'mine'>('all');
+const genderFilter = ref<GenderFilter>('all');
+const search = ref('');
+
+const ownershipRows = computed(() =>
+  ownership.value === 'mine'
+    ? allRows.value.filter(rowMine)
+    : ownership.value === 'platform'
+      ? allRows.value.filter((r) => !rowMine(r))
+      : allRows.value,
+);
+const ownershipFilters = computed(() => [
+  { key: 'all' as const, label: '全部', count: allRows.value.length },
+  { key: 'platform' as const, label: '平台', count: platformCount.value },
+  { key: 'mine' as const, label: '我的专属', count: mineCount.value },
+]);
+/** 性别计数按当前归属口径，未标注只在「全部」出现 */
+const genderFilters = computed(() => [
+  { key: 'all' as const, label: '全部', count: ownershipRows.value.length },
+  { key: 'male' as const, label: '男', count: ownershipRows.value.filter((r) => rowGender(r) === 'male').length },
+  { key: 'female' as const, label: '女', count: ownershipRows.value.filter((r) => rowGender(r) === 'female').length },
+]);
+const shownRows = computed(() => {
+  const q = search.value.trim().toLowerCase();
+  return ownershipRows.value.filter((row) => {
+    if (genderFilter.value !== 'all' && rowGender(row) !== genderFilter.value) return false;
+    if (q && !`${rowName(row)} ${rowDesc(row)} ${rowMine(row) ? '我的专属' : '平台'}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+});
+const clearFilters = () => {
+  ownership.value = 'all';
+  genderFilter.value = 'all';
+  search.value = '';
+};
+
+const usableAvatars = computed(() => avatars.value.filter((a) => a.enabled && a.consent));
+
+/** 音色下拉：走音色中心，和成片页同源 */
+const voiceOptions = computed(() => tts.selectable.value.map((v) => ({ key: v.key, label: v.label })));
+const voiceLabel = tts.voiceLabel;
 
 const reload = () => dh.load(workspace.value?.id ?? '');
 onMounted(async () => {
   await Promise.all([dh.load(workspace.value?.id ?? ''), tts.load(workspace.value?.id ?? '')]);
 });
 
-/** 性别筛选：全部 / 男 / 女，未标注只在全部出现；平台与我的共用 */
-const genderFilter = ref<GenderFilter>('all');
-const shownPlatformAvatars = computed(() => platformAvatars.value.filter((a) => matchesGenderFilter(a.gender, genderFilter.value)));
-const shownAvatars = computed(() => avatars.value.filter((a) => matchesGenderFilter(a.gender, genderFilter.value)));
-
-const usableAvatars = computed(() => avatars.value.filter((a) => a.enabled && a.consent));
-const globalCount = computed(() => avatars.value.filter((a) => !a.workspace_id).length);
-const localCount = computed(() => avatars.value.filter((a) => !!a.workspace_id).length);
-
-/** 音色下拉：走音色中心，和成片页同源 */
-const voiceOptions = computed(() => tts.selectable.value.map((v) => ({ key: v.key, label: v.label })));
-const voiceLabel = tts.voiceLabel;
-
 /* ---------------- 默认形象 ---------------- */
+const DEFAULT_SOURCE_LABEL = { workspace: '工作台默认', global: '平台默认', none: '未设置' } as const;
 const defaultPick = ref('');
 const defaultSaving = ref(false);
+const busy = ref('');
 watch(defaultAvatar, (d) => {
   defaultPick.value = d.source === 'workspace' ? d.id : '';
 }, { immediate: true });
@@ -311,13 +398,70 @@ const applyDefault = async () => {
   defaultSaving.value = true;
   try {
     await dh.setDefault(workspace.value?.id ?? '', defaultPick.value);
-    notify(defaultPick.value ? '默认形象已更新' : '已改为跟随全局默认');
+    notify(defaultPick.value ? '默认形象已更新' : '已改为跟随平台默认');
   } catch (e: any) {
     notify(e?.message ?? '保存失败');
   } finally {
     defaultSaving.value = false;
   }
 };
+const setAsDefault = async (a: DigitalHuman) => {
+  busy.value = a.id;
+  try {
+    await dh.setDefault(workspace.value?.id ?? '', a.id);
+    notify(`已设「${a.name}」为默认形象`);
+  } catch (e: any) {
+    notify(e?.message ?? '保存失败');
+  } finally {
+    busy.value = '';
+  }
+};
+
+/* ---------------- 试看 ---------------- */
+const trial = ref<{ name: string; img: string; video: string; mine: boolean; gender: string } | null>(null);
+const trialOpen = computed({
+  get: () => !!trial.value,
+  set: (v: boolean) => { if (!v) closeTrial(); },
+});
+const trialSpeaking = ref(false);
+const trialText = computed(() => (trial.value ? `你好，我是${trial.value.name}，欢迎使用元弈梦媒。` : ''));
+const stopTrialVoice = () => {
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+  trialSpeaking.value = false;
+};
+const toggleTrialVoice = () => {
+  if (!trial.value) return;
+  if (trialSpeaking.value) { stopTrialVoice(); return; }
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  window.speechSynthesis.cancel();
+  const utter = new SpeechSynthesisUtterance(trialText.value);
+  utter.lang = 'zh-CN';
+  utter.pitch = trial.value.gender === 'male' ? 0.85 : 1.1;
+  const voices = window.speechSynthesis.getVoices();
+  utter.voice = voices.find((v) => v.lang?.toLowerCase().startsWith('zh')) ?? null;
+  utter.onend = () => { trialSpeaking.value = false; };
+  utter.onerror = () => { trialSpeaking.value = false; };
+  trialSpeaking.value = true;
+  window.speechSynthesis.speak(utter);
+};
+const openTrial = (row: Row) => {
+  stopTrialVoice();
+  const rawVideo = row.kind === 'platform'
+    ? row.p.sample_video_url || row.p.sample_url || row.p.video_url || ''
+    : row.a.sample_video_url || '';
+  trial.value = {
+    name: rowName(row),
+    img: rowImg(row),
+    video: rawVideo ? apiUrl(rawVideo) : '',
+    mine: rowMine(row),
+    gender: rowGender(row),
+  };
+};
+const closeTrial = () => {
+  stopTrialVoice();
+  trial.value = null;
+};
+onBeforeUnmount(stopTrialVoice);
 
 /* ---------------- 新增 / 编辑 ---------------- */
 const blank = () => ({
@@ -329,18 +473,16 @@ const blank = () => ({
   consent_note: '',
 });
 const form = reactive(blank());
-const formImage = ref('');       // 新选的图（base64 data url），空 = 不改图
+const formImage = ref('');
 const formImageW = ref(0);
 const formImageH = ref(0);
-const formPreview = ref('');     // 预览：新图优先，编辑时回落到已有图
+const formPreview = ref('');
 const editing = ref<DigitalHuman | null>(null);
 const formOpen = ref(false);
 const saving = ref(false);
-const busy = ref('');
 
 const canSubmit = computed(() => {
   if (!form.name.trim()) return false;
-  // 新增必须带图；编辑不换图可以，但记录本身得有图
   if (!editing.value && !formImage.value) return false;
   if (!form.consent) return false;
   return true;
@@ -418,13 +560,15 @@ const submit = async () => {
     }
     if (editing.value) {
       await dh.update(editing.value.id, body);
-      notify('数字人已更新');
+      notify('我的专属数字人已更新');
     } else {
       await dh.create({ ...body, workspace_id: workspace.value?.id ?? '' });
-      notify('数字人已新增');
+      notify('我的专属数字人已新增');
     }
-    // 成功才关抽屉；失败保持打开，别把用户输入和已选的图丢掉
     formOpen.value = false;
+    ownership.value = 'mine';
+    genderFilter.value = 'all';
+    search.value = '';
   } catch (e: any) {
     notify(e?.message ?? '保存失败');
   } finally {

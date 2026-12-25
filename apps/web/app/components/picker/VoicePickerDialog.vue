@@ -1,7 +1,7 @@
 <template>
   <!--
     音色选择下拉：与数字人选择同一形态（PickerDialogShell，锚定选择框），
-    标题「共 N 个，可先试听再选用」、搜索、全部/我的专属/女声/男声、两列卡片点击即选用、试听、已选。
+    标题「共 N 个，可先试听再选用」、搜索、全部/平台/我的专属/女声/男声、两列卡片点击即选用、试听、已选。
     试听为浏览器样例语音（后端无试听合成接口时），与成片音色不完全一致，页面明示。
   -->
   <PickerDialogShell
@@ -43,8 +43,7 @@
             <div class="flex flex-wrap items-center gap-1.5">
               <strong class="truncate text-[13.5px] font-semibold">{{ v.label }}</strong>
               <Badge v-if="normalizeVoiceGender(v.gender)" tone="muted">{{ GENDER_LABEL[normalizeVoiceGender(v.gender)] }}</Badge>
-              <Badge v-if="v.workspace_id" tone="outline">我的专属</Badge>
-              <Badge v-else-if="v.source === 'builtin-seed'" tone="muted">内置</Badge>
+              <Badge tone="outline">{{ v.workspace_id ? '我的专属' : '平台' }}</Badge>
               <span
                 v-if="v.key === selectedKey"
                 class="rounded-full bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground"
@@ -89,6 +88,7 @@ const visibleCount = ref(PAGE_SIZE);
 
 const filters = computed(() => [
   { key: 'all', label: '全部', count: props.items.length },
+  { key: 'platform', label: '平台', count: props.items.filter((v) => !v.workspace_id).length },
   { key: 'mine', label: '我的专属', count: props.items.filter((v) => !!v.workspace_id).length },
   { key: 'female', label: '女声', count: props.items.filter((v) => normalizeVoiceGender(v.gender) === 'female').length },
   { key: 'male', label: '男声', count: props.items.filter((v) => normalizeVoiceGender(v.gender) === 'male').length },
@@ -98,9 +98,10 @@ const filtered = computed(() => {
   const q = search.value.trim().toLowerCase();
   return props.items.filter((v) => {
     if (activeFilter.value === 'mine' && !v.workspace_id) return false;
+    if (activeFilter.value === 'platform' && v.workspace_id) return false;
     if (activeFilter.value === 'female' && normalizeVoiceGender(v.gender) !== 'female') return false;
     if (activeFilter.value === 'male' && normalizeVoiceGender(v.gender) !== 'male') return false;
-    if (q && !`${v.label} ${v.key} ${v.description}`.toLowerCase().includes(q)) return false;
+    if (q && !`${v.label} ${v.key} ${v.description} ${v.workspace_id ? '我的专属' : '平台'}`.toLowerCase().includes(q)) return false;
     return true;
   });
 });

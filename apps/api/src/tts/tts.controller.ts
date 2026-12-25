@@ -1,5 +1,6 @@
-import { Body, Controller, Delete, ForbiddenException, Get, Optional, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Optional, Param, Post, Put, Query, Req, Res } from '@nestjs/common';
 import { AdminService } from '../admin/admin.service';
+import { AuthService } from '../auth/auth.service';
 import { sessionCandidates } from '../common/session-cookie';
 import { TtsService } from './tts.service';
 
@@ -23,6 +24,7 @@ export class TtsController {
   constructor(
     private readonly svc: TtsService,
     @Optional() private readonly adminSvc?: AdminService,
+    @Optional() private readonly auth?: AuthService,
   ) {}
 
   /** 当前请求是否为具备指定权限点的管理员（cookie metadream_admin_sid，与后台同一会话；旧名仅 DB 有效才认） */
@@ -64,6 +66,29 @@ export class TtsController {
   @Put('default')
   setDefault(@Body() body: { workspace_id?: string; key?: string }) {
     return this.svc.setDefault(body?.workspace_id ?? '', body?.key ?? '');
+  }
+
+  /**
+   * 试听（3100 用户端）：登录校验后按条目 key 本机 say 合成 wav，复用 service.preview，
+   * 与后台 voice-center preview 同源、不降级到其他音色、不扣积分。
+   * 私有音色只许本工作台试听（claimed workspace_id 须一致），管理员放行。
+   */
+  @Post(':id/preview')
+  preview(@Req() req: any, @Param('id') id: string, @Body() body: any, @Res() res: any) {
+    if (!this.auth) throw new ForbiddenException('试听服务未就绪');
+    this.auth.requireUserId(sessionCandidates(req, 'user'));
+    const ws = this.svc.workspaceOf(id);
+    if (ws) {
+      const claimed = String(body?.workspace_id ?? '').trim();
+      if (claimed !== ws && !this.isAdmin(req, 'voices:read')) {
+        throw new ForbiddenException('只能试听本工作台的音色');
+      }
+    }
+    const preview = this.svc.preview(id);
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Content-Length', String(preview.buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(preview.buffer);
   }
 
   /* ---- CRUD ---- */
