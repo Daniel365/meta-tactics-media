@@ -38,7 +38,7 @@ const props = defineProps<{ modelValue: boolean; title?: string; description?: s
 defineSlots<{ default?: () => any; footer?: () => any }>();
 const emit = defineEmits<{ 'update:modelValue': [boolean] }>();
 
-/** Esc 关闭：只有 overlay 栈顶的 Dialog 响应；命令面板(z-100)开着时由它自己处理 */
+/** Esc 关闭：只有 overlay 栈顶的 Dialog 响应；命令面板(z-[119])开着时由它自己处理 */
 const overlayId = `dialog:${useId()}`;
 watch(
   () => props.modelValue,

@@ -23,10 +23,12 @@
       >{{ realtime.unread > 99 ? '99+' : realtime.unread }}</span>
     </button>
 
-    <!-- 通知右侧侧边栏（抽屉）：遮罩点击 / Esc / 关闭钮关闭 -->
+    <!-- 通知右侧侧边栏（抽屉）：遮罩点击 / Esc / 关闭钮关闭。
+         z-[121] 与 SideDrawer 同层：盖住顶栏 z-[115]/流水线胶囊 z-[114]/移动侧栏 z-[117]/副驾胶囊 z-[92]/toast z-[95]/Dialog z-[120]，
+         低于工作台切换 z-[125]/媒体预览 z-[130]/语音浮层 z-[200]。勿降回 z-[90]——会被顶栏压住抽屉标题与关闭钮。 -->
     <Teleport to="body">
       <Transition name="bell-drawer">
-        <div v-if="open" class="fixed inset-0 z-[90]">
+        <div v-if="open" class="fixed inset-0 z-[121]">
           <div class="bell-drawer-overlay absolute inset-0 bg-black/40 backdrop-blur-[2px]" aria-hidden="true" @click="close" />
           <aside
             class="bell-drawer-panel absolute right-0 top-0 flex h-full max-w-[92vw] flex-col border-l border-border bg-background shadow-2xl"

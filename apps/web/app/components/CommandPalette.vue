@@ -6,9 +6,10 @@
       leave-active-class="transition duration-100 ease-in"
       leave-to-class="opacity-0"
     >
+      <!-- z-[119]：盖住顶栏 z-[115]/流水线胶囊 z-[114]/移动侧栏 z-[117]，低于 Dialog z-[120]/SideDrawer 与通知抽屉 z-[121] -->
       <div
         v-if="palette.state.open"
-        class="fixed inset-0 z-[100] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-[2px]"
+        class="fixed inset-0 z-[119] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-[2px]"
         @click.self="close"
       >
         <Transition
