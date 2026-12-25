@@ -9,7 +9,8 @@
     "dev:api": "pnpm --filter @metadream/api dev",
     "dev:admin": "pnpm --filter @metadream/admin dev",
     "guard": "node scripts/dev-guard.mjs",
-    "build": "pnpm --filter @metadream/api build && pnpm --filter @metadream/web build",
+    "build": "pnpm --filter meta-payment-core build && pnpm --filter @metadream/api build && pnpm --filter @metadream/web build",
+    "test:payment": "pnpm --filter meta-payment-core test",
     "start": "pnpm --parallel --filter \"./apps/*\" start",
     "test:e2e": "node e2e/run-all.mjs"
   }

@@ -1,27 +1,37 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { DynamicConfigService } from '../config-center/dynamic-config.service';
-import { StorageService } from '../storage/storage.service';
 import {
+  AlipayAdapter,
   ChannelAdapter,
   CreatePaymentResult,
+  MetaPaymentCore,
   NotifyResult,
+  PAY_SCHEMA_SQL,
   PayOrderInput,
+  PaymentConfigGetter,
   QueryPaymentResult,
   RefundInput,
-} from './channel-adapter';
-import { WechatAdapter } from './wechat.adapter';
-import { AlipayAdapter } from './alipay.adapter';
+  WechatAdapter,
+  bizOrderNoAppCode,
+  sanitizePayload,
+} from 'meta-payment-core';
+import { DynamicConfigService } from '../config-center/dynamic-config.service';
+import { StorageService } from '../storage/storage.service';
 
 /**
- * 支付组件门面：渠道可用性、适配器分发、回调验签 + 事件日志。
+ * 支付组件门面（梦媒宿主层）：渠道可用性、适配器分发、回调验签 + 事件日志。
+ *
+ * PAY1 起渠道适配器与统一契约来自共享内核 meta-payment-core（packages/meta-payment-core），
+ * 本服务只做 Nest 接线：把 DynamicConfigService 适配成内核的 PaymentConfigGetter 注入，
+ * 商户参数仍在 3102 配置中心维护（加密/脱敏/热生效），密钥不进 env/聊天。
+ * 对 Billing 的接口（availableChannels/adapterFor/handleNotify 等）保持不变。
  *
  * 边界：本服务不碰订单表、不做履约。回调验签通过后返回 NotifyResult，
  * 由控制器发 'order.paid' 事件，Billing 订阅后核对金额并履约（须按 orderNo 幂等，
  * 因为渠道在未收到成功应答时会重复回调）。
  *
  * 配置键：payment.mock_enabled —— 开发模拟支付开关（仅开发模式展示，
- * 真正的 mock 履约由 Billing 侧处理，本服务没有 mock 适配器）。
+ * 真正的 mock 履约由 Billing 侧处理，内核没有 mock 适配器，生产默认关）。
  */
 
 export interface AvailableChannel {
@@ -31,20 +41,36 @@ export interface AvailableChannel {
 }
 
 const PAYLOAD_MAX_CHARS = 4000;
-/** 落日志前必须打码的键名（签名、密钥、密文一律不落库） */
-const SENSITIVE_KEY = /sign|key|secret|token|password|authorization|ciphertext/i;
 
 @Injectable()
 export class PaymentService {
   private readonly logger = new Logger(PaymentService.name);
   private tableReady = false;
 
+  /** 共享内核实例：契约入口（createPayment 等 §3.2 接口）与适配器分发都经它 */
+  readonly core: MetaPaymentCore;
+  private readonly wechat: WechatAdapter;
+  private readonly alipay: AlipayAdapter;
+
   constructor(
     private readonly config: DynamicConfigService,
-    private readonly wechat: WechatAdapter,
-    private readonly alipay: AlipayAdapter,
     private readonly storage: StorageService,
-  ) {}
+  ) {
+    const getter: PaymentConfigGetter = {
+      getString: (key) => this.config.getString(key),
+      getBool: (key) => this.config.getBool(key),
+    };
+    const logger = {
+      warn: (message: string) => this.logger.warn(message),
+      log: (message: string) => this.logger.log(message),
+      error: (message: string) => this.logger.error(message),
+    };
+    this.wechat = new WechatAdapter(getter, logger);
+    this.alipay = new AlipayAdapter(getter, logger);
+    this.core = new MetaPaymentCore({
+      adapters: { wechat: this.wechat, alipay: this.alipay },
+    });
+  }
 
   private mockEnabled(): boolean {
     try {
@@ -56,6 +82,7 @@ export class PaymentService {
 
   /** 只返回已配置完整的渠道（未配置的不向用户展示），mock 开关开启时附带模拟渠道 */
   availableChannels(): AvailableChannel[] {
+    this.ensureTable();
     const channels: AvailableChannel[] = [];
     if (this.wechat.isConfigured()) {
       channels.push({ channel: 'wechat', label: '微信支付', configured: true });
@@ -70,11 +97,10 @@ export class PaymentService {
   }
 
   adapterFor(channel: string): ChannelAdapter {
-    if (channel === 'wechat') return this.wechat;
-    if (channel === 'alipay') return this.alipay;
     if (channel === 'mock') {
       throw new Error('[payment] mock 渠道无真实适配器，模拟履约由 Billing 处理');
     }
+    if (channel === 'wechat' || channel === 'alipay') return this.core.adapterFor(channel);
     throw new Error(`[payment] 未知支付渠道：${channel}`);
   }
 
@@ -144,22 +170,32 @@ export class PaymentService {
     }
   }
 
-  /** 惰性建表（仿 system/config.service 的 dbReady 模式，首次写日志前确保表存在） */
+  /**
+   * 惰性建表（仿 system/config.service 的 dbReady 模式，首次用前确保表存在）。
+   * payment_events 是存量日志表（3102 订单详情在读）；pay_* 是 PAY0 契约表，
+   * 过渡期落在梦媒库以 pay_ 前缀隔离，抽独立支付服务时整表迁移。
+   */
   private ensureTable(): boolean {
     if (this.tableReady) return true;
     if (!this.dbReady) return false;
-    this.storage.exec(`
-      CREATE TABLE IF NOT EXISTS payment_events (
-        id         TEXT PRIMARY KEY,
-        order_no   TEXT,
-        channel    TEXT,
-        event_type TEXT,
-        payload    TEXT,
-        verified   INTEGER DEFAULT 0,
-        created_at TEXT
-      );
-      CREATE INDEX IF NOT EXISTS idx_payment_events_order ON payment_events(order_no, created_at);
-    `);
+    try {
+      this.storage.exec(`
+        CREATE TABLE IF NOT EXISTS payment_events (
+          id         TEXT PRIMARY KEY,
+          order_no   TEXT,
+          channel    TEXT,
+          event_type TEXT,
+          payload    TEXT,
+          verified   INTEGER DEFAULT 0,
+          created_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_payment_events_order ON payment_events(order_no, created_at);
+      `);
+      this.storage.exec(PAY_SCHEMA_SQL);
+    } catch (e) {
+      this.logger.warn(`[payment] 支付表建表失败：${(e as Error).message}`);
+      return false;
+    }
     this.tableReady = true;
     return true;
   }
@@ -167,6 +203,7 @@ export class PaymentService {
   /**
    * 落支付事件日志。日志失败绝不能影响回调主流程（渠道会因非成功应答重试，
    * 履约幂等的前提下重试无害，但无谓重试会放大重复履约压力），故全程吞错只告警。
+   * 存量 payment_events 与契约 pay_events 双写，pay_events 写失败不影响存量日志。
    */
   private logEvent(event: {
     orderNo: string;
@@ -181,6 +218,7 @@ export class PaymentService {
         return;
       }
       const payload = sanitizePayload(event.payload).slice(0, PAYLOAD_MAX_CHARS);
+      const createdAt = new Date().toISOString();
       this.storage.run(
         'INSERT INTO payment_events (id,order_no,channel,event_type,payload,verified,created_at) VALUES (?,?,?,?,?,?,?)',
         randomUUID().replace(/-/g, ''),
@@ -189,32 +227,32 @@ export class PaymentService {
         event.eventType,
         payload,
         event.verified ? 1 : 0,
-        new Date().toISOString(),
+        createdAt,
       );
+      try {
+        this.storage.run(
+          `INSERT INTO pay_events
+             (id,app_code,biz_order_no,payment_no,channel,event_type,direction,payload,verified,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          randomUUID().replace(/-/g, ''),
+          bizOrderNoAppCode(event.orderNo ?? '') ?? 'metadream',
+          event.orderNo ?? '',
+          '',
+          event.channel,
+          event.eventType,
+          'channel_notify',
+          payload,
+          event.verified ? 1 : 0,
+          createdAt,
+        );
+      } catch (e) {
+        this.logger.warn(`[payment] pay_events 日志写入失败：${(e as Error).message}`);
+      }
     } catch (e) {
       this.logger.warn(`[payment] 支付事件日志写入失败：${(e as Error).message}`);
     }
   }
 }
 
-/** 递归打码敏感键后序列化；循环引用/不可序列化时退回 String() */
-export function sanitizePayload(payload: any): string {
-  const seen = new WeakSet<object>();
-  const walk = (value: any): any => {
-    if (value === null || typeof value !== 'object') return value;
-    if (Buffer.isBuffer(value)) return `<buffer ${value.length} bytes>`;
-    if (seen.has(value)) return '<circular>';
-    seen.add(value);
-    if (Array.isArray(value)) return value.map(walk);
-    const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = SENSITIVE_KEY.test(k) ? '***' : walk(v);
-    }
-    return out;
-  };
-  try {
-    return JSON.stringify(walk(payload)) ?? '';
-  } catch {
-    return String(payload ?? '');
-  }
-}
+/** 兼容旧导入路径；实现已抽入 meta-payment-core */
+export { sanitizePayload };

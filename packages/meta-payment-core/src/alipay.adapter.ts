@@ -1,6 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
 import * as crypto from 'node:crypto';
-import { DynamicConfigService } from '../config-center/dynamic-config.service';
+import { consolePaymentLogger, PaymentConfigGetter, PaymentLogger } from './config';
 import {
   ChannelAdapter,
   CreatePaymentResult,
@@ -15,7 +14,7 @@ import {
 /**
  * 支付宝 RSA2 适配器（电脑网站支付 page pay 为默认，precreate 扫码可选）。
  *
- * 配置键（全部经 DynamicConfigService 读取，后台动态配置中心维护）：
+ * 配置键（全部经注入的 PaymentConfigGetter 读取，宿主项目后台配置中心维护）：
  *   payment.alipay.enabled           开关
  *   payment.alipay.app_id            应用 APPID
  *   payment.alipay.private_key       应用私钥 PEM（容忍无头尾 base64）
@@ -148,12 +147,12 @@ interface AlipayConfig {
   sandbox: boolean;
 }
 
-@Injectable()
 export class AlipayAdapter implements ChannelAdapter {
   readonly channel = 'alipay' as const;
-  private readonly logger = new Logger(AlipayAdapter.name);
-
-  constructor(private readonly config: DynamicConfigService) {}
+  constructor(
+    private readonly config: PaymentConfigGetter,
+    private readonly logger: PaymentLogger = consolePaymentLogger,
+  ) {}
 
   private cfg(): AlipayConfig {
     const str = (key: string) => {

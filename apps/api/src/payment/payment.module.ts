@@ -2,11 +2,12 @@ import { Module } from '@nestjs/common';
 import { ConfigCenterModule } from '../config-center/config-center.module';
 import { PaymentController } from './payment.controller';
 import { PaymentService } from './payment.service';
-import { WechatAdapter } from './wechat.adapter';
-import { AlipayAdapter } from './alipay.adapter';
 
 /**
- * 支付组件模块。集成方需：
+ * 支付组件模块（梦媒宿主层）。渠道适配器与契约在共享内核 meta-payment-core，
+ * PaymentService 构造时把 DynamicConfigService 适配成内核配置 getter 注入，
+ * 故这里不再单独注册 WechatAdapter/AlipayAdapter provider。
+ * 集成方需：
  * 1. 在 AppModule imports 中加入 PaymentModule；
  * 2. 保证 DynamicConfigService 由 ConfigCenterModule 提供并导出；
  * 3. 保证 DomainEventsService（../common/domain-events）可注入
@@ -18,7 +19,7 @@ import { AlipayAdapter } from './alipay.adapter';
 @Module({
   imports: [ConfigCenterModule],
   controllers: [PaymentController],
-  providers: [PaymentService, WechatAdapter, AlipayAdapter],
+  providers: [PaymentService],
   exports: [PaymentService],
 })
 export class PaymentModule {}

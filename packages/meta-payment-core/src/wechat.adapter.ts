@@ -1,6 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
 import * as crypto from 'node:crypto';
-import { DynamicConfigService } from '../config-center/dynamic-config.service';
+import { consolePaymentLogger, PaymentConfigGetter, PaymentLogger } from './config';
 import {
   ChannelAdapter,
   CreatePaymentResult,
@@ -15,7 +14,7 @@ import {
 /**
  * 微信支付 APIv3 Native（扫码）适配器。
  *
- * 配置键（全部经 DynamicConfigService 读取，后台动态配置中心维护）：
+ * 配置键（全部经注入的 PaymentConfigGetter 读取，宿主项目后台配置中心维护）：
  *   payment.wechat.enabled             开关
  *   payment.wechat.app_id              应用 AppID（公众号/小程序/开放平台，须与商户号绑定）
  *   payment.wechat.mch_id              商户号
@@ -122,12 +121,12 @@ interface WechatConfig {
   sandbox: boolean;
 }
 
-@Injectable()
 export class WechatAdapter implements ChannelAdapter {
   readonly channel = 'wechat' as const;
-  private readonly logger = new Logger(WechatAdapter.name);
-
-  constructor(private readonly config: DynamicConfigService) {}
+  constructor(
+    private readonly config: PaymentConfigGetter,
+    private readonly logger: PaymentLogger = consolePaymentLogger,
+  ) {}
 
   private cfg(): WechatConfig {
     const str = (key: string) => {

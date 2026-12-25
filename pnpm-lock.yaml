@@ -83,6 +83,9 @@ importers:
       express:
         specifier: ^5.3.0
         version: 5.3.0(supports-color@10.2.2)
+      meta-payment-core:
+        specifier: workspace:*
+        version: link:../../packages/meta-payment-core
       redis:
         specifier: ^4.7.0
         version: 4.7.1
@@ -151,6 +154,15 @@ importers:
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5
+
+  packages/meta-payment-core:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.7
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
 
 packages:
 

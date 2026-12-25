@@ -3,10 +3,10 @@
  *
  * 设计约定：
  * - 金额一律以「分」为整数（amountFen / paidFen），渠道侧的元/分换算在各适配器内部完成，
- *   上层（Billing）永远只见到分，避免浮点误差进入订单账目。
+ *   上层（业务项目）永远只见到分，避免浮点误差进入订单账目。
  * - 适配器只负责「与渠道通信 + 签名/验签/解密」，不碰订单表、不做履约；
- *   回调验签通过后由 PaymentService / PaymentController 把结果以 'order.paid' 事件抛给 Billing。
- * - 所有商户参数（app_id、密钥、回调地址……）经 DynamicConfigService 读取，
+ *   回调验签通过后由宿主项目把结果以 payment.paid 事件交给业务履约（梦媒现为 order.paid）。
+ * - 所有商户参数（app_id、密钥、回调地址……）经注入的 PaymentConfigGetter 读取，
  *   代码里不写死任何商户密钥；未配置完整时 isConfigured() 返回 false，
  *   强行调用会抛带渠道前缀的 Error。
  * - 签名验签只用 Node 内置 crypto，不引入第三方 SDK。
@@ -67,7 +67,7 @@ export interface RefundInput {
 export interface NotifyResult {
   orderNo: string;
   tradeNo?: string;
-  /** 实付金额，单位：分（Billing 履约前必须与订单应付金额核对） */
+  /** 实付金额，单位：分（业务履约前必须与订单应付金额核对） */
   paidFen: number;
   paidAt?: string;
   /** 渠道事件类型（微信 TRANSACTION.SUCCESS / 支付宝 TRADE_SUCCESS 等） */
