@@ -4,12 +4,10 @@ import type { ConfigGroup } from '~/types/admin'
 
 /**
  * 支付渠道配置：通用渠道维护（专用表 payment_channel_configs）。
- * 渠道不定平台：channel_type / checkout_kind 自由填写（下拉仅建议），
- * 列表 + 新增/编辑正常表单（名称、描述、启停、排序、config 键值/JSON、extra），
- * 支持增删改、启停、排序。wechat/alipay 只是迁移进来的两行数据；
- * 无运行时适配器的渠道明示「无适配器」，只维护配置、不可下单。
- * 敏感 config 值整段加密落库、只写不回显，掩码/留空保留原值。
- * 支付通用项仍走配置中心；JSON 导入/导出为通用 channels map，兼容旧结构。
+ * 表单只展示中文人话标签，英文字段名只作内部键不展示；
+ * 结算方式按渠道下拉选择（目录由后端下发），决定运行时分发、必填与模板，
+ * 未接通的结算方式明示不可下单；商户参数可按渠道+结算方式一键填充模板。
+ * 敏感参数整段加密落库、只写不回显，掩码/留空保留原值。
  */
 const api = useAdminApi()
 const toast = useToast()
@@ -26,9 +24,30 @@ interface ChannelField {
   value: unknown
   configured: boolean
 }
+interface TemplateField {
+  field: string
+  label: string
+  desc: string
+  type: string
+  secret: boolean
+  required: boolean
+  default_value?: unknown
+}
+interface CheckoutKind {
+  value: string
+  label: string
+  mode: string | null
+  supported: boolean
+  scene_note: string
+  required_fields: string[]
+  template_fields: TemplateField[]
+}
 interface PaymentChannel {
   channel_type: string
   checkout_kind: string
+  checkout_label: string
+  checkout_supported: boolean
+  checkout_scene_note: string
   name: string
   description: string
   status: number
@@ -45,6 +64,7 @@ interface PaymentChannel {
 const loading = ref(true)
 const error = ref('')
 const channels = ref<PaymentChannel[]>([])
+const checkoutCatalog = ref<Record<string, { label: string; kinds: CheckoutKind[] }>>({})
 const generalGroup = ref<ConfigGroup | undefined>(undefined)
 
 async function load() {
@@ -56,6 +76,7 @@ async function load() {
       api.get('/configs', { silent: true }),
     ])
     channels.value = channelData?.channels ?? []
+    checkoutCatalog.value = channelData?.checkout_catalog ?? {}
     generalGroup.value = (configData?.groups ?? []).find((g: ConfigGroup) => g.component === 'payment')
   } catch (e: any) {
     error.value = e?.status === 403 ? '无权限查看支付配置（需要 config:read）' : (e?.message ?? '加载失败')
@@ -64,6 +85,39 @@ async function load() {
   }
 }
 onMounted(load)
+
+/* 人话标签：英文字段名只作内部键，界面不展示 */
+const GENERIC_FIELD_LABELS: Record<string, string> = {
+  app_id: 'App ID', mch_id: '商户号', merchant_id: '商户号', mer_id: '商户号',
+  api_v3_key: 'API v3 Key', cert_serial_no: '商户证书序列号', private_key: '商户私钥',
+  public_key: '支付宝公钥', alipay_public_key: '支付宝公钥', platform_public_key: '平台公钥证书',
+  platform_cert_serial_no: '平台证书序列号', api_base: 'API Base地址',
+  notify_url: '支付回调', refund_notify_url: '退款回调', webhook_tolerance_seconds: '回调容差（秒）',
+  return_url: '同步返回', sandbox: '沙箱模式',
+  gateway: '网关地址', gateway_url: '网关地址', mode: '接入方式', sign_type: '签名方式', charset: '字符编码',
+  secret_key: '密钥', publishable_key: '公开密钥', api_key: '接口密钥', sign_key: '签名密钥',
+}
+const META_LABELS: Record<string, string> = {
+  created: '新增渠道', status: '是否启用', sort_order: '排序', name: '渠道名称',
+  description: '渠道描述', checkout_kind: '结算方式', extra: '扩展参数',
+}
+function fieldLabel(channel: string, field: string): string {
+  for (const kind of checkoutCatalog.value[channel]?.kinds ?? []) {
+    const hit = kind.template_fields.find((f) => f.field === field)
+    if (hit) return hit.label
+  }
+  return GENERIC_FIELD_LABELS[field] ?? ''
+}
+function changedLabel(channel: string, item: string): string {
+  const key = item.replace(/^-/, '')
+  return META_LABELS[key] ?? fieldLabel(channel, key) ?? key
+}
+function checkoutKindsOf(channel: string): CheckoutKind[] {
+  return checkoutCatalog.value[channel]?.kinds ?? []
+}
+function checkoutDefOf(channel: string, kind: string): CheckoutKind | undefined {
+  return checkoutKindsOf(channel).find((k) => k.value === kind)
+}
 
 function notifyUrl(ch: PaymentChannel): string {
   const v = ch.config?.notify_url
@@ -96,7 +150,7 @@ async function toggleStatus(ch: PaymentChannel, on: boolean) {
 
 async function deleteChannel(ch: PaymentChannel) {
   const reason = await confirm({
-    title: `删除渠道「${ch.name}」（${ch.channel_type}）？`,
+    title: `删除渠道「${ch.name}」？`,
     desc: '将删除专用表中该渠道的全部配置（含加密商户参数），不可恢复。',
     confirmText: '确认删除',
     requireReason: true,
@@ -104,7 +158,7 @@ async function deleteChannel(ch: PaymentChannel) {
   })
   if (!reason) return
   await api.post(`/payment/channels/${encodeURIComponent(ch.channel_type)}/delete`, { reason })
-  toast.success(`渠道 ${ch.channel_type} 已删除`)
+  toast.success(`渠道「${ch.name}」已删除`)
   await load()
 }
 
@@ -134,10 +188,11 @@ async function selfCheck(ch: PaymentChannel) {
 
 /* 新增 / 编辑表单 */
 const SECRET_KEY_RE = /secret|private|password|passwd|token|credential|api_?key|_key$|^key$/i
-interface KvRow { key: string; value: string; secret: boolean; configured: boolean; label: string; required: boolean }
+interface KvRow { key: string; value: string; secret: boolean; configured: boolean; label: string; required: boolean; known: boolean; desc: string }
 const formOpen = ref(false)
 const editingType = ref<string | null>(null)
 const saving = ref(false)
+const channelPreset = ref<'' | 'wechat' | 'alipay' | 'custom'>('')
 const form = reactive({
   channel_type: '',
   name: '',
@@ -167,21 +222,93 @@ function textToValue(text: string): unknown {
   return text
 }
 
+function blankRow(): KvRow {
+  return { key: '', value: '', secret: false, configured: false, label: '', required: false, known: false, desc: '' }
+}
+
 function openCreate() {
   editingType.value = null
+  channelPreset.value = ''
   Object.assign(form, {
     channel_type: '', name: '', description: '', checkout_kind: '',
     status: false, sort_order: String((channels.value.at(-1)?.sort_order ?? 0) + 10),
     extraText: '{}', reason: '新增支付渠道',
   })
-  kvRows.value = [{ key: '', value: '', secret: false, configured: false, label: '', required: false }]
+  kvRows.value = [blankRow()]
   configJsonText.value = '{}'
   configMode.value = 'kv'
   formOpen.value = true
 }
 
+/** 按渠道+结算方式填充模板键：只补缺失的键名空值，绝不覆盖已填内容 */
+function applyTemplate(notify = true) {
+  const def = checkoutDefOf(form.channel_type.trim(), form.checkout_kind)
+  if (!def) {
+    if (notify) toast.info('该渠道暂无模板，请手动添加商户参数')
+    return
+  }
+  let added = 0
+  if (configMode.value === 'json') {
+    let parsed: Record<string, unknown> = {}
+    try { parsed = JSON.parse(configJsonText.value || '{}') } catch { parsed = {} }
+    for (const f of def.template_fields) {
+      if (!(f.field in parsed)) {
+        parsed[f.field] = f.default_value ?? (f.type === 'boolean' ? false : '')
+        added++
+      }
+    }
+    configJsonText.value = JSON.stringify(parsed, null, 2)
+  } else {
+    const existing = new Set(kvRows.value.map((r) => r.key.trim()).filter(Boolean))
+    for (const f of def.template_fields) {
+      if (existing.has(f.field)) continue
+      kvRows.value.push({
+        key: f.field, value: valueToText(f.default_value ?? ''), secret: f.secret, configured: false,
+        label: f.label, required: f.required, known: true, desc: f.desc,
+      })
+      added++
+    }
+    kvRows.value = kvRows.value.filter((r) => r.key.trim() || r.value.trim())
+    if (!kvRows.value.length) kvRows.value = [blankRow()]
+  }
+  if (notify) {
+    toast.success(added ? `已填充 ${added} 个模板参数` : '模板参数已齐全', '只补缺失项，不覆盖已填内容')
+  }
+}
+
+/** 渠道类型切换：已知渠道自动带名称/默认结算方式/模板，自定义渠道手填标识 */
+function onPresetChange(preset: string) {
+  channelPreset.value = preset as typeof channelPreset.value
+  // 切换渠道重置结算方式与模板，避免无效组合残留
+  kvRows.value = [blankRow()]
+  configJsonText.value = '{}'
+  if (preset === 'custom') {
+    form.channel_type = ''
+    form.name = ''
+    form.checkout_kind = ''
+    return
+  }
+  form.channel_type = preset
+  form.name = checkoutCatalog.value[preset]?.label ?? form.name
+  form.checkout_kind = checkoutKindsOf(preset).find((k) => k.supported)?.value ?? ''
+  applyTemplate(false)
+}
+
+/** 结算方式切换：必填随方式变，自动补该方式的模板键（不覆盖已填） */
+function onCheckoutKindChange(kind: string) {
+  form.checkout_kind = kind
+  const def = checkoutDefOf(form.channel_type.trim(), kind)
+  if (def) {
+    for (const row of kvRows.value) {
+      if (row.known) row.required = def.required_fields.includes(row.key)
+    }
+  }
+  applyTemplate(false)
+}
+
 function openEdit(ch: PaymentChannel) {
   editingType.value = ch.channel_type
+  channelPreset.value = checkoutCatalog.value[ch.channel_type] ? (ch.channel_type as 'wechat' | 'alipay') : 'custom'
   Object.assign(form, {
     channel_type: ch.channel_type,
     name: ch.name,
@@ -204,21 +331,26 @@ function openEdit(ch: PaymentChannel) {
       configured: f.configured,
       label: f.label,
       required: f.required,
+      known: true,
+      desc: f.desc,
     })
   }
   for (const [key, value] of Object.entries(ch.config ?? {})) {
     if (seen.has(key)) continue
     const secret = SECRET_KEY_RE.test(key)
+    const label = fieldLabel(ch.channel_type, key)
     rows.push({
       key,
       value: secret ? '' : valueToText(value),
       secret,
       configured: !!String(value ?? ''),
-      label: '',
+      label,
       required: false,
+      known: !!label,
+      desc: '',
     })
   }
-  kvRows.value = rows.length ? rows : [{ key: '', value: '', secret: false, configured: false, label: '', required: false }]
+  kvRows.value = rows.length ? rows : [blankRow()]
   configJsonText.value = JSON.stringify(ch.config ?? {}, null, 2)
   configMode.value = 'kv'
   formOpen.value = true
@@ -228,10 +360,10 @@ function buildConfig(): Record<string, unknown> | null {
   if (configMode.value === 'json') {
     try {
       const parsed = JSON.parse(configJsonText.value || '{}')
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('config 必须是 JSON 对象')
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('商户参数必须是 JSON 对象')
       return parsed
     } catch (e: any) {
-      toast.error('config JSON 不合法', String(e?.message ?? ''))
+      toast.error('商户参数 JSON 不合法', String(e?.message ?? ''))
       return null
     }
   }
@@ -259,18 +391,21 @@ function switchConfigMode(mode: 'kv' | 'json') {
       const parsed = JSON.parse(configJsonText.value || '{}')
       kvRows.value = Object.entries(parsed).map(([key, value]) => {
         const secret = SECRET_KEY_RE.test(key)
+        const label = fieldLabel(form.channel_type.trim(), key)
         return {
           key,
           value: secret && String(value).includes('****') ? '' : valueToText(value),
           secret,
           configured: !!String(value ?? ''),
-          label: '',
+          label,
           required: false,
+          known: !!label,
+          desc: '',
         }
       })
-      if (!kvRows.value.length) kvRows.value = [{ key: '', value: '', secret: false, configured: false, label: '', required: false }]
+      if (!kvRows.value.length) kvRows.value = [blankRow()]
     } catch (e: any) {
-      toast.error('config JSON 不合法', String(e?.message ?? ''))
+      toast.error('商户参数 JSON 不合法', String(e?.message ?? ''))
       return
     }
   }
@@ -278,9 +413,13 @@ function switchConfigMode(mode: 'kv' | 'json') {
 }
 
 async function saveChannel() {
+  if (!channelPreset.value) {
+    toast.error('请先选择渠道类型')
+    return
+  }
   const channelType = form.channel_type.trim()
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(channelType)) {
-    toast.error('channel_type 须为字母/数字/下划线/连字符，且以字母或数字开头')
+    toast.error('渠道标识须为字母/数字/下划线/连字符，且以字母或数字开头')
     return
   }
   if (!form.reason.trim()) {
@@ -289,7 +428,7 @@ async function saveChannel() {
   }
   const sortOrder = Number(form.sort_order)
   if (!Number.isInteger(sortOrder)) {
-    toast.error('排序 sort_order 必须是整数')
+    toast.error('排序必须是整数')
     return
   }
   const config = buildConfig()
@@ -297,9 +436,9 @@ async function saveChannel() {
   let extra: Record<string, unknown>
   try {
     extra = JSON.parse(form.extraText || '{}')
-    if (!extra || typeof extra !== 'object' || Array.isArray(extra)) throw new Error('extra 必须是 JSON 对象')
+    if (!extra || typeof extra !== 'object' || Array.isArray(extra)) throw new Error('扩展参数必须是 JSON 对象')
   } catch (e: any) {
-    toast.error('extra JSON 不合法', String(e?.message ?? ''))
+    toast.error('扩展参数 JSON 不合法', String(e?.message ?? ''))
     return
   }
   const payload = {
@@ -320,7 +459,7 @@ async function saveChannel() {
       : await api.post('/payment/channels', payload)
     toast.success(
       editingType.value ? '渠道已保存' : '渠道已新增',
-      (res?.changed ?? []).length ? `变更：${res.changed.join('、')}` : '无变更',
+      (res?.changed ?? []).length ? `变更：${res.changed.map((c: string) => changedLabel(channelType, c)).join('、')}` : '无变更',
     )
     formOpen.value = false
     await load()
@@ -412,7 +551,7 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
 
 <template>
   <div class="grid gap-5">
-    <PageHeader title="支付配置" desc="通用渠道维护：渠道不定平台，自由新增/编辑/启停/排序；商户参数加密落库、只写不回显；无适配器渠道只维护配置、不可下单">
+    <PageHeader title="支付配置" desc="维护支付渠道与结算方式；商户参数加密保存、密钥只写不回显；未接通的结算方式不可下单">
       <template #actions>
         <Button size="sm" @click="openCreate"><Plus />新增渠道</Button>
         <Button variant="outline" size="sm" @click="openJson"><FileJson />JSON 导入/导出</Button>
@@ -426,7 +565,7 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
       <Card>
         <CardHeader>
           <CardTitle>支付渠道（{{ channels.length }}）</CardTitle>
-          <p class="text-[13px] text-muted-foreground">按 sort_order 排序展示；启用且有适配器、必填齐全的渠道才进收银台，未配置不假下单</p>
+          <p class="text-[13px] text-muted-foreground">按排序展示；启用、结算方式已接通且必填齐全的渠道才进收银台，未配置不假下单</p>
         </CardHeader>
         <CardContent>
           <div class="grid divide-y">
@@ -434,13 +573,12 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-sm font-medium">{{ ch.name }}</span>
                 <Badge :variant="ch.status === 1 ? 'success' : 'secondary'">{{ ch.status === 1 ? '已启用' : '未启用' }}</Badge>
-                <Badge v-if="ch.adapter_supported" variant="outline">有适配器</Badge>
-                <Badge v-else variant="warning">无适配器 · 仅维护配置</Badge>
+                <Badge v-if="ch.checkout_label" variant="outline">{{ ch.checkout_label }}</Badge>
+                <Badge v-if="!ch.adapter_supported" variant="warning">无适配器 · 仅维护配置</Badge>
+                <Badge v-else-if="!ch.checkout_supported" variant="warning">结算方式暂未接通 · 不可下单</Badge>
                 <Badge v-if="ch.config?.sandbox === true" variant="warning">沙箱模式</Badge>
                 <Badge v-if="ch.status === 1 && ch.missing.length" variant="warning">缺：{{ ch.missing.join('、') }}</Badge>
-                <span class="font-mono text-[11.5px] text-muted-foreground">
-                  {{ ch.channel_type }}<span v-if="ch.checkout_kind"> · {{ ch.checkout_kind }}</span> · 排序 {{ ch.sort_order }}
-                </span>
+                <span class="text-[11.5px] text-muted-foreground">排序 {{ ch.sort_order }}</span>
                 <span class="ml-auto flex flex-wrap items-center gap-1.5">
                   <Switch
                     :model-value="ch.status === 1"
@@ -495,62 +633,92 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
     <!-- 新增 / 编辑渠道表单 -->
     <Dialog
       v-model:open="formOpen"
-      :title="editingType ? `编辑渠道 · ${editingType}` : '新增支付渠道'"
-      desc="channel_type / checkout_kind 自由填写（下拉仅建议）；config 敏感值加密落库，留空保留原值；无适配器渠道只维护配置、不可下单。"
+      :title="editingType ? `编辑渠道 · ${form.name || '支付渠道'}` : '新增支付渠道'"
+      desc="结算方式决定收银台呈现与必填参数；密钥加密保存，留空保留原值；未接通的结算方式不可下单。"
       class="max-w-3xl"
     >
       <div class="grid max-h-[70vh] gap-4 overflow-auto pr-1">
         <div class="grid gap-3 sm:grid-cols-2">
           <div class="grid gap-1.5">
-            <Label required>渠道标识 channel_type</Label>
-            <Input v-model="form.channel_type" list="channel-type-suggestions" :disabled="!!editingType" placeholder="如 wechat / alipay / unionpay / stripe" />
-            <datalist id="channel-type-suggestions">
-              <option value="wechat" /><option value="alipay" /><option value="unionpay" />
-              <option value="stripe" /><option value="paypal" /><option value="adyen" />
-            </datalist>
-          </div>
-          <div class="grid gap-1.5">
-            <Label required>名称 name</Label>
+            <Label required>渠道名称</Label>
             <Input v-model="form.name" placeholder="展示名称，如 微信支付" />
           </div>
           <div class="grid gap-1.5">
-            <Label>支付形态 checkout_kind</Label>
-            <Input v-model="form.checkout_kind" list="checkout-kind-suggestions" placeholder="自由填写，如 qr / redirect / form / sdk" />
-            <datalist id="checkout-kind-suggestions">
-              <option value="qr" /><option value="redirect" /><option value="form" />
-              <option value="sdk" /><option value="native" /><option value="h5" /><option value="app" />
-            </datalist>
-          </div>
-          <div class="grid gap-1.5">
-            <Label>排序 sort_order</Label>
-            <Input v-model="form.sort_order" type="number" />
-          </div>
-          <div class="grid gap-1.5 sm:col-span-2">
-            <Label>描述 description</Label>
+            <Label>描述</Label>
             <Input v-model="form.description" placeholder="渠道说明（可选）" />
           </div>
-          <div class="flex items-center gap-2">
-            <Switch v-model="form.status" />
-            <span class="text-sm">启用 status（{{ form.status ? '启用' : '停用' }}）</span>
+          <div class="grid gap-1.5">
+            <Label required>渠道类型</Label>
+            <Select
+              :model-value="channelPreset"
+              :disabled="!!editingType"
+              placeholder="请选择渠道类型"
+              :options="[
+                { value: 'wechat', label: '微信支付' },
+                { value: 'alipay', label: '支付宝' },
+                { value: 'custom', label: '自定义渠道' },
+              ]"
+              @update:model-value="onPresetChange"
+            />
+          </div>
+          <div class="grid gap-1.5">
+            <Label required>结算方式</Label>
+            <Select
+              v-if="channelPreset && channelPreset !== 'custom'"
+              :model-value="form.checkout_kind"
+              :options="checkoutKindsOf(form.channel_type).map((k) => ({
+                value: k.value,
+                label: k.supported ? k.label : `${k.label}（暂未接通）`,
+              }))"
+              @update:model-value="onCheckoutKindChange"
+            />
+            <Input v-else v-model="form.checkout_kind" :disabled="!channelPreset" placeholder="先选择渠道类型" />
+            <p v-if="checkoutDefOf(form.channel_type, form.checkout_kind)" class="text-[11.5px] leading-relaxed text-muted-foreground">
+              {{ checkoutDefOf(form.channel_type, form.checkout_kind)?.scene_note }}
+            </p>
+          </div>
+          <div v-if="channelPreset === 'custom'" class="grid gap-1.5">
+            <Label required>渠道标识</Label>
+            <Input v-model="form.channel_type" :disabled="!!editingType" placeholder="英文标识，如 unionpay" />
+          </div>
+          <div class="grid gap-1.5">
+            <Label>状态</Label>
+            <div class="flex h-9 items-center gap-4">
+              <label class="flex cursor-pointer items-center gap-1.5 text-sm">
+                <input v-model="form.status" type="radio" :value="true" class="accent-current">启用
+              </label>
+              <label class="flex cursor-pointer items-center gap-1.5 text-sm">
+                <input v-model="form.status" type="radio" :value="false" class="accent-current">禁用
+              </label>
+            </div>
+          </div>
+          <div class="grid gap-1.5">
+            <Label>排序</Label>
+            <Input v-model="form.sort_order" type="number" />
           </div>
         </div>
 
         <div class="grid gap-2">
           <div class="flex flex-wrap items-center gap-2">
-            <Label>商户参数 config</Label>
+            <Label>渠道配置</Label>
             <span class="ml-auto flex gap-1.5">
-              <Button variant="outline" size="sm" :disabled="configMode === 'kv'" @click="switchConfigMode('kv')">键值编辑</Button>
-              <Button variant="outline" size="sm" :disabled="configMode === 'json'" @click="switchConfigMode('json')">JSON 编辑</Button>
+              <Button v-if="channelPreset && channelPreset !== 'custom'" variant="outline" size="sm" @click="applyTemplate()">填充模板</Button>
+              <Button variant="outline" size="sm" :disabled="configMode === 'kv'" @click="switchConfigMode('kv')">表单模式</Button>
+              <Button variant="outline" size="sm" :disabled="configMode === 'json'" @click="switchConfigMode('json')">JSON 模式</Button>
             </span>
           </div>
-          <template v-if="configMode === 'kv'">
+          <p v-if="!channelPreset" class="rounded-xl border border-dashed px-3 py-6 text-center text-[13px] text-muted-foreground">
+            请先选择渠道类型，再填写商户参数
+          </p>
+          <template v-else-if="configMode === 'kv'">
             <div v-for="(row, i) in kvRows" :key="i" class="grid items-start gap-2 sm:grid-cols-[220px_1fr_auto]">
               <div class="grid gap-1">
-                <Input v-model="row.key" class="font-mono text-[12.5px]" placeholder="键，如 app_id" />
-                <span v-if="row.label" class="text-[11.5px] text-muted-foreground">
+                <span v-if="row.known" class="flex min-h-9 items-center text-sm">
                   {{ row.label }}<span v-if="row.required" class="text-destructive"> *</span>
-                  <Badge v-if="row.secret" variant="warning" class="ml-1">敏感 · 只写</Badge>
+                  <Badge v-if="row.secret" variant="warning" class="ml-1.5">敏感 · 只写</Badge>
                 </span>
+                <Input v-else v-model="row.key" class="font-mono text-[12.5px]" placeholder="参数名（自定义参数填英文键）" />
+                <span v-if="row.desc" class="text-[11.5px] leading-relaxed text-muted-foreground">{{ row.desc }}</span>
               </div>
               <Textarea
                 v-if="row.key.includes('private_key')"
@@ -561,7 +729,7 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
                 v-else
                 v-model="row.value"
                 :type="row.secret || SECRET_KEY_RE.test(row.key) ? 'password' : 'text'"
-                :placeholder="row.secret && row.configured ? '已配置（掩码），填入新值覆盖，留空不改' : '值（true/false/数字自动识别类型）'"
+                :placeholder="row.secret && row.configured ? '已配置（掩码），填入新值覆盖，留空不改' : row.key === 'sandbox' ? '填 true 开启，false 或留空关闭' : row.label ? `填写${row.label}` : '参数值'"
                 autocomplete="off"
               />
               <Button variant="ghost" size="icon" aria-label="删除此键" @click="kvRows.splice(i, 1)">
@@ -570,17 +738,17 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
             </div>
             <Button
               variant="outline" size="sm" class="justify-self-start"
-              @click="kvRows.push({ key: '', value: '', secret: false, configured: false, label: '', required: false })"
+              @click="kvRows.push(blankRow())"
             >
-              <Plus />添加键值
+              <Plus />添加参数
             </Button>
           </template>
-          <JsonConfigEditor v-else v-model="configJsonText" filename="payment-channel-config.json" />
-          <p class="text-[12px] text-muted-foreground">密钥类键（secret/private/token/*_key 等）自动按敏感项处理：掩码或留空保留原值，绝不明文回显。</p>
+          <JsonConfigEditor v-else-if="channelPreset" v-model="configJsonText" filename="payment-channel-config.json" />
+          <p class="text-[12px] text-muted-foreground">密钥类参数自动按敏感项处理：掩码或留空保留原值，绝不明文回显。填充模板只补缺失参数，不覆盖已填内容。</p>
         </div>
 
         <div class="grid gap-1.5">
-          <Label>扩展 extra（JSON）</Label>
+          <Label>扩展参数（JSON）</Label>
           <Textarea v-model="form.extraText" :rows="3" class="font-mono text-[12.5px]" placeholder="{}" />
         </div>
         <div class="grid gap-1.5">
@@ -598,7 +766,7 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
     <Dialog
       v-model:open="jsonOpen"
       title="支付配置 JSON 导入/导出"
-      desc="通用 channels map（任意 channel_type），兼容旧 wechat/alipay 平铺结构；导出密钥一律掩码占位，导入掩码或留空保留原密钥。先预览 diff 再确认落库。"
+      desc="导出全部渠道配置（密钥一律掩码占位）；导入时掩码或留空保留原密钥，先预览变更再确认保存。"
       class="max-w-4xl"
     >
       <div class="grid gap-3">
@@ -620,7 +788,6 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
               {{ diffActionLabel(e.action, e.secret) }}
             </Badge>
             <span>{{ e.label }}</span>
-            <span class="font-mono text-[11px] text-muted-foreground">{{ e.key }}</span>
             <span v-if="!e.secret && e.action === 'update'" class="break-all text-muted-foreground">
               {{ diffValueText(e.current) }} → {{ diffValueText(e.next) }}
             </span>

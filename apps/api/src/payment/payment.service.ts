@@ -19,7 +19,9 @@ import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { StorageService } from '../storage/storage.service';
 import {
   PaymentChannelConfigService,
+  checkoutKindDef,
   isAdapterSupported,
+  normalizeCheckoutKind,
 } from './payment-channel-config.service';
 
 /**
@@ -44,6 +46,10 @@ export interface AvailableChannel {
   channel: string;
   label: string;
   configured: boolean;
+  /** 结算方式（内部值）与人话名称、收银台呈现形态（qr 二维码 / redirect 跳转） */
+  checkout_kind?: string;
+  checkout_label?: string;
+  mode?: 'qr' | 'redirect' | null;
 }
 
 const PAYLOAD_MAX_CHARS = 4000;
@@ -106,12 +112,27 @@ export class PaymentService {
           .map((s) => ({
             channel: s.row.channel_type,
             label: s.row.name || labels[s.row.channel_type] || s.row.channel_type,
+            checkout_kind: normalizeCheckoutKind(s.row.channel_type, s.row.checkout_kind),
           }))
-      : Object.keys(adapters).map((channel) => ({ channel, label: labels[channel] }));
+      : Object.keys(adapters).map((channel) => ({
+          channel,
+          label: labels[channel],
+          checkout_kind: normalizeCheckoutKind(channel, ''),
+        }));
     const channels: AvailableChannel[] = [];
     for (const item of sequence) {
+      const def = checkoutKindDef(item.channel, item.checkout_kind);
+      // 结算方式未接通（如微信 JSAPI）不进收银台，明示不可用而非假下单
+      if (!def?.supported) continue;
       if (adapters[item.channel].isConfigured()) {
-        channels.push({ channel: item.channel, label: item.label, configured: true });
+        channels.push({
+          channel: item.channel,
+          label: item.label,
+          configured: true,
+          checkout_kind: def.value,
+          checkout_label: def.label,
+          mode: def.mode,
+        });
       }
     }
     if (this.mockEnabled()) {
@@ -130,8 +151,34 @@ export class PaymentService {
 
   // —— 便捷透传：Billing 也可经 adapterFor 直接调适配器 ——
 
+  /** 渠道当前结算方式信息（收银台呈现/下单回执用） */
+  checkoutInfo(channel: string) {
+    const state = this.channelConfigs.getChannel(channel);
+    const kind = normalizeCheckoutKind(channel, state?.row.checkout_kind);
+    const def = checkoutKindDef(channel, kind);
+    return {
+      checkout_kind: kind,
+      checkout_label: def?.label ?? kind,
+      checkout_supported: !!def?.supported,
+      mode: def?.mode ?? null,
+    };
+  }
+
+  /**
+   * 按渠道 + 结算方式分发下单：呈现形态由后台配置的结算方式决定
+   * （微信 Native→二维码、支付宝电脑网站→跳转、当面付扫码→二维码），
+   * 不信任前端传入的 mode；未接通的结算方式明示不可用，绝不假下单。
+   */
   createPayment(channel: string, input: PayOrderInput): Promise<CreatePaymentResult> {
-    return this.adapterFor(channel).createPayment(input);
+    const adapter = this.adapterFor(channel);
+    const info = this.checkoutInfo(channel);
+    if (!info.checkout_supported || !info.mode) {
+      const name = channel === 'wechat' ? '微信支付' : channel === 'alipay' ? '支付宝' : channel;
+      throw new Error(
+        `[payment] ${name}「${info.checkout_label}」结算方式暂未接通，不可下单，请联系管理员更换结算方式`,
+      );
+    }
+    return adapter.createPayment({ ...input, mode: info.mode });
   }
 
   queryPayment(channel: string, orderNo: string): Promise<QueryPaymentResult> {

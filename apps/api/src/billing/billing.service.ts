@@ -691,8 +691,13 @@ export class BillingService implements OnModuleInit {
     if (!this.payment) throw new BadRequestException('支付组件未就绪');
     const adapter = this.payment.adapterFor(channel as 'wechat' | 'alipay');
     if (!adapter.isConfigured()) throw new BadRequestException('该支付渠道尚未配置商户参数');
+    const checkout = this.payment.checkoutInfo(channel);
+    if (!checkout.checkout_supported) {
+      throw new BadRequestException(`该渠道结算方式「${checkout.checkout_label}」暂未接通，不可下单`);
+    }
     this.db.run('UPDATE orders SET channel=? WHERE id=?', channel, order.id);
-    const result = await adapter.createPayment({
+    // 按后台配置的结算方式分发（扫码二维码/跳转收银台），不信任前端形态
+    const result = await this.payment.createPayment(channel, {
       orderNo: order.order_no ?? order.id,
       amountFen: order.payable_fen ?? order.amount_fen,
       subject: snapshot.label ?? order.sku,
@@ -702,6 +707,8 @@ export class BillingService implements OnModuleInit {
       ok: true,
       mode: result.mode,
       channel,
+      checkout_kind: checkout.checkout_kind,
+      checkout_label: checkout.checkout_label,
       code_url: result.codeUrl ?? null,
       redirect_url: result.redirectUrl ?? null,
       status: 'pending',

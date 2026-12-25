@@ -14,6 +14,7 @@ import { CONFIG_SCHEMAS } from '../config-center/config-schemas';
 import { BillingService } from '../billing/billing.service';
 import {
   PaymentChannelConfigService,
+  checkoutKindDef,
   isAdapterSupported,
 } from '../payment/payment-channel-config.service';
 import { ReferralService } from '../referral/referral.service';
@@ -2803,13 +2804,29 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         key: `channels.${channel}.adapter`, label: '运行时适配器', ok: supported,
         detail: supported ? '已有适配器实现' : '无适配器：仅维护配置，不可下单、不展示',
       });
+      const checkoutDef = checkoutKindDef(channel, state?.row.checkout_kind);
+      if (supported) {
+        checks.push({
+          key: `channels.${channel}.checkout`, label: '结算方式',
+          ok: !!checkoutDef?.supported,
+          detail: checkoutDef
+            ? checkoutDef.supported
+              ? `${checkoutDef.label}已接通，收银台${checkoutDef.mode === 'qr' ? '展示二维码' : '跳转支付页面'}`
+              : `${checkoutDef.label}暂未接通，不可下单：${checkoutDef.scene_note}`
+            : '结算方式与渠道不匹配，请在支付配置重新选择',
+        });
+      }
       const enabled = getBool(`payment.${channel}.enabled`);
       checks.push({
         key: `payment.${channel}.enabled`, label: '渠道启用', ok: enabled,
         detail: enabled ? '已启用' : '未启用，下单页不展示该渠道',
       });
       for (const schema of CONFIG_SCHEMAS) {
-        if (schema.component !== `payment.${channel}` || !schema.required) continue;
+        if (schema.component !== `payment.${channel}`) continue;
+        // 必填随结算方式变（如手机网站同步返回必填、当面付不要求）
+        const field = schema.key.split('.').slice(2).join('.');
+        const required = checkoutDef ? checkoutDef.required_fields.includes(field) : !!schema.required;
+        if (!required) continue;
         const value = getString(schema.key);
         checks.push({
           key: schema.key, label: schema.label, ok: !!value,

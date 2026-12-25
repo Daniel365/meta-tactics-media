@@ -6,7 +6,13 @@
  */
 import assert from 'node:assert';
 import { DatabaseSync } from 'node:sqlite';
-import { PaymentChannelConfigService } from './payment-channel-config.service';
+import {
+  PaymentChannelConfigService,
+  checkoutCatalogForAdmin,
+  checkoutKindDef,
+  normalizeCheckoutKind,
+  validateCheckoutKind,
+} from './payment-channel-config.service';
 import { encryptValue } from '../config-center/dynamic-config.service';
 import { CONFIG_SCHEMA_MAP } from '../config-center/config-schemas';
 
@@ -68,8 +74,8 @@ check('种子迁移：两行入表，status 取旧 enabled，整段加密不含�
   const rows = storage.all('SELECT * FROM payment_channel_configs ORDER BY sort_order');
   assert.equal(rows.length, 2);
   assert.deepEqual(rows.map((r: any) => [r.app_code, r.channel_type, r.status, r.sort_order, r.checkout_kind]), [
-    ['metadream', 'wechat', 1, 10, 'qr'],
-    ['metadream', 'alipay', 0, 20, 'redirect'],
+    ['metadream', 'wechat', 1, 10, 'native'],
+    ['metadream', 'alipay', 0, 20, 'page'],
   ]);
   assert.ok(String(rows[0].config_encrypted).startsWith('enc:v1:'));
   assert.ok(!String(rows[0].config_encrypted).includes(SECRET));
@@ -187,7 +193,7 @@ check('通用渠道增删改：任意 channel_type/checkout_kind，无适配器�
   }, 'admin');
   assert.equal(created.channel_type, 'unionpay');
   assert.throws(() => svc.createChannel({ channel_type: 'unionpay' }, 'admin'), /已存在/);
-  assert.throws(() => svc.createChannel({ channel_type: 'bad type!' }, 'admin'), /channel_type/);
+  assert.throws(() => svc.createChannel({ channel_type: 'bad type!' }, 'admin'), /渠道标识/);
   const list = svc.listForAdmin();
   const union = list.find((c) => c.channel_type === 'unionpay')!;
   assert.equal(union.adapter_supported, false);
@@ -233,6 +239,91 @@ check('JSON 通用 map：任意渠道导入新增 + 旧平铺结构兼容', () =
   assert.equal(data.channels.stripe.config.secret_key, '********');
   assert.equal(data.channels.stripe.secret_key, '********'); // 平铺兼容
   assert.ok(!JSON.stringify(data).includes('fake-stripe-secret'));
+});
+
+check('结算方式目录：旧值归一、错配拒绝、未接通明示、必填随方式变', () => {
+  assert.equal(normalizeCheckoutKind('wechat', 'qr'), 'native');
+  assert.equal(normalizeCheckoutKind('alipay', 'redirect'), 'page');
+  assert.equal(normalizeCheckoutKind('alipay', 'qr'), 'precreate');
+  assert.equal(normalizeCheckoutKind('wechat', ''), 'native');
+  assert.equal(validateCheckoutKind('wechat', 'jsapi'), 'jsapi'); // 合法但未接通可保存
+  assert.throws(() => validateCheckoutKind('alipay', 'native'), /结算方式与渠道不匹配/);
+  assert.throws(() => validateCheckoutKind('wechat', 'page'), /结算方式与渠道不匹配/);
+  assert.equal(checkoutKindDef('wechat', 'native')?.mode, 'qr');
+  assert.equal(checkoutKindDef('alipay', 'page')?.mode, 'redirect');
+  assert.equal(checkoutKindDef('alipay', 'precreate')?.mode, 'qr');
+  assert.equal(checkoutKindDef('wechat', 'jsapi')?.supported, false);
+
+  const { svc } = setup();
+  svc.ensure();
+  // 保存错配组合直接拒绝，不落库
+  assert.throws(
+    () => svc.updateChannel('alipay', { checkout_kind: 'native' }, 'admin'),
+    /结算方式与渠道不匹配/,
+  );
+  // 切到未接通方式：列表明示人话名 + 不可下单（configured=false）
+  svc.updateChannel('wechat', { checkout_kind: 'jsapi' }, 'admin');
+  const wx = svc.listForAdmin().find((c) => c.channel_type === 'wechat')!;
+  assert.equal(wx.checkout_label, '官方支付·公众号（JSAPI）');
+  assert.equal(wx.checkout_supported, false);
+  assert.equal(wx.configured, false);
+  // 必填随方式变：支付宝手机网站同步跳转地址必填，当面付扫码不要求
+  svc.updateChannel('alipay', { checkout_kind: 'wap' }, 'admin');
+  let ali = svc.listForAdmin().find((c) => c.channel_type === 'alipay')!;
+  assert.ok(ali.missing.includes('同步返回'));
+  svc.updateChannel('alipay', { checkout_kind: 'precreate' }, 'admin');
+  ali = svc.listForAdmin().find((c) => c.channel_type === 'alipay')!;
+  assert.ok(!ali.missing.includes('同步返回'));
+  assert.equal(ali.checkout_label, '当面付');
+  // 导出归一后的结算方式；导入错配组合预览即拒绝
+  const data: any = svc.exportJson();
+  assert.equal(data.channels.wechat.checkout_kind, 'jsapi');
+  assert.throws(
+    () => svc.parseImport({
+      version: 1, app_code: 'metadream',
+      channels: { alipay: { checkout_kind: 'native' } },
+    }),
+    /结算方式与渠道不匹配/,
+  );
+});
+
+check('模板目录：键以适配器实际读取为准，带人话标签', () => {
+  const catalog: any = checkoutCatalogForAdmin();
+  const wxNative = catalog.wechat.kinds.find((k: any) => k.value === 'native');
+  assert.deepEqual(
+    wxNative.template_fields.map((f: any) => f.field),
+    ['api_base', 'api_v3_key', 'app_id', 'cert_serial_no', 'mch_id', 'notify_url',
+     'platform_cert_serial_no', 'platform_public_key', 'private_key',
+     'refund_notify_url', 'sandbox', 'webhook_tolerance_seconds'],
+  );
+  const byField = Object.fromEntries(wxNative.template_fields.map((f: any) => [f.field, f]));
+  assert.equal(byField.app_id.label, 'App ID');
+  assert.equal(byField.api_v3_key.label, 'API v3 Key');
+  assert.equal(byField.api_base.default_value, 'https://api.mch.weixin.qq.com');
+  assert.equal(byField.webhook_tolerance_seconds.default_value, 300);
+  assert.equal(byField.private_key.default_value, ''); // 密钥空
+  const aliPage = catalog.alipay.kinds.find((k: any) => k.value === 'page');
+  const aliPre = catalog.alipay.kinds.find((k: any) => k.value === 'precreate');
+  assert.ok(aliPage.template_fields.some((f: any) => f.field === 'return_url'));
+  assert.ok(!aliPre.template_fields.some((f: any) => f.field === 'return_url'));
+});
+
+check('神泉 camelCase 键映射兼容 + 支付宝接入方式映射结算', () => {
+  const { svc } = setup();
+  svc.ensure();
+  svc.updateChannel('wechat', {
+    config: { appId: 'wx-camel', mchId: 'm-9', apiV3Key: 'k'.repeat(32), notifyUrl: 'https://example.com/n' },
+  }, 'admin');
+  assert.equal(svc.getString('payment.wechat.app_id'), 'wx-camel');
+  assert.equal(svc.getString('payment.wechat.mch_id'), 'm-9');
+  assert.equal(svc.getString('payment.wechat.notify_url'), 'https://example.com/n');
+  svc.updateChannel('alipay', {
+    values: { mode: '当面付', appId: 'ali-camel', publicKey: 'pub', gatewayUrl: 'https://openapi.alipay.com/gateway.do' },
+  }, 'admin');
+  const ali = svc.listForAdmin().find((c) => c.channel_type === 'alipay')!;
+  assert.equal(ali.checkout_kind, 'precreate');
+  assert.equal(svc.getString('payment.alipay.app_id'), 'ali-camel');
+  assert.equal(svc.getString('payment.alipay.alipay_public_key'), 'pub');
 });
 
 console.log(`\n${passed} checks passed`);

@@ -69,22 +69,22 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   // 支付通用（payment.*）非渠道属性，继续在配置中心维护。
   // ---- 微信支付 ----
   { key: 'payment.wechat.enabled', component: 'payment.wechat', label: '启用微信支付', desc: '关闭后下单页不展示微信支付渠道', type: 'boolean', defaultValue: false },
-  { key: 'payment.wechat.app_id', component: 'payment.wechat', label: 'AppID', desc: '微信开放平台 / 公众号 / 小程序的 AppID', type: 'string', defaultValue: '', required: true },
-  { key: 'payment.wechat.mch_id', component: 'payment.wechat', label: '商户号', desc: '微信支付商户号 mchid', type: 'string', defaultValue: '', required: true },
-  { key: 'payment.wechat.api_v3_key', component: 'payment.wechat', label: 'APIv3 密钥', desc: '商户平台设置的 32 位 APIv3 密钥，用于回调解密与签名', type: 'string', defaultValue: '', secret: true, required: true },
-  { key: 'payment.wechat.cert_serial_no', component: 'payment.wechat', label: '商户证书序列号', desc: '商户 API 证书序列号，请求头 Wechatpay-Serial', type: 'string', defaultValue: '', required: true },
-  { key: 'payment.wechat.private_key', component: 'payment.wechat', label: '商户私钥', desc: '商户 API 私钥 PEM（apiclient_key.pem 全文）', type: 'string', defaultValue: '', secret: true, required: true },
-  { key: 'payment.wechat.platform_public_key', component: 'payment.wechat', label: '微信支付公钥', desc: '微信支付公钥模式可选：填了走公钥验签，不填走平台证书模式', type: 'string', defaultValue: '' },
-  { key: 'payment.wechat.notify_url', component: 'payment.wechat', label: '支付回调地址', desc: '微信支付结果通知的公网 HTTPS 地址', type: 'string', defaultValue: '', required: true },
-  { key: 'payment.wechat.sandbox', component: 'payment.wechat', label: '沙箱模式', desc: '开启后走微信支付沙箱环境，仅联调使用', type: 'boolean', defaultValue: false },
+  { key: 'payment.wechat.app_id', component: 'payment.wechat', label: 'App ID', desc: '微信开放平台 / 公众号 / 小程序的 App ID，须与商户号绑定', type: 'string', defaultValue: '', required: true },
+  { key: 'payment.wechat.mch_id', component: 'payment.wechat', label: '商户号', desc: '微信支付商户号', type: 'string', defaultValue: '', required: true },
+  { key: 'payment.wechat.api_v3_key', component: 'payment.wechat', label: 'API v3 Key', desc: '商户平台设置的 32 位 APIv3 密钥，用于回调解密与签名', type: 'string', defaultValue: '', secret: true, required: true },
+  { key: 'payment.wechat.cert_serial_no', component: 'payment.wechat', label: '商户证书序列号', desc: '商户 API 证书序列号', type: 'string', defaultValue: '', required: true },
+  { key: 'payment.wechat.private_key', component: 'payment.wechat', label: '商户私钥', desc: '商户 API 私钥 PEM 全文', type: 'string', defaultValue: '', secret: true, required: true },
+  { key: 'payment.wechat.platform_public_key', component: 'payment.wechat', label: '平台公钥证书', desc: '微信支付平台公钥 PEM，用于回调与应答验签', type: 'string', defaultValue: '', required: true },
+  { key: 'payment.wechat.notify_url', component: 'payment.wechat', label: '支付回调', desc: '微信支付结果通知的公网 HTTPS 地址', type: 'string', defaultValue: '', required: true },
+  { key: 'payment.wechat.sandbox', component: 'payment.wechat', label: '沙箱模式', desc: '微信支付无公开沙箱，此标记仅区分环境，联调靠小额真实支付', type: 'boolean', defaultValue: false },
 
   // ---- 支付宝 ----
   { key: 'payment.alipay.enabled', component: 'payment.alipay', label: '启用支付宝', desc: '关闭后下单页不展示支付宝渠道', type: 'boolean', defaultValue: false },
-  { key: 'payment.alipay.app_id', component: 'payment.alipay', label: 'AppID', desc: '支付宝开放平台应用 AppID', type: 'string', defaultValue: '', required: true },
+  { key: 'payment.alipay.app_id', component: 'payment.alipay', label: '应用App ID', desc: '支付宝开放平台应用 App ID', type: 'string', defaultValue: '', required: true },
   { key: 'payment.alipay.private_key', component: 'payment.alipay', label: '应用私钥', desc: '应用私钥（PKCS8，RSA2）', type: 'string', defaultValue: '', secret: true, required: true },
   { key: 'payment.alipay.alipay_public_key', component: 'payment.alipay', label: '支付宝公钥', desc: '支付宝公钥，用于回调验签', type: 'string', defaultValue: '', required: true },
-  { key: 'payment.alipay.notify_url', component: 'payment.alipay', label: '异步通知地址', desc: '支付宝支付结果异步通知的公网地址', type: 'string', defaultValue: '', required: true },
-  { key: 'payment.alipay.return_url', component: 'payment.alipay', label: '同步跳转地址', desc: '支付完成后浏览器跳回的页面地址', type: 'string', defaultValue: '' },
+  { key: 'payment.alipay.notify_url', component: 'payment.alipay', label: '异步回调', desc: '支付宝支付结果异步通知的公网地址', type: 'string', defaultValue: '', required: true },
+  { key: 'payment.alipay.return_url', component: 'payment.alipay', label: '同步返回', desc: '支付完成后浏览器跳回的页面地址', type: 'string', defaultValue: '' },
   { key: 'payment.alipay.sandbox', component: 'payment.alipay', label: '沙箱模式', desc: '开启后走支付宝沙箱网关，仅联调使用', type: 'boolean', defaultValue: false },
 
   // ---- 支付通用 ----

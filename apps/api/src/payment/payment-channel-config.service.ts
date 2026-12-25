@@ -15,8 +15,9 @@ import { StorageService } from '../storage/storage.service';
  * 只学形态不抄代码；三端统一 schema，勿改名）。通用渠道维护，不锁平台：
  *
  * - 一行一渠道：(app_code, channel_type) 唯一，本端 app_code='metadream'；
- *   channel_type 自由填写（wechat/alipay 只是迁移进来的两行数据），
- *   checkout_kind 同样自由填写（qr/redirect/form/sdk…仅作形态标注）；
+ *   channel_type 自由填写（wechat/alipay 只是迁移进来的两行数据）；
+ *   checkout_kind 是结算方式（见 CHECKOUT_CATALOG）：已知渠道按目录校验
+ *   组合合法性并决定运行时分发/必填/模板，未知渠道自由填写仅作标注；
  * - status 启停、sort_order 排序、name/description 进主表（中文单语，
  *   不建神泉的翻译表，此为与神泉的差异）；
  * - 商户参数 config 为任意键值 JSON，整段 AES-256-GCM 加密存 config_encrypted，
@@ -24,8 +25,10 @@ import { StorageService } from '../storage/storage.service';
  *   与配置中心一致走开发期明文回落并告警，生产必须配主密钥；
  * - extra 为任意 JSON（来源/更新人等非契约信息也存这里）。
  *
- * 运行时适配器按 channel_type 匹配已有实现（当前 wechat/alipay）：未知渠道
- * 只维护配置、明示无适配器，永不进收银台、不假装可用、不假下单。
+ * 运行时适配器按 channel_type + checkout_kind 分发（当前微信 Native 扫码、
+ * 支付宝电脑网站/当面付扫码已接通）：合法但未接通的结算方式（如微信 JSAPI）
+ * 可保存配置但明示不可下单；未知渠道只维护配置、明示无适配器；
+ * 两者都永不进收银台、不假装可用、不假下单。
  *
  * 双读策略（过渡一版）：已知渠道读表优先，行/字段缺失时回落旧配置中心
  * payment.wechat.* / payment.alipay.* 键；保存与 JSON 导入一律写表。
@@ -50,8 +53,8 @@ const SEED_DEFAULTS: Record<
   string,
   { name: string; description: string; checkout_kind: string; sort_order: number }
 > = {
-  wechat: { name: '微信支付', description: '微信支付商户参数（Native 扫码）', checkout_kind: 'qr', sort_order: 10 },
-  alipay: { name: '支付宝', description: '支付宝商户参数（电脑网站支付跳转）', checkout_kind: 'redirect', sort_order: 20 },
+  wechat: { name: '微信支付', description: '微信支付商户参数（Native二维码）', checkout_kind: 'native', sort_order: 10 },
+  alipay: { name: '支付宝', description: '支付宝商户参数（官方支付）', checkout_kind: 'page', sort_order: 20 },
 };
 
 const CHANNEL_TYPE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -62,11 +65,272 @@ export function isAdapterSupported(channel: string): boolean {
   return (ADAPTER_CHANNELS as readonly string[]).includes(channel);
 }
 
+/* ---------------- 结算方式目录（单一事实源） ----------------
+ * checkout_kind 不是摆设：已知渠道的结算方式在此登记人话名称、收银台呈现
+ * 形态（mode）、是否已接通、场景说明、必填商户参数与模板键。
+ * - supported=true：运行时按 kind 分发适配器（微信 Native→扫码二维码，
+ *   支付宝电脑网站→跳转收银台、当面付扫码→二维码）；
+ * - supported=false：该渠道真实存在的结算产品，但适配器暂未接通，
+ *   可保存配置，后台/收银台明示不可下单，绝不假下单；
+ * - 目录外的组合（如支付宝选 Native、微信选电脑网站）保存时直接拒绝。
+ * 模板键以现有适配器实际读取的 config 键为准（meta-payment-core
+ * wechat/alipay adapter 的 cfg()），不 invent 适配器不读的键。
+ */
+export interface CheckoutKindDef {
+  value: string;
+  /** 人话名称，后台下拉/列表/收银台统一用它，不展示英文键名 */
+  label: string;
+  /** 收银台呈现形态；未接通为 null */
+  mode: 'qr' | 'redirect' | null;
+  supported: boolean;
+  /** 场景说明（需要什么场景/为什么不可用），人话 */
+  scene_note: string;
+  /** 该结算方式必填的商户参数键（随方式变化） */
+  required_fields: string[];
+  /** 一键填充模板键（必填 + 常用可选，只填键名空值） */
+  template_fields: string[];
+}
+
+const WECHAT_REQUIRED = [
+  'app_id', 'mch_id', 'api_v3_key', 'cert_serial_no',
+  'private_key', 'platform_public_key', 'notify_url',
+];
+// 模板键按神泉清单字母序（apiBase/apiV3Key/appId/...），存储用本端适配器读的
+// snake_case 键；神泉 camelCase 键保存/导入时映射兼容（见 CONFIG_KEY_ALIASES）。
+// 地址类预填官方默认，密钥空，回调容差默认 300 秒。
+const WECHAT_TEMPLATE = [
+  'api_base', 'api_v3_key', 'app_id', 'cert_serial_no', 'mch_id', 'notify_url',
+  'platform_cert_serial_no', 'platform_public_key', 'private_key',
+  'refund_notify_url', 'sandbox', 'webhook_tolerance_seconds',
+];
+const TEMPLATE_DEFAULTS: Record<string, unknown> = {
+  api_base: 'https://api.mch.weixin.qq.com',
+  webhook_tolerance_seconds: 300,
+  gateway_url: 'https://openapi.alipay.com/gateway.do',
+};
+const ALIPAY_REQUIRED = ['app_id', 'private_key', 'alipay_public_key', 'notify_url'];
+
+export const CHECKOUT_CATALOG: Record<string, { label: string; kinds: CheckoutKindDef[] }> = {
+  wechat: {
+    label: '微信支付',
+    kinds: [
+      {
+        value: 'native', label: 'Native二维码', mode: 'qr', supported: true,
+        scene_note: '用户用微信扫一扫付款，收银台展示二维码；必须配置支付回调地址接收结果通知',
+        required_fields: WECHAT_REQUIRED, template_fields: WECHAT_TEMPLATE,
+      },
+      {
+        value: 'jsapi', label: '官方支付·公众号（JSAPI）', mode: null, supported: false,
+        scene_note: '需公众号应用编号与用户 openid 场景（微信内打开页面付款），适配器暂未接通，不可下单',
+        required_fields: WECHAT_REQUIRED, template_fields: WECHAT_TEMPLATE,
+      },
+      {
+        value: 'miniprogram', label: '官方支付·小程序', mode: null, supported: false,
+        scene_note: '需小程序应用编号与用户 openid 场景（小程序内付款），适配器暂未接通，不可下单',
+        required_fields: WECHAT_REQUIRED, template_fields: WECHAT_TEMPLATE,
+      },
+      {
+        value: 'h5', label: '官方支付·手机浏览器（H5）', mode: null, supported: false,
+        scene_note: '需在微信商户平台配置 H5 支付域名（手机浏览器唤起微信付款），适配器暂未接通，不可下单',
+        required_fields: WECHAT_REQUIRED, template_fields: WECHAT_TEMPLATE,
+      },
+      {
+        value: 'app', label: '官方支付·App', mode: null, supported: false,
+        scene_note: '需开放平台移动应用编号（自有 App 内唤起微信付款），适配器暂未接通，不可下单',
+        required_fields: WECHAT_REQUIRED, template_fields: WECHAT_TEMPLATE,
+      },
+    ],
+  },
+  alipay: {
+    label: '支付宝',
+    kinds: [
+      {
+        value: 'page', label: '官方支付·电脑网站', mode: 'redirect', supported: true,
+        scene_note: '电脑浏览器跳转支付宝收银台付款；同步返回地址可选，支付结果以异步通知为准',
+        required_fields: ALIPAY_REQUIRED,
+        template_fields: ['app_id', 'gateway_url', 'notify_url', 'private_key', 'alipay_public_key', 'return_url', 'sandbox'],
+      },
+      {
+        value: 'precreate', label: '当面付', mode: 'qr', supported: true,
+        scene_note: '收银台展示二维码，用户用支付宝扫一扫付款；必须配置异步通知地址',
+        required_fields: ALIPAY_REQUIRED,
+        template_fields: ['app_id', 'gateway_url', 'notify_url', 'private_key', 'alipay_public_key', 'sandbox'],
+      },
+      {
+        value: 'wap', label: '官方支付·手机网站', mode: null, supported: false,
+        scene_note: '手机浏览器跳转支付宝付款，支付完需跳回本站页面，同步返回地址必填；适配器暂未接通，不可下单',
+        required_fields: [...ALIPAY_REQUIRED, 'return_url'],
+        template_fields: ['app_id', 'gateway_url', 'notify_url', 'private_key', 'alipay_public_key', 'return_url', 'sandbox'],
+      },
+      {
+        value: 'app', label: '官方支付·App', mode: null, supported: false,
+        scene_note: '自有 App 内唤起支付宝付款，适配器暂未接通，不可下单',
+        required_fields: ALIPAY_REQUIRED,
+        template_fields: ['app_id', 'gateway_url', 'notify_url', 'private_key', 'alipay_public_key', 'sandbox'],
+      },
+    ],
+  },
+};
+
+/** 旧版自由填写的形态值归一到目录值（存量 qr/redirect 行读时自动对应） */
+const LEGACY_CHECKOUT_KINDS: Record<string, Record<string, string>> = {
+  wechat: { qr: 'native', native: 'native', sdk: 'app' },
+  alipay: { redirect: 'page', form: 'page', qr: 'precreate', sdk: 'app' },
+};
+
+/** 已知渠道默认结算方式（空值时用已接通的默认方式） */
+export function defaultCheckoutKind(channel: string): string {
+  return CHECKOUT_CATALOG[channel]?.kinds.find((k) => k.supported)?.value ?? '';
+}
+
+/** 归一结算方式：旧值映射、空值取默认；未知渠道原样保留（仅标注） */
+export function normalizeCheckoutKind(channel: string, raw: unknown): string {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (!CHECKOUT_CATALOG[channel]) return String(raw ?? '').trim();
+  if (!value) return defaultCheckoutKind(channel);
+  return LEGACY_CHECKOUT_KINDS[channel]?.[value] ?? value;
+}
+
+/** 结算方式定义；未知渠道/目录外组合返回 null */
+export function checkoutKindDef(channel: string, raw: unknown): CheckoutKindDef | null {
+  const kind = normalizeCheckoutKind(channel, raw);
+  return CHECKOUT_CATALOG[channel]?.kinds.find((k) => k.value === kind) ?? null;
+}
+
+/** 任意渠道目录里该结算方式的人话名（报错时把错配方式说成人话） */
+function anyCheckoutLabel(value: string): string {
+  for (const entry of Object.values(CHECKOUT_CATALOG)) {
+    const def = entry.kinds.find((k) => k.value === value);
+    if (def) return def.label;
+  }
+  return value;
+}
+
+/**
+ * 保存时校验渠道+结算方式组合合法性，返回归一后的值。
+ * 已知渠道只认目录内方式（旧值先归一）；错配明示可选方式，不静默保存。
+ * 未知渠道自由填写（无适配器，仅维护配置）。
+ */
+export function validateCheckoutKind(channel: string, raw: unknown): string {
+  const kind = normalizeCheckoutKind(channel, raw);
+  const catalog = CHECKOUT_CATALOG[channel];
+  if (!catalog) {
+    if (kind && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(kind)) {
+      throw new BadRequestException('结算方式须为字母/数字/下划线/连字符');
+    }
+    return kind;
+  }
+  if (!catalog.kinds.some((k) => k.value === kind)) {
+    const options = catalog.kinds.map((k) => k.label).join('、');
+    throw new BadRequestException(
+      `结算方式与渠道不匹配：${catalog.label}不支持「${anyCheckoutLabel(kind)}」，可选：${options}`,
+    );
+  }
+  return kind;
+}
+
+/** 商户参数键的人话标签（键值模式展示用；未知键回落原键名） */
+const CONFIG_FIELD_LABELS: Record<string, string> = {
+  app_id: 'App ID',
+  mch_id: '商户号',
+  merchant_id: '商户号',
+  mer_id: '商户号',
+  api_v3_key: 'API v3 Key',
+  cert_serial_no: '商户证书序列号',
+  private_key: '商户私钥',
+  public_key: '支付宝公钥',
+  alipay_public_key: '支付宝公钥',
+  platform_public_key: '平台公钥证书',
+  platform_cert_serial_no: '平台证书序列号',
+  api_base: 'API Base地址',
+  notify_url: '支付回调',
+  refund_notify_url: '退款回调',
+  webhook_tolerance_seconds: '回调容差（秒）',
+  return_url: '同步返回',
+  sandbox: '沙箱模式',
+  gateway: '网关地址',
+  gateway_url: '网关地址',
+  mode: '接入方式',
+  sign_type: '签名方式',
+  charset: '字符编码',
+  secret_key: '密钥',
+  publishable_key: '公开密钥',
+  api_key: '接口密钥',
+  sign_key: '签名密钥',
+};
+
+export function configFieldLabel(channel: string, field: string): string {
+  const schema = channelFieldSchemas(channel).find((s) => fieldOf(s) === field);
+  if (schema) return schema.label;
+  return CONFIG_FIELD_LABELS[field] ?? field;
+}
+
+/** 神泉 camelCase 配置键 -> 本端适配器读的 snake_case 键（映射兼容，不改运行时） */
+const CONFIG_KEY_ALIASES: Record<string, string> = {
+  apiBase: 'api_base',
+  apiV3Key: 'api_v3_key',
+  appId: 'app_id',
+  certSerialNo: 'cert_serial_no',
+  mchId: 'mch_id',
+  notifyUrl: 'notify_url',
+  platformCertSerialNo: 'platform_cert_serial_no',
+  platformPublicKey: 'platform_public_key',
+  privateKey: 'private_key',
+  publicKey: 'alipay_public_key',
+  refundNotifyUrl: 'refund_notify_url',
+  webhookToleranceSeconds: 'webhook_tolerance_seconds',
+  gatewayUrl: 'gateway_url',
+  returnUrl: 'return_url',
+};
+
+export function canonicalConfigKey(field: string): string {
+  return CONFIG_KEY_ALIASES[field] ?? field;
+}
+
+const TEMPLATE_FIELD_DESCS: Record<string, string> = {
+  api_base: '微信支付 API 域名，官方默认即可',
+  platform_cert_serial_no: '微信支付平台证书序列号（公钥模式可不填）',
+  refund_notify_url: '退款结果通知地址（可选）',
+  webhook_tolerance_seconds: '回调时间戳允许偏差，默认 300 秒',
+  gateway_url: '支付宝网关，官方默认即可；沙箱模式自动走沙箱网关',
+};
+
+/** 后台下发的结算方式目录：选项人话 + 模板字段元数据（前端不硬编码） */
+export function checkoutCatalogForAdmin() {
+  const out: Record<string, unknown> = {};
+  for (const [channel, entry] of Object.entries(CHECKOUT_CATALOG)) {
+    out[channel] = {
+      label: entry.label,
+      kinds: entry.kinds.map((def) => ({
+        value: def.value,
+        label: def.label,
+        mode: def.mode,
+        supported: def.supported,
+        scene_note: def.scene_note,
+        required_fields: def.required_fields,
+        template_fields: def.template_fields.map((field) => {
+          const schema = channelFieldSchemas(channel).find((s) => fieldOf(s) === field);
+          return {
+            field,
+            label: configFieldLabel(channel, field),
+            desc: schema?.desc ?? TEMPLATE_FIELD_DESCS[field] ?? '',
+            type: schema?.type ?? (field === 'webhook_tolerance_seconds' ? 'number' : 'string'),
+            secret: isSecretField(channel, field),
+            required: def.required_fields.includes(field),
+            default_value: TEMPLATE_DEFAULTS[field] ?? (schema?.type === 'boolean' ? false : ''),
+          };
+        }),
+      })),
+    };
+  }
+  return out;
+}
+
 export function validateChannelType(channel: unknown): string {
   const value = String(channel ?? '').trim();
   if (!CHANNEL_TYPE_RE.test(value)) {
     throw new BadRequestException(
-      'channel_type 须为 1-64 位字母/数字/下划线/连字符，且以字母或数字开头',
+      '渠道标识须为 1-64 位字母/数字/下划线/连字符，且以字母或数字开头',
     );
   }
   return value;
@@ -154,6 +418,21 @@ export function isSecretField(channel: string, field: string): boolean {
   const schema = channelFieldSchemas(channel).find((s) => fieldOf(s) === field);
   if (schema) return !!schema.secret;
   return SECRET_KEY_RE.test(field);
+}
+
+/** 神泉支付宝 config.mode（接入方式：官方/当面付）映射到结算方式，并从 config 剥离 */
+function extractModeCheckout(
+  channel: string,
+  patch: ChannelPatch,
+): string | undefined {
+  const bag = patch.config ?? patch.values;
+  if (!bag || !('mode' in bag)) return undefined;
+  const mode = String(bag.mode ?? '').trim();
+  delete bag.mode;
+  if (channel !== 'alipay') return undefined;
+  if (['当面付', 'face', 'precreate', 'qr'].includes(mode)) return 'precreate';
+  if (['官方', '官方支付', 'official', 'page', 'redirect'].includes(mode)) return 'page';
+  return undefined;
 }
 
 @Injectable()
@@ -425,6 +704,8 @@ export class PaymentChannelConfigService implements OnModuleInit {
     return this.listChannels().map((state) => {
       const channel = state.row.channel_type;
       const supported = isAdapterSupported(channel);
+      const checkoutKind = normalizeCheckoutKind(channel, state.row.checkout_kind);
+      const def = checkoutKindDef(channel, checkoutKind);
       const fields = channelFieldSchemas(channel).map((schema) => {
         const field = fieldOf(schema);
         const raw = field in state.config ? state.config[field] : this.config.get(schema.key);
@@ -435,7 +716,8 @@ export class PaymentChannelConfigService implements OnModuleInit {
           desc: schema.desc,
           type: schema.type,
           secret: !!schema.secret,
-          required: !!schema.required,
+          // 必填随结算方式变（如手机网站支付同步返回地址必填、当面付不需要）
+          required: def ? def.required_fields.includes(field) : !!schema.required,
           value: schema.secret ? maskValue(String(raw ?? '')) : raw,
           configured: !!String(raw ?? '') && raw !== false,
         };
@@ -443,14 +725,19 @@ export class PaymentChannelConfigService implements OnModuleInit {
       const missing = fields.filter((f) => f.required && !f.configured).map((f) => f.label);
       return {
         channel_type: channel,
-        checkout_kind: state.row.checkout_kind ?? '',
+        checkout_kind: checkoutKind,
+        checkout_label: def?.label ?? checkoutKind,
+        checkout_supported: !!def?.supported,
+        checkout_mode: def?.mode ?? null,
+        checkout_scene_note: def?.scene_note ?? '',
         name: state.row.name ?? channel,
         description: state.row.description ?? '',
         status: state.row.status,
         sort_order: state.row.sort_order,
         adapter_supported: supported,
-        /** 可下单 = 有适配器 + 启用 + 必填齐全（未知渠道永远 false） */
-        configured: supported && state.row.status === 1 && missing.length === 0,
+        /** 可下单 = 有适配器 + 结算方式已接通 + 启用 + 该方式必填齐全 */
+        configured:
+          supported && !!def?.supported && state.row.status === 1 && missing.length === 0,
         missing,
         fields,
         config: this.maskConfig(channel, state.config),
@@ -482,8 +769,9 @@ export class PaymentChannelConfigService implements OnModuleInit {
   ): { config: Record<string, unknown>; statusFromEnabled?: number } {
     const config: Record<string, unknown> = replace ? {} : { ...current };
     let statusFromEnabled: number | undefined;
-    for (const [field, raw] of Object.entries(incoming)) {
-      if (!field.trim()) continue;
+    for (const [rawField, raw] of Object.entries(incoming)) {
+      const field = canonicalConfigKey(rawField.trim());
+      if (!field) continue;
       if (field === 'enabled') {
         statusFromEnabled = raw === true || raw === 1 || raw === 'true' ? 1 : 0;
         continue;
@@ -512,8 +800,9 @@ export class PaymentChannelConfigService implements OnModuleInit {
     const channel = validateChannelType(input.channel_type);
     if (!this.ensure()) throw new Error('数据库尚未就绪，稍后再试');
     if (this.rawRow(channel)) {
-      throw new BadRequestException(`渠道 ${channel} 已存在，请直接编辑`);
+      throw new BadRequestException('该渠道已存在，请直接编辑');
     }
+    const modeCheckout = extractModeCheckout(channel, input);
     const changed: string[] = ['created'];
     const { config, statusFromEnabled } = this.mergeConfig(
       channel, {}, input.config ?? input.values ?? {}, true, changed,
@@ -522,6 +811,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
       ? input.status === true || input.status === 1 ? 1 : 0
       : statusFromEnabled ?? 0;
     const sortOrder = this.parseSortOrder(input.sort_order, 0);
+    const checkoutKind = validateCheckoutKind(channel, input.checkout_kind || modeCheckout);
     const ts = new Date().toISOString();
     this.storage.run(
       `INSERT INTO payment_channel_configs
@@ -531,7 +821,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
       randomUUID().replace(/-/g, ''),
       PAYMENT_APP_CODE,
       channel,
-      String(input.checkout_kind ?? '').trim(),
+      checkoutKind,
       String(input.name ?? '').trim() || channel,
       String(input.description ?? ''),
       status,
@@ -547,7 +837,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
   private parseSortOrder(value: unknown, fallback: number): number {
     if (value === undefined || value === null || value === '') return fallback;
     const n = Number(value);
-    if (!Number.isInteger(n)) throw new BadRequestException('sort_order 必须是整数');
+    if (!Number.isInteger(n)) throw new BadRequestException('排序必须是整数');
     return n;
   }
 
@@ -566,6 +856,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
     const state = this.getChannel(channel);
     if (!state) return this.createChannel({ ...patch, channel_type: channel }, updatedBy);
 
+    const modeCheckout = extractModeCheckout(channel, patch);
     const changed: string[] = [];
     let config = state.config;
     let statusFromEnabled: number | undefined;
@@ -593,12 +884,13 @@ export class PaymentChannelConfigService implements OnModuleInit {
     const description = patch.description !== undefined
       ? String(patch.description)
       : state.row.description ?? '';
-    const checkoutKind = patch.checkout_kind !== undefined
-      ? String(patch.checkout_kind).trim()
-      : state.row.checkout_kind ?? '';
+    const checkoutKind = validateCheckoutKind(
+      channel,
+      patch.checkout_kind !== undefined ? patch.checkout_kind : modeCheckout ?? state.row.checkout_kind,
+    );
     if (name !== (state.row.name ?? channel)) changed.push('name');
     if (description !== (state.row.description ?? '')) changed.push('description');
-    if (checkoutKind !== (state.row.checkout_kind ?? '')) changed.push('checkout_kind');
+    if (checkoutKind !== normalizeCheckoutKind(channel, state.row.checkout_kind)) changed.push('checkout_kind');
     const extra = patch.extra !== undefined
       ? { ...patch.extra, updated_by: updatedBy }
       : { ...state.extra, updated_by: updatedBy };
@@ -620,7 +912,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
   deleteChannel(channelInput: string): { channel_type: string; deleted: boolean } {
     const channel = validateChannelType(channelInput);
     if (!this.ensure()) throw new Error('数据库尚未就绪，稍后再试');
-    if (!this.rawRow(channel)) throw new BadRequestException(`渠道 ${channel} 不存在`);
+    if (!this.rawRow(channel)) throw new BadRequestException('该渠道不存在');
     this.storage.run(
       'DELETE FROM payment_channel_configs WHERE app_code = ? AND channel_type = ?',
       PAYMENT_APP_CODE, channel,
@@ -674,7 +966,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
         enabled: state.row.status === 1,
         name: state.row.name ?? channel,
         description: state.row.description ?? '',
-        checkout_kind: state.row.checkout_kind ?? '',
+        checkout_kind: normalizeCheckoutKind(channel, state.row.checkout_kind),
         status: state.row.status,
         sort_order: state.row.sort_order,
         config: masked,
@@ -743,7 +1035,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
       const metaCurrent: Record<string, unknown> = {
         name: state?.row.name ?? channel,
         description: state?.row.description ?? '',
-        checkout_kind: state?.row.checkout_kind ?? '',
+        checkout_kind: normalizeCheckoutKind(channel, state?.row.checkout_kind),
         status: state?.row.status ?? 0,
         sort_order: state?.row.sort_order ?? 0,
         extra: state?.extra ?? {},
@@ -755,6 +1047,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
         let raw: unknown = obj[key];
         if (field === 'status') raw = raw === true || raw === 1 || raw === 'true' ? 1 : 0;
         if (field === 'sort_order') raw = this.parseSortOrder(raw, 0);
+        if (field === 'checkout_kind') raw = validateCheckoutKind(channel, raw);
         if (field === 'extra' && !isPlainObject(raw)) {
           throw new BadRequestException(`channels.${channel}.extra 必须是对象`);
         }
@@ -762,17 +1055,26 @@ export class PaymentChannelConfigService implements OnModuleInit {
         const same = field === 'extra'
           ? JSON.stringify(current) === JSON.stringify(raw)
           : current === raw;
+        const META_LABELS: Record<string, string> = {
+          name: '渠道名称', description: '渠道描述', checkout_kind: '结算方式',
+          status: '是否启用', sort_order: '排序', extra: '扩展参数',
+        };
         entries.push({
           key: `channels.${channel}.${field}`,
-          label: `${channel} ${field}`,
+          label: `${CHECKOUT_CATALOG[channel]?.label ?? state?.row.name ?? channel} · ${META_LABELS[field] ?? field}`,
           secret: false,
           action: same ? 'unchanged' : 'update',
-          current: field === 'extra' ? JSON.stringify(current) : current,
-          next: field === 'extra' ? JSON.stringify(raw) : raw,
+          current: field === 'extra' ? JSON.stringify(current)
+            : field === 'checkout_kind' ? checkoutKindDef(channel, current)?.label ?? current
+            : current,
+          next: field === 'extra' ? JSON.stringify(raw)
+            : field === 'checkout_kind' ? checkoutKindDef(channel, raw)?.label ?? raw
+            : raw,
           value: raw, channel, field, kind: 'meta',
         });
       }
-      for (const [field, raw] of configFields) {
+      for (const [rawField, raw] of configFields) {
+        const field = canonicalConfigKey(rawField);
         const schema = channelFieldSchemas(channel).find((s) => fieldOf(s) === field);
         const currentRaw = state && field in state.config
           ? state.config[field]
@@ -804,7 +1106,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
   ): PaymentJsonEntry {
     const secret = channel ? isSecretField(channel, field) : !!schema?.secret;
     const key = channel ? `payment.${channel}.${field}` : schema!.key;
-    const label = schema?.label ?? field;
+    const label = schema?.label ?? (channel ? configFieldLabel(channel, field) : field);
     if (secret) {
       const configured = !!String(currentRaw ?? '');
       if (isMaskedSecret(raw)) {

@@ -190,6 +190,7 @@
           <label v-for="ch in paymentChannels" :key="ch.channel" class="flex cursor-pointer items-center gap-2 rounded-[8px] border px-3 py-2" :class="selectedChannel === ch.channel ? 'border-accent bg-selected/50' : 'border-border'">
             <input v-model="selectedChannel" type="radio" name="payment-channel" :value="ch.channel" class="accent-current">
             <span class="font-semibold">{{ ch.label || channelLabel(ch.channel) }}</span>
+            <span v-if="ch.checkout_label" class="text-[11.5px] text-muted">{{ ch.checkout_label }}</span>
             <span v-if="ch.channel === 'mock'" class="text-[11.5px] text-accent">开发模式·模拟支付，不产生真实扣款</span>
           </label>
         </template>

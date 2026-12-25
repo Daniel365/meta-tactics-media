@@ -18,6 +18,7 @@ import {
   PAYMENT_APP_CODE,
   PAYMENT_JSON_VERSION,
   PaymentChannelConfigService,
+  checkoutCatalogForAdmin,
   type ChannelPatch,
 } from '../payment/payment-channel-config.service';
 
@@ -161,11 +162,16 @@ export class AdminController {
 
   /* ------- 支付渠道专用表（通用渠道维护，channel_type 自由填写） ------- */
 
-  /** 渠道列表：元信息 + config 脱敏 + adapter_supported/缺项提示 */
+  /** 渠道列表：元信息 + 商户参数脱敏 + 结算方式目录（选项/模板/必填） */
   @RequirePermission('config:read')
   @Get('payment/channels')
   listPaymentChannels() {
-    return { ok: true, app_code: PAYMENT_APP_CODE, channels: this.paymentChannels.listForAdmin() };
+    return {
+      ok: true,
+      app_code: PAYMENT_APP_CODE,
+      channels: this.paymentChannels.listForAdmin(),
+      checkout_catalog: checkoutCatalogForAdmin(),
+    };
   }
 
   private channelPatch(body: any): ChannelPatch {
