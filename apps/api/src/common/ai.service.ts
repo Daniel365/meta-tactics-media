@@ -445,6 +445,115 @@ export class AiService {
     }
   }
 
+  /**
+   * 一稿多吃 · 图卡笔记文案初稿（真生成）。
+   * 走 repurpose 路由 + 用户勾选技能正文注入 + 所选文本模型；
+   * 模型未配置/未返回/解析失败一律抛错，由上层明示并退分，不用模板假成功。
+   */
+  async repurposeCards(
+    title: string,
+    body: string,
+    opts: {
+      count?: number; skillIds?: string[]; workspaceId?: string;
+      textModel?: string; requirements?: string; platformLabel?: string;
+    } = {},
+  ): Promise<{ title: string; caption: string; tags: string[]; cards: Array<{ heading: string; text: string; prompt: string }> }> {
+    const n = Math.max(1, Math.min(18, Math.floor(Number(opts.count)) || 6));
+    const platform = opts.platformLabel || '小红书';
+    const prompt = [
+      `把下面这份母稿改编成${platform}图卡笔记，共 ${n} 张图卡（第 1 张是封面）。`,
+      '要求：标题不超过 20 字；封面 heading 是封面大字，不超过 12 字；每张卡 heading 简短有力，text 是卡上正文，不超过 90 字；caption 是发布文案（与图分离），150~600 字；tags 给 3~8 个话题词（不带 #）。',
+      '保留母稿的事实、数字与结论，换结构与表达，不编造母稿没有的内容。',
+      opts.requirements ? `附加要求：${opts.requirements}` : '',
+      '只输出一个 JSON 对象，不要解释、不要 Markdown 代码块，格式严格为：',
+      '{"title":"标题","caption":"发布文案","tags":["话题1"],"cards":[{"heading":"卡上大字","text":"卡上正文","prompt":"插画提示词"}]}',
+      '',
+      `母稿标题：${title}`,
+      '',
+      `母稿正文：\n${String(body ?? '').slice(0, 12000)}`,
+    ].filter(Boolean).join('\n');
+    const parse = (raw: string) => {
+      const cleaned = String(raw ?? '').replace(/```(?:json)?/gi, '').trim();
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start < 0 || end <= start) return null;
+      try {
+        const obj = JSON.parse(cleaned.slice(start, end + 1));
+        if (!obj || !Array.isArray(obj.cards) || !obj.cards.length) return null;
+        const cards = obj.cards
+          .filter((c: any) => c && (String(c.heading ?? '').trim() || String(c.text ?? '').trim()))
+          .slice(0, n)
+          .map((c: any) => ({
+            heading: String(c.heading ?? '').trim().slice(0, 60),
+            text: String(c.text ?? '').trim().slice(0, 500),
+            prompt: String(c.prompt ?? '').trim().slice(0, 500),
+          }));
+        if (!cards.length) return null;
+        return {
+          title: String(obj.title ?? title).trim().slice(0, 60) || title,
+          caption: String(obj.caption ?? '').trim().slice(0, 2000),
+          tags: Array.isArray(obj.tags)
+            ? obj.tags.map((t: any) => String(t).replace(/^#/, '').trim()).filter(Boolean).slice(0, 10)
+            : [],
+          cards,
+        };
+      } catch {
+        return null;
+      }
+    };
+    const ask = () => this.chat(
+      prompt,
+      `你是${platform}图卡笔记主笔，擅长把长内容拆成一眼看懂的图卡。只输出 JSON。`,
+      'repurpose',
+      opts.skillIds ?? [],
+      opts.workspaceId ?? '',
+      opts.textModel ?? '',
+    );
+    const first = await ask();
+    if (!String(first ?? '').trim()) {
+      throw new Error('文本模型未配置或未返回结果，未生成图卡文案（积分将自动退回）。请先在模型中心配置文本模型');
+    }
+    const parsed = parse(first) ?? parse(await ask());
+    if (!parsed) throw new Error('文本模型返回的图卡文案无法解析，未生成（积分将自动退回），请重试');
+    return parsed;
+  }
+
+  /**
+   * 一稿多吃 · 富文本长文洗稿（真生成，产出 Markdown，上层解析成块）。
+   * 与 longArticle/platformArticle 的区别：不走模板兜底，模型不可用抛错明示。
+   */
+  async rewriteArticle(
+    title: string,
+    body: string,
+    opts: {
+      articleType?: string; requirements?: string; workspaceId?: string;
+      skillIds?: string[]; textModel?: string; platformLabel?: string;
+    } = {},
+  ): Promise<string> {
+    const platform = opts.platformLabel || '公众号';
+    const live = await this.chat(
+      [
+        `把下面这份母稿洗稿改编成${platform}富文本长文，类型：${opts.articleType || 'auto'}。`,
+        '洗稿口径：基于母稿再创作——换结构、换表达、补自己的观点与案例，保留事实、数字与结论；不是同义词替换。',
+        '输出 Markdown：第一行一级标题，正文分 3~5 个二级小标题，每节 2~3 段，可用引用与编号列表，结尾给可执行清单。开头 80 字内给出结论。',
+        opts.requirements ? `附加要求：${opts.requirements}` : '',
+        '',
+        `母稿标题：${title}`,
+        '',
+        `母稿正文：\n${String(body ?? '').slice(0, 16000)}`,
+      ].filter(Boolean).join('\n'),
+      `你是中文${platform}主笔，擅长结构化长文与洗稿再创作。`,
+      'repurpose',
+      opts.skillIds ?? [],
+      opts.workspaceId ?? '',
+      opts.textModel ?? '',
+    );
+    if (!String(live ?? '').trim()) {
+      throw new Error('文本模型未配置或未返回结果，未生成长文（积分将自动退回）。请先在模型中心配置文本模型');
+    }
+    return live.trim();
+  }
+
   async xhsCards(title: string, body: string, count: number) {
     const n = Math.max(1, Math.min(12, count));
     return Array.from({ length: n }, (_, i) => ({

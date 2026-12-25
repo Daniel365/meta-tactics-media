@@ -819,16 +819,43 @@ export class ContentRepository {
     const threadId = this.ensureThread(row.workspace_id, { sourceId: row.source_id || row.content_id, threadId: row.id, title: row.title ?? '' });
     const t = this.getThread(threadId)!;
     const items = this.readJson<any[]>(t, 'repurpose');
-    if (!items.some((r: any) => r.id === row.id)) items.push(row);
+    const idx = items.findIndex((r: any) => r.id === row.id);
+    // 同 id 重复插入视为 upsert（generating 占位 → 终态覆盖），不产生重复产物
+    if (idx >= 0) items[idx] = { ...items[idx], ...row };
+    else items.push(row);
     this.writeJson(threadId, row.workspace_id, 'repurpose', items);
   }
 
-  updateRepurposeTheme(id: string, workspaceId: string, theme: string): void {
+  /** 按 id 更新产物字段（工作台隔离）；找不到返回 false。 */
+  updateRepurpose(id: string, workspaceId: string, patch: Record<string, any>): boolean {
     for (const t of this.listThreads(workspaceId, { limit: 200 })) {
       const items = this.readJson<any[]>(t, 'repurpose');
       const item = items.find((r: any) => r.id === id);
-      if (item) { item.theme = theme; this.writeJson(t.id, workspaceId, 'repurpose', items); return; }
+      if (item) {
+        Object.assign(item, patch);
+        this.writeJson(t.id, workspaceId, 'repurpose', items);
+        return true;
+      }
     }
+    return false;
+  }
+
+  /** 按 id 删除产物（工作台隔离）；找不到返回 false。 */
+  deleteRepurpose(id: string, workspaceId: string): boolean {
+    for (const t of this.listThreads(workspaceId, { limit: 200 })) {
+      const items = this.readJson<any[]>(t, 'repurpose');
+      const idx = items.findIndex((r: any) => r.id === id);
+      if (idx >= 0) {
+        items.splice(idx, 1);
+        this.writeJson(t.id, workspaceId, 'repurpose', items);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  updateRepurposeTheme(id: string, workspaceId: string, theme: string): void {
+    this.updateRepurpose(id, workspaceId, { theme });
   }
 
   countRepurpose(workspaceId: string): number {

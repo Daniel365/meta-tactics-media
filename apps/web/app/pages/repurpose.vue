@@ -1,33 +1,40 @@
 <template>
-  <div class="page-stack">
-    <PageHeader eyebrow="STAGE 05 · 一篇定稿，多平台复用" title="一稿多吃" :description="`一稿多吃 = 一篇定稿，改成多个平台版本。选一篇已确认的稿件，制作${formatLabel('wechat')}长文或${formatLabel('xiaohongshu')}图文；也可按工作台启用的其它平台产出。`">
+  <div class="page-stack text-[14px]">
+    <PageHeader
+      eyebrow="STAGE 05 · 一篇定稿，多平台复用"
+      title="一稿多吃"
+      description="先选产出形态，再选平台：图卡笔记是封面+图卡+短文案，富文本长文是标题+摘要+图文混排。切平台只换约束与预览，不换表单。"
+    >
       <template #actions>
-        <Button size="sm" @click="navigateTo('/publish')">去复盘 →</Button>
-        <Button size="sm" :disabled="busy" @click="load">刷新</Button>
+        <Button size="sm" variant="outline" @click="navigateTo('/records')">生成记录 →</Button>
+        <Button size="sm" variant="primary" :disabled="!resultId" data-inline-publish @click="publishOpen = true">
+          <Send class="h-3.5 w-3.5" />一键发布
+        </Button>
       </template>
     </PageHeader>
 
-    <div v-if="route.query.content" class="flex flex-wrap items-center gap-2 rounded-[10px] border border-accent/30 bg-selected/30 px-3 py-2 text-[11.5px]" data-repurpose-from-writing>
-      <span class="font-semibold text-accent">承接成稿</span>
-      <span class="text-muted">从成稿页带过来的内容线已锁定；生成时自动作为母稿，不必再选。</span>
+    <div v-if="route.query.content || route.query.from === 'pipeline'" class="flex flex-wrap items-center gap-2 rounded-[10px] border border-accent/30 bg-selected/30 px-3 py-2 text-[12px]" data-repurpose-from-pipeline>
+      <span class="font-semibold text-accent">承接流水线</span>
+      <span class="text-muted">从成稿带过来的内容线已作为母稿预选，可在左侧更换。</span>
       <NuxtLink to="/writing" class="ml-auto text-accent hover:underline">返回成稿 →</NuxtLink>
     </div>
     <StageNotice v-if="!stageOn" index="05" label="一稿多吃" />
 
-    <div class="flex flex-wrap gap-2">
-      <button
-        v-for="f in formats"
-        :key="f.key"
-        type="button"
-        :class="cn('rounded-[12px] border px-3.5 py-2 text-[12.5px] font-semibold transition-colors', format === f.key ? 'border-accent bg-selected text-accent' : 'border-border bg-paper text-muted hover:text-ink')"
-        @click="pickFormat(f.key)"
-      >{{ f.label }}</button>
-      <span v-if="busy" class="self-center text-[11.5px] text-muted">正在处理…</span>
+    <!-- 第一层：产出形态；第二层：平台（随形态变） -->
+    <div class="grid gap-2">
+      <Segmented v-model="form" :options="formOptions" aria-label="产出形态" @update:model-value="pickForm" />
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-[12px] text-muted">平台</span>
+        <Segmented v-model="platform" :options="platformOptions" aria-label="平台" />
+        <span v-if="busy" class="text-[12px] text-muted">正在处理…</span>
+        <span v-if="saveState" class="ml-auto text-[12px] text-muted">{{ saveState }}</span>
+      </div>
     </div>
 
-    <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
+      <!-- 左栏：配置，一排一个字段 -->
       <Panel>
-        <template #header><h2 class="text-[15px] font-bold">生成{{ repurposeFormatLabel(format) }}</h2></template>
+        <template #header><h2 class="text-[15px] font-bold">生成{{ formLabel }}</h2></template>
         <div class="grid gap-3">
           <Label label="母稿来源">
             <Segmented v-model="motherMode" :options="motherModeOptions" />
@@ -35,12 +42,10 @@
           <template v-if="motherMode === 'content'">
             <Label label="母稿">
               <Select v-model="pickedContent">
-                <option value="">请选择已保存的稿件</option>
+                <option value="">请选择已确认的稿件</option>
                 <option v-for="c in contents" :key="c.id" :value="c.id">{{ c.title }}</option>
               </Select>
             </Label>
-            <Label label="定稿版本"><Select model-value="none" disabled><option value="none">先保存正式版本</option></Select></Label>
-            <p class="text-[11px] text-muted">基于当前选中的定稿版本生成长文；后续如重新改稿，可再生成新版。</p>
           </template>
           <template v-else>
             <Label label="解析保存的文章">
@@ -49,275 +54,537 @@
                 <option v-for="s in articleSources" :key="s.id" :value="s.id">{{ s.title }}</option>
               </Select>
             </Label>
-            <p class="text-[11px] leading-relaxed text-muted">
-              文章解析保存后进选题池/素材（已保存），在这里直接选来改写，不必先转成稿。
+            <p class="text-[12px] leading-relaxed text-muted">
+              来源：解析保存的文章<template v-if="pickedSourceRow?.platform">（{{ pickedSourceRow.platform }}）</template>
+              <a v-if="pickedSourceRow?.url || pickedSourceRow?.source_url" :href="pickedSourceRow.url || pickedSourceRow.source_url" target="_blank" rel="noreferrer" class="text-accent hover:underline">原文链接</a>
+              。请确保有权使用 / 已获授权，产物会记录来源链接。
               <NuxtLink to="/resources?tab=article" class="text-accent hover:underline">去解析新文章 →</NuxtLink>
             </p>
-            <p v-if="!articleSources.length" class="text-[11.5px] text-muted">还没有已保存的解析文章，先解析公众号/掘金/知乎链接并保存。</p>
+            <label class="flex items-start gap-2 text-[12px] leading-relaxed">
+              <input v-model="sourceAuthorized" type="checkbox" class="mt-0.5 accent-[var(--accent)]" />
+              <span>我确认有权使用这篇解析文章（自有或已获授权），并对发布内容负责。</span>
+            </label>
+            <p v-if="!articleSources.length" class="text-[12px] text-muted">还没有已保存的解析文章，先解析公众号/掘金/知乎链接并保存。</p>
           </template>
-          <Label v-if="format !== 'xiaohongshu'" label="长文类型">
+
+          <div class="grid gap-1.5">
+            <span class="text-[12px] text-muted">技能（多选）</span>
+            <SkillSelector v-model:skills="skillIds" surface="repurpose" variant="inline" label="一稿多吃技能" />
+          </div>
+
+          <Label label="文本模型（只列文本）">
+            <ModelPickerField :groups="textModelGroups" :selected-key="textModel" title="选择文本模型" description="左侧选供应商，点击模型卡片即选用；选「跟随默认路由」则按后台模型路由走，后端按所选模型倍率重算。" @select="textModel = $event" />
+          </Label>
+
+          <Label :label="form === 'card_note' ? '出图模型' : '配图模型'">
+            <ModelPickerField :groups="imageModelGroups" :selected-key="imageModel" title="选择出图模型" description="本地排版渲染免费、文字由排版引擎画不会错字；生图模型通道尚未接通，选了会明示未接通且不扣费。" @select="imageModel = $event" />
+            <p v-if="imageModel" class="mt-1.5 rounded-[10px] border border-warning/50 bg-warning/10 px-2.5 py-1.5 text-[12px] leading-relaxed" data-image-model-unavailable>
+              生图模型「{{ imageModelLabel }}」的出图通道尚未接通：生成会被后端明示拒绝（501、不扣费）。请改回「本地排版渲染（免费）」再生成；生成后也可在配图处用本地排版图免费档。
+            </p>
+          </Label>
+
+          <div class="grid gap-1.5">
+            <span class="text-[12px] text-muted">视觉风格</span>
+            <StyleGrid v-model="style" />
+          </div>
+
+          <template v-if="form === 'card_note'">
+            <Label label="版式">
+              <Segmented v-model="layout" :options="layoutOptions" />
+            </Label>
+            <Label label="配色">
+              <Segmented v-model="palette" :options="paletteOptions" />
+            </Label>
+            <Label label="卡数（含封面）">
+              <Segmented v-model="cardCountText" :options="cardCountOptions" />
+            </Label>
+          </template>
+          <Label v-else label="长文类型">
             <Select v-model="articleType">
               <option v-for="t in ARTICLE_TYPES" :key="t.key" :value="t.key">{{ t.label }}</option>
             </Select>
           </Label>
-          <template v-if="format === 'xiaohongshu'">
-            <Label label="图卡画幅">
-              <Segmented v-model="imageRatio" :options="imageRatioOptions" />
-            </Label>
-            <Label label="清晰度">
-              <Segmented v-model="imageResolution" :options="imageResolutionOptions" />
-            </Label>
-            <Label label="出图模型">
-              <ModelPickerField :groups="imageModelGroups" :selected-key="imageModel" title="选择出图模型" @select="pickImageModel($event as ModelKey)" />
-            </Label>
-          </template>
-          <Label label="改写要求（选填）"><Textarea v-model="requirements" rows="3" maxlength="3000" placeholder="希望强调的重点、需要的结构" smart target-id="repurpose.requirement" field-hint="改写要求" ai-mode="polish" /></Label>
-          <p class="rounded-[10px] bg-selected/50 px-3 py-2 text-[11px] leading-relaxed text-muted">
-            正文按标准写稿计费（会员 2 积分/篇）；配图会根据文章章节与内容篇幅动态规划（1~6 张），按实际生图张数动态计费（4 积分/张，本地文字图解免费）。
+
+          <Label label="改写要求（选填）">
+            <Textarea v-model="requirements" rows="3" maxlength="3000" placeholder="希望强调的重点、需要的结构" smart target-id="repurpose.requirement" field-hint="改写要求" ai-mode="polish" />
+          </Label>
+          <p class="rounded-[10px] bg-selected/50 px-3 py-2 text-[12px] leading-relaxed text-muted">
+            洗稿 = 基于母稿的再创作：换结构、换表达、补自己的观点与案例，不是同义词替换躲查重；发布前请人工确认，产品不承诺「洗完就能发」。
           </p>
-          <PriceCart :cart="cart" hint="配图按实际生图张数结算" />
-          <Button variant="primary" :disabled="busy" class="w-fit" @click="generate">{{ busy ? '生成中…' : `生成${repurposeFormatLabel(format)}` }}</Button>
-          <p v-if="!result" class="text-[11.5px] text-muted">生成后可在这里查看成稿。</p>
+
+          <PriceCart :cart="cart" :hint="form === 'card_note' ? '文案段与出图段分开扣费，未确认出图不扣出图费' : '配图按实际生图张数结算，本地排版图免费'" />
+          <Button variant="primary" :disabled="busy || !!imageModel" :title="imageModel ? '生图通道尚未接通，请先改回本地排版渲染' : ''" class="w-fit" @click="generate">
+            {{ busy ? '生成中…' : form === 'card_note' ? '生成图卡文案初稿' : '生成富文本长文' }}
+          </Button>
+          <p v-if="!payload" class="text-[12px] text-muted">生成后在右侧逐卡 / 逐块编辑，手机预览实时同步；历史产物去「生成记录」。</p>
         </div>
       </Panel>
 
-      <div class="grid content-start gap-4">
-        <Panel v-if="result" :title="`${formatLabel(format)}图文排版`">
+      <!-- 右栏：编辑区 + 手机预览 -->
+      <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,380px)]">
+        <Panel v-if="payload" :title="`${formLabel}编辑`">
           <template #actions>
-            <Button size="sm" @click="copyHtml">复制{{ formatLabel('wechat') }}富文本</Button>
-            <Button size="sm" @click="downloadHtml">下载排版 HTML</Button>
-            <Button size="sm" variant="primary" :disabled="!result?.id" data-inline-publish @click="openPublish"><Send class="h-3.5 w-3.5" />一键发布</Button>
+            <Button size="sm" variant="outline" :disabled="saving" @click="savePayload(true)">{{ saving ? '保存中…' : '保存编辑' }}</Button>
+            <Button size="sm" variant="primary" :disabled="!resultId" @click="publishOpen = true"><Send class="h-3.5 w-3.5" />一键发布</Button>
           </template>
           <div class="grid gap-3">
-            <div class="grid gap-1.5">
-              <span class="font-mono text-[10.5px] uppercase tracking-wider text-muted">排版主题</span>
-              <div class="flex flex-wrap gap-1.5">
-                <button
-                  v-for="t in themes"
-                  :key="t.key"
-                  type="button"
-                  :class="cn('flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px]', theme === t.key ? 'border-accent bg-selected font-semibold' : 'border-border text-muted')"
-                  @click="pickTheme(t.key)"
-                >
-                  <span class="h-2.5 w-2.5 rounded-full" :style="{ background: t.color }" />{{ t.label }}
-                </button>
-              </div>
+            <!-- 约束检查条：超限标红 -->
+            <div class="flex flex-wrap gap-1.5" data-constraint-bar>
+              <span
+                v-for="c in constraintChecks"
+                :key="c.key"
+                :class="cn('rounded-full border px-2.5 py-1 text-[12px]', c.over ? 'border-danger/60 bg-danger/10 font-semibold text-danger' : 'border-border text-muted')"
+              >{{ c.label }} {{ c.value }}<template v-if="c.max"> / {{ c.max }}</template>{{ c.over ? ' · 超限' : '' }}</span>
             </div>
-            <div class="mx-auto w-full max-w-[430px] overflow-hidden rounded-[20px] border-[6px] border-[#1b1824] bg-white shadow-lg">
-              <div class="flex items-center justify-between bg-[#1b1824] px-3 py-1.5 text-[10px] text-white/70">
-                <span>{{ formatLabel(result?.format ?? format) }} · 图文预览</span>
-                <span>{{ themeLabel }}</span>
-              </div>
-              <iframe :srcdoc="resultHtml" class="h-[560px] w-full bg-white" title="排版预览" sandbox="allow-same-origin" />
-            </div>
+            <CardEditor
+              v-if="form === 'card_note'"
+              :payload="payload"
+              :rendering="rendering"
+              :refund-credits="refundCredits"
+              :image-model-label="imageModelLabel"
+              @change="onPayloadChange"
+              @render="renderCards"
+            />
+            <BlockEditor v-else :payload="payload" @change="onPayloadChange" @image-action="onImageAction" />
           </div>
         </Panel>
-        <Empty v-else mark="长" title="还没有生成多端内容" :description="`左侧选一篇定稿，生成${formatLabel('wechat')}长文或${formatLabel('xiaohongshu')}图文，成稿会在这里预览、复制和下载。`" />
+        <Empty v-else mark="吃" title="还没有生成多端内容" description="左侧选母稿与形态生成，图卡逐卡编辑、长文逐块编辑，右侧手机预览按平台真实呈现。" />
+
+        <Panel title="手机预览">
+          <PhonePreview :form="form" :platform="platform" :payload="payload" :title="payload?.title ?? ''" :constraints="constraints" />
+        </Panel>
       </div>
     </div>
 
-    <Panel :title="`${formatLabel('wechat')}长文任务记录`" description="最近 30 条 · 每 3 秒刷新">
-      <SkeletonRows v-if="showRecordsSkeleton" :count="4" />
-      <div v-else-if="records.length" class="grid gap-1.5">
-        <div v-for="r in records" :key="r.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2 text-[12.5px]">
-          <span class="min-w-0 flex-1 truncate">{{ r.title }}</span>
-          <div class="flex items-center gap-1.5">
-            <Badge tone="muted">{{ repurposeFormatLabel(r.format) }}</Badge>
-            <Button size="sm" @click="openRecord(r)">查看</Button>
-          </div>
-        </div>
-      </div>
-      <p v-else class="text-[12.5px] text-muted">暂无{{ formatLabel('wechat') }}长文任务。</p>
-      <p class="mt-3 text-[11.5px] leading-relaxed text-muted">💡 母稿可选已确认稿件，或解析保存的文章；生成的改写稿单独保存，点「一键发布」发布，表现到「07 复盘」查看。</p>
-    </Panel>
-
-    <PublishDrawer v-model="publishOpen" source-type="repurpose" :source-id="result?.id ?? ''" />
+    <PublishDrawer v-model="publishOpen" source-type="repurpose" :source-id="resultId" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { Send } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
-import {
-  PLATFORMS,
-  SCENE_CONFIG,
-  configForScene,
-  effectiveScene,
-  normalizePlatform,
-  normalizePlatformConfig,
-  platformLabel,
-  repurposeFormatLabel,
-  ARTICLE_TYPES,
-  normalizeArticleType,
-  modelOptionGroups,
-  resolutionLabel,
-  type CustomModelDef,
-  type ModelKey,
-  type RatioKey,
-  type ResolutionKey,
-} from '~/constants/catalog';
+import { ARTICLE_TYPES, normalizeArticleType } from '~/constants/catalog';
+import StyleGrid from '~/components/repurpose/StyleGrid.vue';
+import CardEditor from '~/components/repurpose/CardEditor.vue';
+import BlockEditor from '~/components/repurpose/BlockEditor.vue';
+import PhonePreview from '~/components/repurpose/PhonePreview.vue';
 
-const formatLabel = (key: string) => platformLabel(normalizePlatform(key));
+type FormKey = 'card_note' | 'rich_article';
 
 const api = useApi();
 const route = useRoute();
 const { pollJob } = useJobPolling();
 const stageOn = computed(() => stageEnabled('repurpose'));
 const workspace = useWorkspace();
+const modelsApi = useModels();
 
-/** 产出平台从工作台统一 platform_config.enabledPlatforms ∩ repurpose 能力派生；空清单回退能力全集 */
-const workspaceSettings = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? ''] ?? {});
-const enabledPlatforms = computed(() => {
-  const s = workspaceSettings.value;
-  return normalizePlatformConfig({ platform_config: s?.platform_config, collect: s?.collect, repurpose: s?.repurpose }).enabledPlatforms;
-});
-/** 产出平台 = 工作台 enabledPlatforms ∩ surfaces('repurpose')；未配置回退 公众号长文 / 小红书图文 */
-const FALLBACK_FORMATS = ['wechat', 'xiaohongshu'] as const;
-const formats = computed(() => {
-  const capable = PLATFORMS.filter((p) => p.surfaces?.includes('repurpose'));
-  const source = enabledPlatforms.value.length
-    ? capable.filter((p) => enabledPlatforms.value.includes(p.key))
-    : capable.filter((p) => (FALLBACK_FORMATS as readonly string[]).includes(p.key));
-  return (source.length ? source : capable.filter((p) => (FALLBACK_FORMATS as readonly string[]).includes(p.key))).map((p) => ({
-    key: p.key,
-    label: repurposeFormatLabel(p.key),
-  }));
-});
-const themes = [
-  { key: 'classic_blue', label: '经典蓝', color: '#1f5f9e' },
-  { key: 'book_purple', label: '书卷紫', color: '#843d60' },
-  { key: 'fresh_green', label: '清爽绿', color: '#287457' },
-  { key: 'warm_magazine', label: '暖色杂志', color: '#b3653a' },
-  { key: 'minimal_black_gold', label: '极简黑金', color: '#1b1824' },
+/* ---------- 第一层形态 + 第二层平台适配器 ---------- */
+const formOptions = [
+  { key: 'card_note', label: '图卡笔记' },
+  { key: 'rich_article', label: '富文本长文' },
 ];
+const form = ref<FormKey>(route.query.form === 'rich_article' ? 'rich_article' : 'card_note');
+const formLabel = computed(() => (form.value === 'card_note' ? '图卡笔记' : '富文本长文'));
 
-/** 图卡场景三件套：工作台有效场景（platform_config.scene.image 收窄 + 旧 repurpose 规则作默认值），切模型时按 configForScene 收窄 */
-const imageScene = SCENE_CONFIG.image;
-const customModels = ref<CustomModelDef[]>([]);
-const repurposeRules = computed(() => workspaceSettings.value?.repurpose ?? {});
-/** 图卡三件套唯一来源 platform_config.scene.image（范围 + 默认值）；旧 repurpose.ratios/resolution/model 只写不读 */
-const imagePlatformConfig = computed(() => {
-  const base: any = workspaceSettings.value?.platform_config ?? { enabledPlatforms: [], scene: {} };
-  return { enabledPlatforms: base.enabledPlatforms ?? [], scene: { image: base.scene?.image ?? {} } };
-});
-const imageEff = computed(() => effectiveScene('image', imagePlatformConfig.value, customModels.value));
-const imageRatioOptions = computed(() => imageEff.value.ratios.map((r) => ({ key: r, label: r, ratio: r })));
-/** 出图模型下拉分组：内置 / 各本地引擎分组 / 自定义 */
-const imageModelGroups = computed(() => modelOptionGroups(imageEff.value.models, customModels.value));
-const imageRatio = ref<RatioKey>(imageEff.value.defaults.ratio as RatioKey);
-const imageResolution = ref<ResolutionKey>(imageEff.value.defaults.resolution as ResolutionKey);
-const imageModel = ref<ModelKey>(imageEff.value.defaults.model as ModelKey);
-const imageTouched = ref(false);
-const imageResolutionOptions = computed(() => {
-  const narrowed = configForScene('image', imageModel.value, customModels.value).resolutions.image ?? [];
-  const allowed = narrowed.filter((r) => (imageEff.value.resolutions.image ?? []).includes(r));
-  const keys = allowed.length ? allowed : (imageEff.value.resolutions.image ?? []);
-  return keys.map((r) => ({ key: r, label: resolutionLabel(r, 'image') }));
-});
-const pickImageModel = (m: ModelKey) => {
-  imageTouched.value = true;
-  imageModel.value = m;
-  const narrowed = configForScene('image', m, customModels.value);
-  const allowedRatios = narrowed.ratios.filter((r) => imageEff.value.ratios.includes(r));
-  const ratios = allowedRatios.length ? allowedRatios : imageEff.value.ratios;
-  if (ratios.length && !(ratios as readonly string[]).includes(imageRatio.value)) imageRatio.value = ratios[0];
-  const allowedRes = (narrowed.resolutions.image ?? []).filter((r) => (imageEff.value.resolutions.image ?? []).includes(r));
-  const res = allowedRes.length ? allowedRes : (imageEff.value.resolutions.image ?? []);
-  if (res.length && !(res as readonly string[]).includes(imageResolution.value)) imageResolution.value = res[0];
+/** 内置默认适配器：adapters 接口失败/未上线时回落，约束只换不写死表单 */
+const DEFAULT_ADAPTERS = [
+  { key: 'xiaohongshu', label: '小红书', forms: ['card_note'], constraints: { title_max: 20, caption_max: 1000, cover_ratio: '3:4', card_ratio: '3:4', card_max: 18, tags_max: 10 } },
+  { key: 'wechat', label: '公众号', forms: ['rich_article'], constraints: { title_max: 64, digest_max: 120, cover_ratio: '2.35:1' } },
+];
+const adapters = ref<any[]>([...DEFAULT_ADAPTERS]);
+const platform = ref(String(route.query.platform ?? 'xiaohongshu'));
+const platformAdapters = computed(() => adapters.value.filter((a) => (a.forms ?? []).includes(form.value)));
+const platformOptions = computed(() => platformAdapters.value.map((a) => ({ key: a.key, label: a.label })));
+const adapter = computed(() => platformAdapters.value.find((a) => a.key === platform.value) ?? platformAdapters.value[0] ?? DEFAULT_ADAPTERS[0]);
+const constraints = computed<Record<string, any>>(() => adapter.value?.constraints ?? {});
+
+const pickForm = (v: string) => {
+  form.value = v as FormKey;
+  if (!platformAdapters.value.some((a) => a.key === platform.value) && platformAdapters.value.length) {
+    platform.value = platformAdapters.value[0].key;
+  }
 };
-watch(imageEff, (eff) => {
-  if (imageTouched.value) return;
-  if ((eff.ratios as readonly string[]).includes(eff.defaults.ratio)) imageRatio.value = eff.defaults.ratio;
-  if ((eff.resolutions.image ?? []).includes(eff.defaults.resolution)) imageResolution.value = eff.defaults.resolution;
-  if (eff.models.includes(eff.defaults.model)) imageModel.value = eff.defaults.model;
-}, { immediate: true });
+watch(platformAdapters, (list) => {
+  if (list.length && !list.some((a) => a.key === platform.value)) platform.value = list[0].key;
+});
 
-const format = ref('wechat');
-const articleType = ref('auto');
-const requirements = ref('');
-const pickedContent = ref('');
+const normalizeAdapter = (raw: any) => {
+  const key = raw?.key ?? raw?.platform ?? raw?.id;
+  if (!key) return null;
+  const forms = raw.forms ?? (raw.form ? [raw.form] : key === 'wechat' ? ['rich_article'] : ['card_note']);
+  return {
+    key,
+    label: raw.label ?? raw.name ?? key,
+    forms,
+    constraints: raw.constraints ? { ...raw.constraints, digest_max: raw.constraints.digest_max ?? raw.constraints.caption_max } : {
+      title_max: raw.title_max, caption_max: raw.caption_max, digest_max: raw.digest_max,
+      cover_ratio: raw.cover_ratio, card_ratio: raw.card_ratio, card_max: raw.card_max, tags_max: raw.tags_max,
+    },
+  };
+};
+const loadAdapters = async (id: string) => {
+  try {
+    const res = await api.get<any>(`/workspaces/${id}/repurpose/adapters`);
+    const rows = Array.isArray(res) ? res : res?.adapters ?? res?.items ?? [];
+    const list = rows.map(normalizeAdapter).filter(Boolean);
+    if (list.length) adapters.value = list;
+  } catch { adapters.value = [...DEFAULT_ADAPTERS]; }
+  if (!platformAdapters.value.some((a) => a.key === platform.value) && platformAdapters.value.length) {
+    platform.value = platformAdapters.value[0].key;
+  }
+};
+
+/* ---------- 左栏配置 ---------- */
 const motherMode = ref<'content' | 'source'>(route.query.source ? 'source' : 'content');
 const motherModeOptions = [
   { key: 'content', label: '已确认稿件' },
   { key: 'source', label: '解析保存文章' },
 ];
-const pickedSource = ref(String(route.query.source ?? ''));
-const articleSources = ref<any[]>([]);
-const theme = ref('book_purple');
 const contents = ref<any[]>([]);
-const records = ref<any[]>([]);
-const recordsLoading = ref(false);
-const showRecordsSkeleton = useDeferredLoading(recordsLoading);
-const result = ref<any>(null);
-const publishOpen = ref(false);
-const openPublish = () => {
-  if (result.value?.id) publishOpen.value = true;
+const articleSources = ref<any[]>([]);
+const pickedContent = ref(String(route.query.content ?? ''));
+const pickedSource = ref(String(route.query.source ?? ''));
+const pickedSourceRow = computed(() => articleSources.value.find((s) => s.id === pickedSource.value));
+const sourceAuthorized = ref(false);
+
+const skillIds = ref<string[]>([]);
+const textModel = ref('');
+const imageModel = ref('');
+const style = ref('minimal_hand');
+const layout = ref('classic');
+const layoutOptions = [
+  { key: 'classic', label: '经典图文' },
+  { key: 'big_title', label: '大字封面' },
+  { key: 'list', label: '清单列表' },
+  { key: 'quote', label: '金句卡' },
+];
+const palette = ref('auto');
+const paletteOptions = [
+  { key: 'auto', label: '随风格' },
+  { key: 'light', label: '浅色' },
+  { key: 'dark', label: '深色' },
+  { key: 'vivid', label: '鲜艳' },
+];
+const cardCount = ref(6);
+const cardCountText = computed({ get: () => String(cardCount.value), set: (v: string) => { cardCount.value = Number(v) || 6; } });
+const cardCountOptions = [4, 6, 8, 9, 12].map((n) => ({ key: String(n), label: `${n} 张` }));
+const articleType = ref('auto');
+const requirements = ref('');
+
+/** 文本/出图模型分组：只列对应 kind，'' = 跟随默认路由 / 本地排版渲染 */
+const MODE_LABEL: Record<string, string> = { builtin: '内置', byok: '自备 Key', bridge: '本地桥接' };
+const modelGroups = (kind: 'text' | 'image', selected: string, emptyLabel: string, emptyHint: string) => {
+  const groupLabel = new Map(modelsApi.groups.value.map((g: any) => [g.key, g.label]));
+  const byProvider = new Map<string, { label: string; options: any[] }>();
+  const push = (label: string, option: any) => {
+    const g = byProvider.get(label) ?? { label, options: [] };
+    g.options.push(option);
+    byProvider.set(label, g);
+  };
+  push('默认', { key: '', label: emptyLabel, usage: kind, description: emptyHint });
+  for (const m of modelsApi.modelsOfKind(kind, selected)) {
+    const provider = (m.group_key && groupLabel.get(m.group_key)) || m.provider || MODE_LABEL[m.mode] || '模型';
+    push(provider, {
+      key: m.key, label: m.label, usage: kind, hint: provider,
+      enabled: m.enabled && m.engine_enabled !== false,
+      description: `${MODE_LABEL[m.mode] ?? m.mode}${m.enabled && m.engine_enabled !== false ? '' : ' · 已停用'}`,
+    });
+  }
+  return [...byProvider.values()];
 };
-const resultHtml = ref('');
+const textModelGroups = computed(() => modelGroups('text', textModel.value, '跟随默认路由', '按后台模型路由的一稿多吃环节配置'));
+const imageModelGroups = computed(() => modelGroups('image', imageModel.value, '本地排版渲染（免费）', '文字由排版引擎画，不错字；换风格重排免费'));
+const imageModelLabel = computed(() => {
+  if (!imageModel.value) return '本地排版渲染（免费）';
+  for (const g of imageModelGroups.value) {
+    const hit = g.options.find((o: any) => o.key === imageModel.value);
+    if (hit) return hit.label;
+  }
+  return imageModel.value;
+});
+
+/* ---------- 价格购物车：POST quote 明细，后端重算前端只核对 ---------- */
 const quoteWsId = ref('');
-/** 统一计价购物车：长文正文（按次）+ 动态配图（按张），后端 quote 校准 */
+const quotePayload = () => ({
+  form: form.value,
+  platform: platform.value,
+  format: platform.value,
+  article_type: articleType.value,
+  skill_ids: skillIds.value,
+  skills: skillIds.value,
+  text_model: textModel.value || undefined,
+  image_model: imageModel.value || undefined,
+  style: style.value,
+  layout: layout.value,
+  palette: palette.value,
+  card_count: form.value === 'card_note' ? cardCount.value : undefined,
+  cards: form.value === 'card_note' ? cardCount.value : undefined,
+});
 const cart = usePricingCart({
   quoteUrl: () => (quoteWsId.value ? `/workspaces/${quoteWsId.value}/repurpose/quote` : null),
-  payload: () => ({ format: format.value, article_type: articleType.value }),
+  payload: quotePayload,
 });
-const quote = cart.serverQuote;
 const syncCart = () => cart.sync([
-  { id: 'base:article', label: '长文正文', kind: 'fixed' },
-  { id: 'addon:images', label: '动态配图', kind: 'per_unit', unit: '张' },
+  { id: 'base:repurpose', label: form.value === 'card_note' ? '图卡文案' : '长文洗稿', kind: 'fixed' },
+  ...skillIds.value.map((id) => ({ id: `skill:${id}`, label: '技能', kind: 'fixed' as const })),
+  form.value === 'card_note'
+    ? { id: 'addon:cards', label: '图卡出图', kind: 'per_unit' as const, quantity: cardCount.value, unit: '张' }
+    : { id: 'addon:images', label: '动态配图', kind: 'per_unit' as const, unit: '张' },
 ]);
-const busy = ref(false);
+watch([form, platform, articleType, skillIds, textModel, imageModel, style, layout, palette, cardCount], () => { syncCart(); }, { deep: true });
 
-const themeLabel = computed(() => themes.find((t) => t.key === theme.value)?.label ?? '书卷紫');
-/** 图卡数量来自工作台规则 image_count（未配回落 3） */
-const imageCount = computed(() => {
-  const n = Number(repurposeRules.value?.image_count ?? 3);
-  return Math.max(1, Math.min(12, Number.isFinite(n) ? n : 3));
+/* ---------- 产物 payload：新结构直读，旧产物兼容打开 ---------- */
+const resultId = ref('');
+const payload = ref<Record<string, any> | null>(null);
+const refundCredits = ref(0);
+const publishOpen = ref(false);
+const busy = ref(false);
+const rendering = ref(false);
+const saving = ref(false);
+const saveState = ref('');
+
+const normalizePayload = (output: any) => {
+  const raw = output?.payload ?? output?.data ?? output ?? {};
+  const outForm: FormKey = output?.form ?? raw.form
+    ?? ((output?.format ?? output?.platform) === 'xiaohongshu' || Array.isArray(raw.cards) ? 'card_note' : 'rich_article');
+  const outPlatform = output?.platform ?? raw.platform ?? output?.format
+    ?? (outForm === 'card_note' ? 'xiaohongshu' : 'wechat');
+  let p: Record<string, any>;
+  if (outForm === 'card_note') {
+    const cards = (raw.cards ?? raw.images ?? []).map((c: any, i: number) => ({
+      _key: c._key ?? `c-${i}`,
+      index: c.index ?? i,
+      role: c.role ?? (i === 0 ? 'cover' : 'card'),
+      heading: c.heading ?? c.title ?? c.caption ?? '',
+      text: c.text ?? c.body ?? '',
+      style: c.style ?? style.value,
+      layout: c.layout ?? layout.value,
+      palette: c.palette ?? palette.value,
+      prompt: c.prompt ?? '',
+      image_url: c.image_url ?? c.url ?? '',
+      status: c.status ?? (c.image_url || c.url ? 'ready' : 'planned'),
+      refund_credits: c.refund_credits,
+      error: c.error,
+    }));
+    p = {
+      title: raw.title ?? output?.title ?? '',
+      caption: raw.caption ?? raw.body ?? output?.body ?? '',
+      tags: raw.tags ?? [],
+      cards,
+    };
+  } else {
+    let blocks = raw.blocks;
+    if (!Array.isArray(blocks)) {
+      // 旧产物：body 段落 + images 清单 → 块序列兼容打开
+      const paras = String(raw.body ?? output?.body ?? '').split(/\n{2,}/).map((t: string) => t.trim()).filter(Boolean);
+      blocks = paras.map((text: string) => ({ type: 'paragraph', text }));
+      (raw.images ?? output?.images ?? []).forEach((img: any, i: number) => {
+        blocks.splice(Math.min(blocks.length, (i + 1) * 2), 0, {
+          type: 'image',
+          image_url: img.image_url ?? img.url ?? '',
+          caption: img.caption ?? '',
+          prompt: img.prompt ?? '',
+          source: img.source ?? 'original',
+          status: img.status ?? (img.image_url || img.url ? 'ready' : 'planned'),
+        });
+      });
+    }
+    p = {
+      title: raw.title ?? output?.title ?? '',
+      digest: raw.digest ?? raw.summary ?? '',
+      cover: raw.cover ?? { image_url: raw.cover_url ?? output?.cover_url ?? '', prompt: '', ratio: '2.35:1' },
+      blocks: blocks.map((b: any, i: number) => ({ _key: b._key ?? `b-${i}`, ...b })),
+    };
+  }
+  return { form: outForm, platform: outPlatform, payload: p };
+};
+
+const adoptOutput = (output: any) => {
+  if (!output) return;
+  const n = normalizePayload(output);
+  resultId.value = output.id ?? output.output_id ?? resultId.value;
+  form.value = n.form;
+  if (platformAdapters.value.some((a) => a.key === n.platform)) platform.value = n.platform;
+  payload.value = n.payload;
+  refundCredits.value = Number(output.refund_credits ?? output.refunded_credits ?? n.payload.refund_credits ?? 0) || 0;
+  if (output.style) style.value = output.style;
+  saveState.value = '';
+};
+
+/* ---------- 约束检查条 ---------- */
+const constraintChecks = computed(() => {
+  const c = constraints.value;
+  const p: any = payload.value ?? {};
+  const checks: { key: string; label: string; value: number; max?: number; over: boolean }[] = [];
+  const add = (key: string, label: string, value: number, max?: number) =>
+    checks.push({ key, label, value, max, over: !!max && value > max });
+  add('title', '标题字数', String(p.title ?? '').length, c.title_max);
+  if (form.value === 'card_note') {
+    add('caption', '文案字数', String(p.caption ?? '').length, c.caption_max);
+    add('cards', '卡数', (p.cards ?? []).length, c.card_max);
+    add('tags', '标签数', (p.tags ?? []).length, c.tags_max);
+  } else {
+    add('digest', '摘要字数', String(p.digest ?? '').length, c.digest_max);
+    const imgs = (p.blocks ?? []).filter((b: any) => b.type === 'image');
+    add('images', '配图数', imgs.length);
+    add('unwashed', '未洗图', imgs.filter((b: any) => b.source === 'original').length);
+  }
+  return checks;
 });
 
-/** 一稿多吃的默认产出 / 主题色来自工作台规则；用户手点后不再覆盖 */
-const themeMap: Record<string, string> = { plum: 'book_purple', blue: 'classic_blue', green: 'fresh_green', amber: 'warm_magazine' };
-/** 存量规则别名归一统一走 catalog（xhs → xiaohongshu） */
-const normalizeFormat = (key: string) => normalizePlatform(key);
-const ruleTouched = ref(false);
-const pickFormat = (k: string) => {
-  ruleTouched.value = true;
-  format.value = k;
-};
-watch(repurposeRules, (r) => {
-  if (ruleTouched.value || !r) return;
-  const firstFormat = normalizeFormat(r.formats?.[0] ?? '');
-  if (formats.value.some((f) => f.key === firstFormat)) format.value = firstFormat;
-  const mapped = themeMap[r.theme];
-  if (mapped) theme.value = mapped;
-  articleType.value = normalizeArticleType(r.article_type);
-}, { immediate: true, deep: true });
-
-/** 工作台平台清单变化（如取消公众号）时，当前格式若不在列表里回落到第一项 */
-watch(formats, (list) => {
-  if (!list.some((f) => f.key === format.value) && list.length) {
-    format.value = list[0].key;
+/* ---------- 编辑保存：POST :rid/update，防抖自动保存 + 手动保存 ---------- */
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const savePayload = async (manual = false, extra: Record<string, any> = {}) => {
+  const id = workspace.value?.id;
+  if (!id || !resultId.value || !payload.value) return null;
+  saving.value = true;
+  try {
+    const res = await api.post(`/workspaces/${id}/repurpose/${resultId.value}/update`, {
+      form: form.value,
+      platform: platform.value,
+      title: payload.value.title,
+      style: style.value,
+      layout: layout.value,
+      palette: palette.value,
+      payload: payload.value,
+      ...extra,
+    });
+    saveState.value = '已保存';
+    if (manual) notify('编辑已保存');
+    return res;
+  } catch (e: any) {
+    saveState.value = '保存失败';
+    if (manual) notify(e.message ?? '保存失败');
+    return null;
+  } finally {
+    saving.value = false;
   }
-}, { immediate: true });
+};
+const onPayloadChange = () => {
+  saveState.value = '有未保存修改';
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { void savePayload(); }, 800);
+};
+onBeforeUnmount(() => { if (saveTimer) clearTimeout(saveTimer); });
 
-const statusLabel = (s: string) => ({ success: '已完成', running: '生成中', failed: '失败', refunded: '已退分' } as Record<string, string>)[s] ?? s;
+/**
+ * 富文本逐图洗图：统一走后端 POST /:rid/blocks/:index/image
+ * { action, image_url, prompt, mode }。keep/upload 免费落图；
+ * redraw/generate 无生图通道时后端 501 明示不扣费，mode=local_render 为本地排版免费档。
+ * 先落编辑保存再调洗图，避免防抖自动保存用旧 payload 覆盖洗图结果。
+ */
+const onImageAction = async (action: { block_index: number | 'cover'; action: string; mode?: string; image_url?: string; prompt?: string }) => {
+  const id = workspace.value?.id;
+  if (!id || !resultId.value) return;
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  try {
+    await savePayload();
+    const res = await api.post(`/workspaces/${id}/repurpose/${resultId.value}/blocks/${action.block_index}/image`, {
+      action: action.action,
+      image_url: action.image_url || undefined,
+      prompt: action.prompt || undefined,
+      mode: action.mode || undefined,
+      style: style.value,
+    });
+    adoptOutput(res);
+    notify(res?.notice ?? '配图已更新');
+  } catch (e: any) {
+    // 501 未接通等失败：明示原因并回读服务端真相，撤销本地乐观状态
+    notify(e?.message ?? '洗图失败，未扣费');
+    try { adoptOutput(await api.get(`/workspaces/${id}/repurpose/${resultId.value}`)); } catch { /* 回读失败保留本地编辑 */ }
+  }
+};
 
-const loadContents = async () => {
+/** 图卡确认出图闸门：先保存编辑，再 render-cards；逐卡状态/退分回读 */
+const renderCards = async () => {
+  const id = workspace.value?.id;
+  if (!id || !resultId.value) { notify('先生成图卡文案初稿'); return; }
+  if (imageModel.value) { notify(`生图模型「${imageModelLabel.value}」通道尚未接通，未扣费。请改回本地排版渲染（免费）再确认出图`); return; }
+  rendering.value = true;
+  try {
+    await savePayload();
+    const res = await api.post(`/workspaces/${id}/repurpose/${resultId.value}/render-cards`, {
+      image_model: imageModel.value || undefined,
+      style: style.value,
+      layout: layout.value,
+      palette: palette.value,
+      ratio: constraints.value.card_ratio ?? '3:4',
+    });
+    if (res?.job_id) {
+      await pollJob(id, res.job_id, {
+        interval: 600, maxAttempts: 90,
+        onSuccess: async (job: any) => {
+          adoptOutput(await api.get(`/workspaces/${id}/repurpose/${resultId.value}`));
+          notify(refundCredits.value > 0 ? `出图完成，失败卡已退回 +${refundCredits.value} 积分` : '出图完成');
+          void job;
+        },
+        onFailure: (job: any) => notify(job?.error ?? '出图失败，积分已退回'),
+        onTimeout: () => notify('出图超时，可在生成记录里查看'),
+      });
+    } else {
+      adoptOutput(res?.output ?? res);
+      notify('出图完成');
+    }
+  } catch (e: any) {
+    notify(e.message ?? '出图失败');
+  } finally {
+    rendering.value = false;
+  }
+};
+
+/* ---------- 生成：POST /repurpose → 轮询 job → 展示 payload 编辑 ---------- */
+const generate = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
+  if (motherMode.value === 'source') {
+    if (!pickedSource.value) { notify('先选择一篇解析保存的文章'); return; }
+    if (!sourceAuthorized.value) { notify('请先确认有权使用这篇解析文章'); return; }
+  } else if (!pickedContent.value) { notify('先选择一篇已确认的稿件'); return; }
+  busy.value = true;
+  try {
+    const body = {
+      ...quotePayload(),
+      mother_mode: motherMode.value,
+      ...(motherMode.value === 'source'
+        ? { source_id: pickedSource.value, source_authorized: sourceAuthorized.value }
+        : { content_id: pickedContent.value }),
+      requirements: requirements.value,
+      ratio: constraints.value.card_ratio ?? constraints.value.cover_ratio,
+      images: form.value === 'rich_article' ? 6 : 0,
+    };
+    // 后端契约：POST /workspaces/:id/repurpose（无 /start 子路由）
+    const res: any = await api.post(`/workspaces/${id}/repurpose`, body);
+    if (res?.job_id) {
+      await pollJob(id, res.job_id, {
+        interval: 500, maxAttempts: 90,
+        onSuccess: async (job: any) => {
+          const outId = job.result?.output_id ?? job.result?.id;
+          adoptOutput(outId ? await api.get(`/workspaces/${id}/repurpose/${outId}`) : job.result?.repurpose ?? job.result);
+          notify(`已生成 · 消耗 ${job.credits ?? 0} 积分`);
+        },
+        onFailure: (job: any) => notify(job?.error ?? '生成失败，积分已退回'),
+        onTimeout: () => notify('生成超时，可在生成记录里查看'),
+      });
+    } else {
+      adoptOutput(res?.output ?? res);
+      notify('已生成');
+    }
+  } catch (e: any) {
+    notify(e.message ?? '生成失败');
+  } finally {
+    busy.value = false;
+  }
+};
+
+/* ---------- 加载：母稿 / 适配器 / 模型 / ?output= 回开 ---------- */
+const loadContents = async (id: string) => {
   try { contents.value = await api.get(`/workspaces/${id}/contents`); } catch { contents.value = []; }
-  // 从成稿页带过来的 ?content= 优先锁定为母稿，避免跳过来又默认选第一条
   const fromWriting = String(route.query.content ?? '');
-  const linked = fromWriting && contents.value.find((c) => c.id === fromWriting);
-  if (linked) pickedContent.value = fromWriting;
+  if (fromWriting && contents.value.some((c) => c.id === fromWriting)) pickedContent.value = fromWriting;
   else if (!pickedContent.value && contents.value.length) pickedContent.value = contents.value[0].id;
 };
-
-/** 解析保存的文章在 sources（saved=1）；只列有正文的文章类平台，视频转写不混进来 */
-const loadArticleSources = async () => {
-  const ws = await ensureWorkspace();
-  const id = ws?.id;
-  if (!id) return;
+const loadArticleSources = async (id: string) => {
   try {
     const rows = await api.get<any[]>(`/workspaces/${id}/sources?platform=saved`);
     articleSources.value = (Array.isArray(rows) ? rows : []).filter(
@@ -332,126 +599,32 @@ const loadArticleSources = async () => {
     pickedSource.value = articleSources.value[0].id;
   }
 };
-
-const refreshQuote = async () => {
-  const ws = await ensureWorkspace();
-  const id = ws?.id;
-  if (!id) return;
-  quoteWsId.value = id; syncCart(); await cart.refresh();
+const loadOutput = async (id: string) => {
+  const outId = String(route.query.output ?? '');
+  if (!outId) return;
+  try {
+    adoptOutput(await api.get(`/workspaces/${id}/repurpose/${outId}`));
+  } catch (e: any) {
+    notify(e.message ?? '产物加载失败');
+  }
 };
-
-const loadRecords = async () => {
-  const ws = await ensureWorkspace();
-  const id = ws?.id;
-  if (!id) return;
-  recordsLoading.value = true;
-  try { records.value = await api.get(`/workspaces/${id}/repurpose`); } catch { records.value = []; }
-  finally { recordsLoading.value = false; }
-};
-
 const load = async () => {
-  busy.value = true;
-  const ws = await ensureWorkspace();
-  const id = ws?.id;
-  const loadConfig = async () => {
-    if (!id) return;
-    try { await loadWorkspaceSettings(id); } catch { /* 规则加载失败时回落目录全集 */ }
-    try {
-      const list = await api.get<any>(`/workspaces/${id}/models`);
-      customModels.value = Array.isArray(list?.custom) ? list.custom : [];
-    } catch { /* 模型列表加载失败不阻塞 */ }
-  };
-  await Promise.all([loadContents(), loadArticleSources(), loadRecords(), refreshQuote(), loadConfig()]);
-  busy.value = false;
-};
-
-const renderPreview = async () => {
-  const id = workspace.value?.id;
-  if (!id || !result.value?.id) return;
-  try {
-    const apiBase = useRuntimeConfig().public.apiBase || '/api';
-    const res = await fetch(`${apiBase}/workspaces/${id}/repurpose/${result.value.id}/preview?theme=${theme.value}`, { credentials: 'include' });
-    resultHtml.value = await res.text();
-  } catch {
-    resultHtml.value = `<pre>${result.value.body ?? ''}</pre>`;
-  }
-};
-
-const pickTheme = async (key: string) => {
-  theme.value = key;
-  await renderPreview();
-};
-
-const generate = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
-  if (motherMode.value === 'source' && !pickedSource.value) { notify('先选择一篇解析保存的文章'); return; }
-  if (motherMode.value === 'content' && !pickedContent.value) { notify('先选择一篇已保存的稿件'); return; }
-  busy.value = true;
-  try {
-    const res = await api.post(`/workspaces/${id}/repurpose`, {
-      format: format.value,
-      ...(motherMode.value === 'source' ? { source_id: pickedSource.value } : { content_id: pickedContent.value }),
-      article_type: articleType.value,
-      requirements: requirements.value,
-      images: format.value === 'xiaohongshu' ? 0 : imageCount.value,
-      ...(format.value === 'xiaohongshu' ? { cards: imageCount.value, ratio: imageRatio.value, resolution: imageResolution.value, model: imageModel.value } : {}),
-    });
-    await pollJob(id, res.job_id, {
-      interval: 400,
-      maxAttempts: 60,
-      onSuccess: async (job) => {
-        const outId = job.result?.output_id ?? job.result?.id;
-        if (outId) {
-          result.value = await api.get(`/workspaces/${id}/repurpose/${outId}`);
-        } else {
-          result.value = job.result?.repurpose ?? job.result;
-        }
-        await renderPreview();
-        notify(`已生成 · 消耗 ${job.credits} 积分`);
-      },
-      onFailure: (job) => notify(job?.error ?? '生成失败，积分已退回'),
-      onTimeout: () => notify('生成超时，可在任务与成果里查看'),
-    });
-    await loadRecords();
-  } catch (e: any) {
-    notify(e.message ?? '生成失败');
-  } finally {
-    busy.value = false;
-  }
+  quoteWsId.value = id;
+  articleType.value = normalizeArticleType(articleType.value);
+  await Promise.all([
+    loadAdapters(id),
+    loadContents(id),
+    loadArticleSources(id),
+    modelsApi.load(id).catch(() => {}),
+    loadWorkspaceSettings(id).catch(() => {}),
+  ]);
+  await loadOutput(id);
+  syncCart();
+  await cart.refresh();
 };
-
-const openRecord = async (r: any) => {
-  try {
-    result.value = await api.get(`/workspaces/${workspace.value?.id}/repurpose/${r.id}`);
-    theme.value = result.value?.theme ?? 'book_purple';
-    await renderPreview();
-  } catch (e: any) {
-    notify(e.message ?? '加载失败');
-  }
-};
-
-const copyHtml = async () => {
-  try {
-    await navigator.clipboard.writeText(resultHtml.value);
-    notify('已复制，可粘贴到公众号编辑器');
-  } catch {
-    notify('复制失败，可改用下载 HTML');
-  }
-};
-
-const downloadHtml = () => {
-  const blob = new Blob([resultHtml.value], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${result.value?.title ?? '公众号长文'}.html`;
-  a.click();
-  URL.revokeObjectURL(url);
-};
-
-watch([format, articleType], refreshQuote);
-watch(() => workspace.value?.id, load);
+watch(() => workspace.value?.id, (id) => { if (id) void load(); });
 onMounted(load);
 </script>

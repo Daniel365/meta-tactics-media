@@ -15,6 +15,7 @@ import {
   Cpu,
   Download,
   Gem,
+  History,
   Images,
   Library,
   Package,
@@ -32,6 +33,7 @@ import {
 /** 键名与 NAV_TREE 里的 icon 字段一一对应（kebab-case） */
 const NAV_ICONS: Record<string, Component> = {
   package: Package,
+  history: History,
   download: Download,
   sparkles: Sparkles,
   blocks: Blocks,

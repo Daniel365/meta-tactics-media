@@ -132,6 +132,14 @@ export const NAV_TREE: NavNode[] = [
         keywords: ['任务', '成果', 'tasks'],
       },
       {
+        key: 'records',
+        label: '生成记录',
+        path: '/records',
+        icon: 'history',
+        subtitle: '一稿多吃全部产物：图卡笔记 / 富文本长文',
+        keywords: ['生成记录', '记录', '历史', 'records', 'history'],
+      },
+      {
         key: 'billing',
         label: '会员与积分',
         path: '/billing',
