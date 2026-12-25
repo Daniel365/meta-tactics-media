@@ -5,7 +5,7 @@
       :aria-label="`通知（${realtime.statusLabel}，${realtime.unread} 条未读）`"
       :aria-expanded="open"
       aria-haspopup="dialog"
-      :title="`实时连接：${realtime.statusLabel}${realtime.connected ? '' : '，数据可能延迟'}`"
+      :title="realtime.connected ? '通知' : `实时连接：${realtime.statusLabel}，数据可能延迟`"
       @click="toggle"
     >
       <Bell class="size-4" :stroke-width="1.8" />
@@ -36,7 +36,7 @@
             <header class="flex items-center gap-2 border-b border-border px-4 py-3">
               <b class="text-[14px]">通知</b>
               <span v-if="realtime.unread" class="rounded-full bg-destructive px-1.5 font-mono text-[10px] leading-4 text-white">{{ realtime.unread > 99 ? '99+' : realtime.unread }}</span>
-              <span class="text-[12px] text-muted-foreground">{{ realtime.statusLabel }}</span>
+              <span v-if="!realtime.connected" class="text-[12px] text-muted-foreground">{{ realtime.statusLabel }}</span>
               <Button variant="ghost" size="icon" class="ml-auto size-8" aria-label="关闭通知" @click="close">
                 <X class="size-4" />
               </Button>
