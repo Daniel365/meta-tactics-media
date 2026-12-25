@@ -10,8 +10,31 @@
  */
 
 export const ARTICLE_PARSE_MAX = 20;
-/** 网关 sync 上限 5 篇（§6）；梦媒按 5 一批顺序调用，保证逐篇状态同步可见，不走 async 排队 */
+/** 网关 sync 上限 5 篇（§6）；≤5 同步分批，>5 改走网关 async job（P1） */
 export const ARTICLE_PARSE_CHUNK = 5;
+export const ARTICLE_PARSE_ASYNC_THRESHOLD = 5;
+
+/** 有效篇数决定模式：≤5 同步体验不变，>5 建 async 任务轮询进度 */
+export const articleParseMode = (validCount: number): 'sync' | 'async' =>
+  validCount > ARTICLE_PARSE_ASYNC_THRESHOLD ? 'async' : 'sync';
+
+/**
+ * async 任务的 workspace 隔离标记：网关 job 只认 internal 账户（全站共用），
+ * 梦媒把 workspace 编进 client_ref，查/取消/重试/按 job 保存前逐条核对，
+ * 别的 workspace 拿到 job_id 也只会得到「任务不存在」。client_ref 不下发前端。
+ */
+export const articleJobClientRef = (workspaceId: string, index: number): string =>
+  `mdws:${workspaceId}:${index}`;
+
+export function articleJobBelongsToWorkspace(results: any, workspaceId: string): boolean {
+  if (!Array.isArray(results) || !results.length || !workspaceId) return false;
+  const prefix = `mdws:${workspaceId}:`;
+  return results.every((r: any) => String(r?.client_ref ?? '').startsWith(prefix));
+}
+
+export const ARTICLE_JOB_TERMINAL = ['succeeded', 'partial', 'failed', 'cancelled'];
+export const isArticleJobTerminal = (status: unknown): boolean =>
+  ARTICLE_JOB_TERMINAL.includes(String(status ?? ''));
 
 export interface ArticleUrlRow {
   /** 原始行（用户粘贴的整行，可能带分享文案） */
@@ -220,4 +243,56 @@ export function articleDedupeKey(rawUrl: string): string {
   } catch {
     return String(rawUrl ?? '').trim().toLowerCase();
   }
+}
+
+export interface ArticleJobRow {
+  input: string;
+  url: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+  error?: string;
+  preview?: ArticlePreview;
+}
+
+/**
+ * 网关 jobDetail → 梦媒前台形状：只给逐篇状态+预览/人话失败，
+ * 整篇正文不进轮询响应（保存时服务端按 job 结果入库，防前端篡改），
+ * client_ref（含 workspace 标记）不下发。
+ */
+export function mapArticleJobView(job: any) {
+  const results: ArticleJobRow[] = (Array.isArray(job?.results) ? job.results : []).map((r: any) => {
+    const url = String(r?.url ?? '');
+    const status = ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(String(r?.status))
+      ? (String(r.status) as ArticleJobRow['status'])
+      : 'queued';
+    return {
+      input: url,
+      url,
+      status,
+      ...(status === 'succeeded' && r?.content ? { preview: toArticlePreview(r.content, url) } : {}),
+      ...(status === 'failed'
+        ? { error: humanizeParseError(r?.error?.code, r?.error?.message) }
+        : status === 'cancelled'
+          ? { error: '已取消，未解析' }
+          : {}),
+    };
+  });
+  const total = typeof job?.total === 'number' ? job.total : results.length;
+  const succeeded = results.filter((r) => r.status === 'succeeded').length;
+  const failed = results.filter((r) => r.status === 'failed').length;
+  const cancelled = results.filter((r) => r.status === 'cancelled').length;
+  const done = succeeded + failed + cancelled;
+  return {
+    job_id: String(job?.job_id ?? ''),
+    mode: 'async' as const,
+    status: String(job?.status ?? 'queued'),
+    terminal: isArticleJobTerminal(job?.status),
+    total,
+    succeeded,
+    failed,
+    cancelled,
+    pending: Math.max(0, total - done),
+    progress_pct: total ? Math.round((done / total) * 100) : 100,
+    ...(typeof job?.retried === 'number' ? { retried: job.retried } : {}),
+    results,
+  };
 }

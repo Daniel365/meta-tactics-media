@@ -29,8 +29,9 @@ export class SourcesController {
   }
 
   /**
-   * 文章解析预览（P0）：单篇/批量粘贴每行一链，后端校验后代理网关
-   * POST /v1/parse/articles，逐篇状态+预览/人话失败；密钥不下发前端。
+   * 文章解析预览（P0/P1）：单篇/批量粘贴每行一链，后端校验后代理网关
+   * POST /v1/parse/articles（≤5 同步、>5 async 建任务回 job_id），
+   * 逐篇状态+预览/人话失败；密钥不下发前端。
    * 与采集同守卫：IP 黑名单 + 限流。
    */
   @UseGuards(CollectRiskGuard)
@@ -39,7 +40,29 @@ export class SourcesController {
     return this.svc.parseArticles(id, body ?? {}, { userId: this.risk.userIdForRequest(req, id) });
   }
 
-  /** 保存解析文章进选题池/素材：只收链接，服务端重解析入库并防重复 */
+  /**
+   * 文章解析 async 任务（P1，>5 篇）：查进度/取消/重试失败。
+   * 后端代理网关 jobs 接口，密钥不下发；workspace 归属在 service 逐条核对。
+   * 查进度是轮询，不挂采集限流守卫（否则轮询自己把自己限掉）；
+   * 重试会真打上游，挂守卫；取消不挂，限流时也要能停。
+   */
+  @Get('article-parse/jobs/:jobId')
+  articleParseJob(@Req() req: any, @Param('id') id: string, @Param('jobId') jobId: string) {
+    return this.svc.articleParseJob(id, jobId, { userId: this.risk.userIdForRequest(req, id) });
+  }
+
+  @Post('article-parse/jobs/:jobId/cancel')
+  cancelArticleParseJob(@Req() req: any, @Param('id') id: string, @Param('jobId') jobId: string) {
+    return this.svc.cancelArticleParseJob(id, jobId, { userId: this.risk.userIdForRequest(req, id) });
+  }
+
+  @UseGuards(CollectRiskGuard)
+  @Post('article-parse/jobs/:jobId/retry-failed')
+  retryArticleParseJob(@Req() req: any, @Param('id') id: string, @Param('jobId') jobId: string) {
+    return this.svc.retryArticleParseJob(id, jobId, { userId: this.risk.userIdForRequest(req, id) });
+  }
+
+  /** 保存解析文章进选题池/素材：只收链接（服务端重解析）或 job_id（按 job 结果），防重复 */
   @UseGuards(CollectRiskGuard)
   @Post('article-parse/save')
   saveParsedArticles(@Req() req: any, @Param('id') id: string, @Body() body: any) {

@@ -15,7 +15,11 @@ import { resolveWebArticle } from './web-article.resolver';
 import {
   ARTICLE_PARSE_CHUNK,
   articleDedupeKey,
+  articleJobBelongsToWorkspace,
+  articleJobClientRef,
+  articleParseMode,
   humanizeParseError,
+  mapArticleJobView,
   toArticlePreview,
   validateArticleUrls,
 } from './article-parse';
@@ -697,6 +701,46 @@ export class SourcesService {
         : { input: r.input, url: '', status: 'failed', error: r.reason ?? '链接无效' },
     );
     const valid = rows.map((r, i) => ({ ...r, index: i })).filter((r) => r.url);
+    // >5 篇改真异步（P1）：建网关 job 后前台轮询逐篇进度，可取消/重试失败；
+    // ≤5 保持下面同步分批体验。client_ref 编 workspace 做隔离（见 article-parse.ts）。
+    if (articleParseMode(valid.length) === 'async') {
+      const digest = createHash('sha256').update(valid.map((r) => r.url).join('\n')).digest('hex').slice(0, 24);
+      const idempotencyKey = `metadream:${workspaceId}:async:${digest}:${Math.floor(Date.now() / 600_000)}`;
+      try {
+        const resp = await this.gateway.parseArticles(
+          valid.map((r) => ({ url: r.url, client_ref: articleJobClientRef(workspaceId, r.index) })),
+          { workspaceId, userId: ctx.userId },
+          idempotencyKey,
+          'async',
+        );
+        const jobId = String(resp?.job_id ?? '');
+        if (!jobId) throw new Error('网关未返回解析任务 id');
+        for (const r of valid) {
+          results[r.index] = { input: r.input, url: r.url, status: 'queued' };
+        }
+        const invalidFailed = results.filter((r) => r.status === 'failed').length;
+        return {
+          mode: 'async',
+          job_id: jobId,
+          status: String(resp?.status ?? 'queued'),
+          terminal: false,
+          total: results.length,
+          succeeded: 0,
+          failed: invalidFailed,
+          cancelled: 0,
+          pending: valid.length,
+          progress_pct: 0,
+          results,
+        };
+      } catch (e: any) {
+        const code =
+          e?.code ??
+          (e?.status === 401 ? 'unauthorized' : e?.status === 403 ? 'forbidden' : e?.status === 429 ? 'rate_limited' : 'gateway_unreachable');
+        const error = humanizeParseError(code, e?.message);
+        for (const r of valid) results[r.index] = { input: r.input, url: r.url, status: 'failed', error };
+        return { mode: 'async', job_id: '', status: 'failed', terminal: true, total: results.length, succeeded: 0, failed: results.length, cancelled: 0, pending: 0, progress_pct: 100, results };
+      }
+    }
     for (let start = 0; start < valid.length; start += ARTICLE_PARSE_CHUNK) {
       const chunk = valid.slice(start, start + ARTICLE_PARSE_CHUNK);
       const items = chunk.map((r) => ({ url: r.url, client_ref: `row-${r.index}` }));
@@ -733,7 +777,7 @@ export class SourcesService {
               input: r.input,
               url: r.url,
               status: 'failed',
-              error: '网关已排队异步解析，P0 暂不支持排队结果；请减少篇数后重试',
+              error: '网关返回了异步任务但未带逐篇结果，请稍后重试',
             };
           }
         }
@@ -747,7 +791,59 @@ export class SourcesService {
       }
     }
     const succeeded = results.filter((r) => r.status === 'succeeded').length;
-    return { total: results.length, succeeded, failed: results.length - succeeded, results };
+    return { mode: 'sync', total: results.length, succeeded, failed: results.length - succeeded, results };
+  }
+
+  /**
+   * async 任务查进度（P1）：代理网关 GET /v1/parse/jobs/:id。
+   * workspace 隔离：逐条核对 client_ref 的 workspace 标记，不符一律「任务不存在」，
+   * 不泄露别的 workspace 的任务是否存在；正文不下发，只回预览。
+   */
+  private async fetchOwnedArticleJob(workspaceId: string, jobId: string, ctx: { userId?: string } = {}) {
+    const id = String(jobId ?? '').trim();
+    if (!/^parse_job_[A-Za-z0-9_-]+$/.test(id)) throw new NotFoundException('解析任务不存在');
+    let job: any;
+    try {
+      job = await this.gateway.parseJob(id, { workspaceId, userId: ctx.userId });
+    } catch (e: any) {
+      if (e?.status === 404) throw new NotFoundException('解析任务不存在');
+      const code = e?.code ?? (e?.status === 401 ? 'unauthorized' : e?.status === 403 ? 'forbidden' : 'gateway_unreachable');
+      throw new BadRequestException(humanizeParseError(code, e?.message));
+    }
+    if (!articleJobBelongsToWorkspace(job?.results, workspaceId)) {
+      throw new NotFoundException('解析任务不存在');
+    }
+    return job;
+  }
+
+  async articleParseJob(workspaceId: string, jobId: string, ctx: { userId?: string } = {}) {
+    return mapArticleJobView(await this.fetchOwnedArticleJob(workspaceId, jobId, ctx));
+  }
+
+  /** 取消 async 任务：先核对归属再代理网关（未开始取消、已完成保留），回最新进度 */
+  async cancelArticleParseJob(workspaceId: string, jobId: string, ctx: { userId?: string } = {}) {
+    await this.fetchOwnedArticleJob(workspaceId, jobId, ctx);
+    try {
+      await this.gateway.cancelParseJob(jobId, { workspaceId, userId: ctx.userId });
+    } catch (e: any) {
+      throw new BadRequestException(humanizeParseError(e?.code, e?.message));
+    }
+    return this.articleParseJob(workspaceId, jobId, ctx);
+  }
+
+  /** 重试失败条目：先核对归属；没有失败条目时网关明示，前台人话展示 */
+  async retryArticleParseJob(workspaceId: string, jobId: string, ctx: { userId?: string } = {}) {
+    await this.fetchOwnedArticleJob(workspaceId, jobId, ctx);
+    let retried: number | undefined;
+    try {
+      const resp = await this.gateway.retryParseJob(jobId, { workspaceId, userId: ctx.userId });
+      retried = typeof resp?.retried === 'number' ? resp.retried : undefined;
+    } catch (e: any) {
+      const msg = String(e?.message ?? '').replace(/^gateway:\s*/i, '');
+      throw new BadRequestException(msg || '重试失败，稍后再试');
+    }
+    const view = await this.articleParseJob(workspaceId, jobId, ctx);
+    return { ...view, ...(retried !== undefined ? { retried } : {}) };
   }
 
   /**
@@ -758,10 +854,39 @@ export class SourcesService {
    * 则不重复建行，补齐缺失正文/封面并标 duplicate。
    */
   async saveParsedArticles(workspaceId: string, body: any, ctx: { userId?: string } = {}) {
+    // async 完成保存：只收 job_id（+可选 urls 子集），服务端按网关 job 结果入库，
+    // 不收前端回传标题/正文，防篡改；归属核对同查进度（workspace 隔离）。
+    if (body?.job_id) {
+      const job = await this.fetchOwnedArticleJob(workspaceId, String(body.job_id), ctx);
+      const wanted = Array.isArray(body?.urls) && body.urls.length
+        ? new Set(body.urls.map((u: any) => String(u)))
+        : null;
+      const rows: { input: string; url: string; reason?: string }[] = [];
+      const contents = new Map<string, { content?: any; error?: string }>();
+      for (const r of Array.isArray(job?.results) ? job.results : []) {
+        const url = String(r?.url ?? '');
+        if (!url || (wanted && !wanted.has(url))) continue;
+        rows.push({ input: url, url });
+        if (r?.status === 'succeeded' && r?.content) contents.set(url, { content: r.content });
+        else if (r?.status === 'failed') contents.set(url, { error: humanizeParseError(r?.error?.code, r?.error?.message) });
+        else contents.set(url, { error: '该篇尚未解析成功（排队/解析中/已取消），未保存' });
+      }
+      if (!rows.length) throw new BadRequestException('该任务没有可保存的文章');
+      return this.saveArticleRows(workspaceId, rows, contents);
+    }
     const rows = validateArticleUrls(body ?? {});
     if (!rows.length) throw new BadRequestException('没有可保存的文章链接');
     const urls = rows.filter((r) => r.url).map((r) => r.url);
     const contents = await this.fetchArticleContents(workspaceId, urls, ctx);
+    return this.saveArticleRows(workspaceId, rows, contents);
+  }
+
+  /** 入库共用段：同步保存（服务端重解析）与 async 保存（按 job 结果）同一套防重复/补齐逻辑 */
+  private saveArticleRows(
+    workspaceId: string,
+    rows: { input: string; url: string; reason?: string }[],
+    contents: Map<string, { content?: any; error?: string }>,
+  ) {
     const results: any[] = [];
     let saved = 0;
     let duplicates = 0;

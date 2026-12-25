@@ -9,6 +9,10 @@ import {
   humanizeParseError,
   toArticlePreview,
   articleDedupeKey,
+  articleParseMode,
+  articleJobClientRef,
+  articleJobBelongsToWorkspace,
+  mapArticleJobView,
   ARTICLE_PARSE_MAX,
 } from './article-parse';
 
@@ -89,5 +93,27 @@ assert.notEqual(
   articleDedupeKey('https://mp.weixin.qq.com/s?__biz=A&mid=1&idx=1&sn=x'),
   articleDedupeKey('https://mp.weixin.qq.com/s?__biz=A&mid=2&idx=1&sn=y'),
 );
+
+// P1 async：≤5 同步、>5 异步；client_ref 编 workspace 做隔离核对
+assert.equal(articleParseMode(5), 'sync');
+assert.equal(articleParseMode(6), 'async');
+const jobResults = [
+  { client_ref: articleJobClientRef('ws1', 0), url: 'https://juejin.cn/post/1', status: 'succeeded', content: { platform: 'juejin', canonical_url: 'https://juejin.cn/post/1', title: '甲', markdown: '正文甲', text: '正文甲', images: [] } },
+  { client_ref: articleJobClientRef('ws1', 1), url: 'https://juejin.cn/post/2', status: 'failed', error: { code: 'deleted', message: 'gone' } },
+  { client_ref: articleJobClientRef('ws1', 2), url: 'https://juejin.cn/post/3', status: 'running' },
+];
+assert.equal(articleJobBelongsToWorkspace(jobResults, 'ws1'), true);
+assert.equal(articleJobBelongsToWorkspace(jobResults, 'ws2'), false);
+assert.equal(articleJobBelongsToWorkspace([], 'ws1'), false);
+const view = mapArticleJobView({ job_id: 'parse_job_x', status: 'running', total: 3, results: jobResults });
+assert.equal(view.terminal, false);
+assert.equal(view.succeeded, 1);
+assert.equal(view.failed, 1);
+assert.equal(view.pending, 1);
+assert.equal(view.progress_pct, 67);
+assert.equal(view.results[0].preview?.title, '甲');
+assert.match(view.results[1].error ?? '', /删除/);
+assert.ok(!JSON.stringify(view).includes('mdws:'), 'client_ref/workspace 标记不下发前端');
+assert.ok(!JSON.stringify(view).includes('"markdown"') && !JSON.stringify(view).includes('"content"'), '轮询响应不带整篇正文（只有预览摘要）');
 
 console.log('article-parse.spec: all assertions passed');

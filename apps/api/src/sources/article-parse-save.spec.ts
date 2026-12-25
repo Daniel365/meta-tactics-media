@@ -39,17 +39,62 @@ const fakeDb = {
 };
 
 let gatewayCalls = 0;
+const jobs = new Map<string, any>();
+let jobSeq = 0;
+const contentFor = (url: string) =>
+  url.includes('mp.weixin.qq.com')
+    ? content
+    : { ...content, platform: 'juejin', canonical_url: url, source_url: url, title: `标题 ${url}` };
 const fakeGateway = {
   configured: true,
-  parseArticles: async (items: { url: string; client_ref: string }[]) => {
+  jobs,
+  parseArticles: async (items: { url: string; client_ref: string }[], _ctx: any, _idem: any, mode = 'sync') => {
     gatewayCalls++;
+    if (mode === 'async') {
+      const jobId = `parse_job_mock${++jobSeq}`;
+      jobs.set(jobId, {
+        job_id: jobId,
+        status: 'partial',
+        total: items.length,
+        results: items.map((it, i) => ({
+          client_ref: it.client_ref,
+          url: it.url,
+          status: i === items.length - 1 ? 'failed' : 'succeeded',
+          ...(i === items.length - 1
+            ? { error: { code: 'parse_empty', message: 'empty' } }
+            : { content: contentFor(it.url) }),
+        })),
+      });
+      return { job_id: jobId, mode: 'async', status: 'queued', total: items.length };
+    }
     return {
       job_id: 'parse_job_mock',
       mode: 'sync',
       summary: { total: items.length, succeeded: items.length, failed: 0, cache_hits: 0 },
-      results: items.map((it) => ({ client_ref: it.client_ref, status: 'succeeded', content })),
+      results: items.map((it) => ({ client_ref: it.client_ref, status: 'succeeded', content: contentFor(it.url) })),
       cost_fen: 0,
     };
+  },
+  parseJob: async (jobId: string) => {
+    const job = jobs.get(jobId);
+    if (!job) { const e: any = new Error('not found'); e.status = 404; throw e; }
+    return job;
+  },
+  cancelParseJob: async (jobId: string) => {
+    const job = jobs.get(jobId);
+    for (const r of job.results) if (r.status === 'queued') r.status = 'cancelled';
+    job.status = 'cancelled';
+    return { job_id: jobId, status: job.status };
+  },
+  retryParseJob: async (jobId: string) => {
+    const job = jobs.get(jobId);
+    let retried = 0;
+    for (const r of job.results) {
+      if (r.status === 'failed') { r.status = 'succeeded'; r.content = contentFor(r.url); delete r.error; retried++; }
+    }
+    if (!retried) throw new Error('gateway: 该任务没有失败条目可重试');
+    job.status = 'succeeded';
+    return { job_id: jobId, status: job.status, retried };
   },
 };
 
@@ -91,6 +136,42 @@ async function main() {
   assert.equal(again.duplicates, 1);
   assert.equal(rows.length, 1);
   assert.ok(gatewayCalls >= 3, '保存走服务端重解析，不收前端正文');
+
+  // P1 async：>5 篇建任务回 job_id，逐篇 queued；查进度逐篇状态+预览
+  const six = Array.from({ length: 6 }, (_, i) => `https://juejin.cn/post/async${i}`);
+  const created: any = await svc.parseArticles('ws1', { urls: six });
+  assert.equal(created.mode, 'async');
+  assert.ok(created.job_id.startsWith('parse_job_'));
+  assert.equal(created.results.filter((r: any) => r.status === 'queued').length, 6);
+  const progress: any = await svc.articleParseJob('ws1', created.job_id);
+  assert.equal(progress.succeeded, 5);
+  assert.equal(progress.failed, 1);
+  assert.equal(progress.results[0].preview.title, `标题 ${six[0]}`);
+  // workspace 隔离：别的 workspace 查同一 job 只得「不存在」
+  await assert.rejects(() => svc.articleParseJob('ws2', created.job_id), /不存在/);
+  await assert.rejects(() => svc.cancelArticleParseJob('ws2', created.job_id), /不存在/);
+  // 重试失败后全成功；再重试明示没有失败条目
+  const retried: any = await svc.retryArticleParseJob('ws1', created.job_id);
+  assert.equal(retried.retried, 1);
+  assert.equal(retried.succeeded, 6);
+  await assert.rejects(() => svc.retryArticleParseJob('ws1', created.job_id), /没有失败条目/);
+  // 按 job 结果保存（不收前端正文）：6 篇入库，再存全 duplicate 不建新行
+  const before = rows.length;
+  const savedJob: any = await svc.saveParsedArticles('ws1', { job_id: created.job_id });
+  assert.equal(savedJob.saved, 6);
+  assert.equal(rows.length, before + 6);
+  const savedJobAgain: any = await svc.saveParsedArticles('ws1', { job_id: created.job_id });
+  assert.equal(savedJobAgain.duplicates, 6);
+  assert.equal(rows.length, before + 6);
+  await assert.rejects(() => svc.saveParsedArticles('ws2', { job_id: created.job_id }), /不存在/);
+  // 取消：queued 条目变 cancelled，已完成保留
+  const sixB = Array.from({ length: 6 }, (_, i) => `https://juejin.cn/post/cancel${i}`);
+  const createdB: any = await svc.parseArticles('ws1', { urls: sixB });
+  jobs.get(createdB.job_id).results[0].status = 'queued';
+  delete jobs.get(createdB.job_id).results[0].content;
+  const cancelled: any = await svc.cancelArticleParseJob('ws1', createdB.job_id);
+  assert.equal(cancelled.cancelled, 1);
+  assert.equal(cancelled.results[0].status, 'cancelled');
 
   console.log('article-parse-save.spec: all assertions passed');
 }

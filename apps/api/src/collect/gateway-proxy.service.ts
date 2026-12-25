@@ -304,13 +304,14 @@ export class GatewayProxyService {
    *
    * 梦媒只消费 ParsedContent，不在本地写公众号/掘金/知乎解析器；密钥只在
    * 服务端（配置中心 gateway.base_url/api_key，base 已含 /api），前端永不接触。
-   * 调用方按 sync 上限 5 篇分批；逐篇 results 原样返回，部分成功不整批失败。
+   * ≤5 篇 sync 分批逐篇 results；>5 篇 mode=async 建任务，查/取消/重试走下方 parseJob*。
    * 网关未配置时抛带 code 的错误，由上层转人话逐篇展示，不假成功。
    */
   async parseArticles(
     items: { url: string; client_ref: string }[],
     ctx: GatewayCollectCtx = {},
     idempotencyKey?: string,
+    mode: 'sync' | 'async' | 'auto' = 'sync',
   ) {
     if (!this.configured) {
       const err: any = new Error('网关未配置：请在后台配置中心填写 gateway.base_url 与 gateway.api_key');
@@ -321,7 +322,7 @@ export class GatewayProxyService {
       '/v1/parse/articles',
       {
         items,
-        mode: 'sync',
+        mode,
         options: {
           formats: ['markdown', 'text'],
           include_images: true,
@@ -333,8 +334,55 @@ export class GatewayProxyService {
         ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
       },
       ctx,
-      // 5 篇 × 单篇 20s 并行抓取，整批给足余量；超时由上层逐篇人话化
-      { timeoutMs: 120_000, bearer: true },
+      // sync：5 篇 × 单篇 20s 并行抓取给足余量；async 建任务只落库，短超时即可
+      { timeoutMs: mode === 'sync' ? 120_000 : 30_000, bearer: true },
     );
+  }
+
+  /** 文章解析 async 任务代理（P1）：查进度/取消/重试失败，密钥只在服务端 */
+  private assertParseConfigured() {
+    if (!this.configured) {
+      const err: any = new Error('网关未配置：请在后台配置中心填写 gateway.base_url 与 gateway.api_key');
+      err.code = 'gateway_not_configured';
+      throw err;
+    }
+  }
+
+  async parseJob(jobId: string, ctx: GatewayCollectCtx = {}) {
+    this.assertParseConfigured();
+    const headers: Record<string, string> = {
+      'X-API-KEY': this.key,
+      Authorization: `Bearer ${this.key}`,
+    };
+    if (ctx.workspaceId) headers['X-Workspace-Id'] = String(ctx.workspaceId);
+    if (ctx.userId) headers['X-User-Id'] = String(ctx.userId);
+    // 一批最多 20 篇，一页取全逐篇状态（网关上限 100）
+    const res = await request(
+      `${this.base}/v1/parse/jobs/${encodeURIComponent(jobId)}?page=1&page_size=100`,
+      { headers, timeoutMs: 15_000 },
+    );
+    const text = await res.text();
+    let data: any;
+    try { data = JSON.parse(text || '{}'); } catch { data = { raw: text.slice(0, 400) }; }
+    if (!res.ok || data?.error) {
+      const errObj = data?.error ?? {};
+      const err: any = new Error(`gateway: ${errObj.message ?? data?.message ?? `HTTP ${res.status}`}`);
+      err.status = res.status;
+      err.code = String(errObj.code ?? data?.code ?? '') || undefined;
+      throw err;
+    }
+    return data;
+  }
+
+  async cancelParseJob(jobId: string, ctx: GatewayCollectCtx = {}) {
+    this.assertParseConfigured();
+    return this.post(`/v1/parse/jobs/${encodeURIComponent(jobId)}/cancel`, {}, ctx,
+      { timeoutMs: 15_000, bearer: true });
+  }
+
+  async retryParseJob(jobId: string, ctx: GatewayCollectCtx = {}) {
+    this.assertParseConfigured();
+    return this.post(`/v1/parse/jobs/${encodeURIComponent(jobId)}/retry-failed`, {}, ctx,
+      { timeoutMs: 15_000, bearer: true });
   }
 }

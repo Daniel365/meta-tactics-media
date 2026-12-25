@@ -4,7 +4,7 @@
       <div class="grid gap-1">
         <h1 class="font-serif text-[24px] font-bold leading-[1.2] sm:text-[28px]">解析管理</h1>
         <p class="max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
-          粘贴作品链接去水印取回原片，粘贴主页链接采集账号资料。原片下载到本机后可以直接导入素材库。
+          粘贴作品链接去水印取回原片，粘贴文章链接解析公众号/掘金/知乎正文，粘贴主页链接采集账号资料。
         </p>
       </div>
       <span class="rounded-full bg-secondary px-2.5 py-1 font-mono text-[11px] text-muted-foreground">
@@ -31,12 +31,18 @@
       <VideoResolver :workspace-id="workspace?.id" :initial-url="reuseUrl" @imported="onImported" />
     </template>
 
+    <template v-else-if="tab === 'article'">
+      <Panel title="文章解析" description="公众号 / 掘金 / 知乎等公开文章，单篇或批量粘贴（每行一条）；5 篇以内直接解析，超过自动异步排队，预览后保存进选题池/素材。">
+        <ArticleParsePanel :workspace-id="workspace?.id" />
+      </Panel>
+    </template>
+
     <template v-else-if="tab === 'profile'">
       <ProfileCollector :workspace-id="workspace?.id" @collected="loadResolves" />
     </template>
 
     <template v-else>
-      <Panel title="解析历史" description="作品解析与主页采集的记录，可重新下载或回看资料。">
+      <Panel title="解析历史" description="作品解析与主页采集的记录，可重新下载或回看资料。文章解析保存后进选题池/素材，不在这里列。">
         <template #actions>
           <Button size="sm" variant="ghost" :disabled="historyLoading" @click="loadResolves">刷新</Button>
         </template>
@@ -121,7 +127,7 @@
             </div>
           </div>
         </div>
-        <Empty v-else mark="史" title="还没有解析记录" description="在「解析视频」或「主页采集」里解析一次，这里就会留下记录。" />
+        <Empty v-else mark="史" title="还没有解析记录" description="在「解析视频」或「主页采集」里解析一次，这里就会留下记录；文章解析在「解析文章」里保存进选题池。" />
       </Panel>
     </template>
 
@@ -152,6 +158,7 @@
 import { Trash2, X } from 'lucide-vue-next';
 import VideoResolver from '~/components/resources/VideoResolver.vue';
 import ProfileCollector from '~/components/resources/ProfileCollector.vue';
+import ArticleParsePanel from '~/components/ArticleParsePanel.vue';
 import { fmtNum, formatTime, platformText } from '~/components/media/shared';
 import { cn } from '~/lib/utils';
 
@@ -165,17 +172,18 @@ const STATUS_LABEL: Record<string, string> = {
 
 const tabs = [
   { key: 'video', label: '解析视频' },
+  { key: 'article', label: '解析文章' },
   { key: 'profile', label: '主页采集' },
   { key: 'history', label: '解析历史' },
 ] as const;
 
 /** tab 落 URL：从对标账号跳回来、刷新都能停在原来那一屏 */
-const tab = ref<'video' | 'profile' | 'history'>(
-  (['video', 'profile', 'history'] as string[]).includes(String(route.query.tab))
+const tab = ref<'video' | 'article' | 'profile' | 'history'>(
+  (['video', 'article', 'profile', 'history'] as string[]).includes(String(route.query.tab))
     ? (route.query.tab as any)
     : 'video',
 );
-const setTab = (key: 'video' | 'profile' | 'history') => {
+const setTab = (key: 'video' | 'article' | 'profile' | 'history') => {
   tab.value = key;
   navigateTo({ path: route.path, query: { ...route.query, tab: key } }, { replace: true });
 };
