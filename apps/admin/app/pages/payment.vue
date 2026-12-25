@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { CircleCheck, CircleX, Copy, FileJson, Pencil, Plus, RefreshCw, Stethoscope, Trash2 } from 'lucide-vue-next'
+import { CircleCheck, CircleX, Copy, FileJson, GripVertical, Pencil, Plus, RefreshCw, Stethoscope, Trash2 } from 'lucide-vue-next'
 import type { ConfigGroup } from '~/types/admin'
 
 /**
  * 支付渠道配置：通用渠道维护（专用表 payment_channel_configs）。
  * 表单只展示中文人话标签，英文字段名只作内部键不展示；
  * 结算方式按渠道下拉选择（目录由后端下发），决定运行时分发、必填与模板，
- * 未接通的结算方式明示不可下单；商户参数可按渠道+结算方式一键填充模板。
+ * 未接通的结算方式明示不可下单；选渠道+结算方式后自动带入参数项，不设填充按钮。
  * 敏感参数整段加密落库、只写不回显，掩码/留空保留原值。
  */
 const api = useAdminApi()
@@ -19,6 +19,10 @@ interface ChannelField {
   label: string
   desc: string
   type: string
+  input_type?: 'input' | 'textarea' | 'switch'
+  placeholder?: string
+  maxlength?: number | null
+  rows?: number | null
   secret: boolean
   required: boolean
   value: unknown
@@ -29,6 +33,10 @@ interface TemplateField {
   label: string
   desc: string
   type: string
+  input_type?: 'input' | 'textarea' | 'switch'
+  placeholder?: string
+  maxlength?: number | null
+  rows?: number | null
   secret: boolean
   required: boolean
   default_value?: unknown
@@ -90,10 +98,10 @@ onMounted(load)
 const GENERIC_FIELD_LABELS: Record<string, string> = {
   app_id: 'App ID', mch_id: '商户号', merchant_id: '商户号', mer_id: '商户号',
   api_v3_key: 'API v3 Key', cert_serial_no: '商户证书序列号', private_key: '商户私钥',
-  public_key: '支付宝公钥', alipay_public_key: '支付宝公钥', platform_public_key: '平台公钥证书',
-  platform_cert_serial_no: '平台证书序列号', api_base: 'API Base地址',
-  notify_url: '支付回调', refund_notify_url: '退款回调', webhook_tolerance_seconds: '回调容差（秒）',
-  return_url: '同步返回', sandbox: '沙箱模式',
+  public_key: '支付宝公钥', alipay_public_key: '支付宝公钥', platform_public_key: '平台公钥 / 证书',
+  platform_cert_serial_no: '平台证书序列号', api_base: 'API Base 地址',
+  notify_url: '支付回调地址', refund_notify_url: '退款回调地址', webhook_tolerance_seconds: '回调容差（秒）',
+  return_url: '同步返回地址', sandbox: '沙箱模式',
   gateway: '网关地址', gateway_url: '网关地址', mode: '接入方式', sign_type: '签名方式', charset: '字符编码',
   secret_key: '密钥', publishable_key: '公开密钥', api_key: '接口密钥', sign_key: '签名密钥',
 }
@@ -148,6 +156,72 @@ async function toggleStatus(ch: PaymentChannel, on: boolean) {
   }
 }
 
+/* 渠道表格拖拽排序：拖手柄调整顺序，松手按新顺序落 sort_order（越靠前越大） */
+const dragIndex = ref(-1)
+const dragOverIndex = ref(-1)
+const dragArmed = ref(-1)
+const sorting = ref(false)
+async function persistOrder(next: PaymentChannel[]) {
+  const changed = next
+    .map((ch, i) => ({ ch, sort_order: (next.length - i) * 10 }))
+    .filter((x) => x.sort_order !== x.ch.sort_order)
+  if (!changed.length) return
+  sorting.value = true
+  try {
+    for (const x of changed) {
+      await api.put(`/payment/channels/${encodeURIComponent(x.ch.channel_type)}`, {
+        sort_order: x.sort_order, reason: '后台拖拽调整支付渠道排序',
+      })
+    }
+    toast.success('排序已保存', '拖拽顺序已生效')
+    await load()
+  } catch (e: any) {
+    toast.error('排序保存失败', e?.message ?? '')
+    await load()
+  } finally {
+    sorting.value = false
+  }
+}
+function onDragStart(i: number, e: DragEvent) {
+  dragIndex.value = i
+  if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)) }
+}
+function onDragOver(i: number, e: DragEvent) {
+  e.preventDefault()
+  dragOverIndex.value = i
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+}
+async function onDrop(i: number) {
+  const from = dragIndex.value
+  dragIndex.value = -1; dragOverIndex.value = -1; dragArmed.value = -1
+  if (from < 0 || from === i || sorting.value) return
+  const next = [...channels.value]
+  const [moved] = next.splice(from, 1)
+  next.splice(i, 0, moved)
+  channels.value = next
+  await persistOrder(next)
+}
+function onDragEnd() { dragIndex.value = -1; dragOverIndex.value = -1; dragArmed.value = -1 }
+async function moveByKeyboard(i: number, dir: number) {
+  const to = i + dir
+  if (sorting.value || to < 0 || to >= channels.value.length) return
+  const next = [...channels.value]
+  const [moved] = next.splice(i, 1)
+  next.splice(to, 0, moved)
+  channels.value = next
+  await persistOrder(next)
+}
+function filledLabels(ch: PaymentChannel): string[] {
+  return ch.fields.filter((f) => f.configured).map((f) => f.label)
+}
+function usableNote(ch: PaymentChannel): string {
+  if (!ch.adapter_supported) return '当前不可下单：无适配器，仅维护配置'
+  if (!ch.checkout_supported) return '当前不可下单：结算方式暂未接通'
+  if (ch.status !== 1) return '当前不可下单：渠道未启用'
+  if (ch.missing.length) return `当前不可下单：还缺 ${ch.missing.join('、')}`
+  return '当前可下单'
+}
+
 async function deleteChannel(ch: PaymentChannel) {
   const reason = await confirm({
     title: `删除渠道「${ch.name}」？`,
@@ -188,7 +262,7 @@ async function selfCheck(ch: PaymentChannel) {
 
 /* 新增 / 编辑表单 */
 const SECRET_KEY_RE = /secret|private|password|passwd|token|credential|api_?key|_key$|^key$/i
-interface KvRow { key: string; value: string; secret: boolean; configured: boolean; label: string; required: boolean; known: boolean; desc: string }
+interface KvRow { key: string; value: string; secret: boolean; configured: boolean; label: string; required: boolean; known: boolean; desc: string; input_type: 'input' | 'textarea' | 'switch'; placeholder: string; maxlength: number | null; rows: number | null }
 const formOpen = ref(false)
 const editingType = ref<string | null>(null)
 const saving = ref(false)
@@ -222,8 +296,23 @@ function textToValue(text: string): unknown {
   return text
 }
 
+/** 控件类型：后端元数据优先，兜底按神泉口径（私钥/公钥/证书文本域，沙箱开关，其余普通输入，不用密码框） */
+function rowInputType(key: string, meta?: string): KvRow['input_type'] {
+  if (meta === 'textarea' || meta === 'switch' || meta === 'input') return meta
+  if (key === 'sandbox') return 'switch'
+  if (['private_key', 'platform_public_key', 'alipay_public_key', 'public_key'].includes(key)) return 'textarea'
+  return 'input'
+}
+function sortKvRows(rows: KvRow[]): KvRow[] {
+  const def = checkoutDefOf(form.channel_type.trim(), form.checkout_kind)
+  const order = def?.template_fields.map((f) => f.field) ?? []
+  return [...rows].sort((a, b) => {
+    const ia = order.indexOf(a.key); const ib = order.indexOf(b.key)
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib)
+  })
+}
 function blankRow(): KvRow {
-  return { key: '', value: '', secret: false, configured: false, label: '', required: false, known: false, desc: '' }
+  return { key: '', value: '', secret: false, configured: false, label: '', required: false, known: false, desc: '', input_type: 'input', placeholder: '', maxlength: null, rows: null }
 }
 
 function openCreate() {
@@ -231,7 +320,7 @@ function openCreate() {
   channelPreset.value = ''
   Object.assign(form, {
     channel_type: '', name: '', description: '', checkout_kind: '',
-    status: false, sort_order: String((channels.value.at(-1)?.sort_order ?? 0) + 10),
+    status: false, sort_order: String(channels.value.length ? Math.min(...channels.value.map((c) => c.sort_order)) - 10 : 0),
     extraText: '{}', reason: '新增支付渠道',
   })
   kvRows.value = [blankRow()]
@@ -240,7 +329,7 @@ function openCreate() {
   formOpen.value = true
 }
 
-/** 按渠道+结算方式填充模板键：只补缺失的键名空值，绝不覆盖已填内容 */
+/** 按渠道+结算方式自动带入参数项：只补缺失的键名空值，绝不覆盖已填内容 */
 function applyTemplate(notify = true) {
   const def = checkoutDefOf(form.channel_type.trim(), form.checkout_kind)
   if (!def) {
@@ -251,13 +340,13 @@ function applyTemplate(notify = true) {
   if (configMode.value === 'json') {
     let parsed: Record<string, unknown> = {}
     try { parsed = JSON.parse(configJsonText.value || '{}') } catch { parsed = {} }
+    const ordered: Record<string, unknown> = {}
     for (const f of def.template_fields) {
-      if (!(f.field in parsed)) {
-        parsed[f.field] = f.default_value ?? (f.type === 'boolean' ? false : '')
-        added++
-      }
+      if (!(f.field in parsed)) added++
+      ordered[f.field] = f.field in parsed ? parsed[f.field] : (f.default_value ?? (f.type === 'boolean' ? false : ''))
     }
-    configJsonText.value = JSON.stringify(parsed, null, 2)
+    for (const [k, v] of Object.entries(parsed)) if (!(k in ordered)) ordered[k] = v
+    configJsonText.value = JSON.stringify(ordered, null, 2)
   } else {
     const existing = new Set(kvRows.value.map((r) => r.key.trim()).filter(Boolean))
     for (const f of def.template_fields) {
@@ -265,14 +354,16 @@ function applyTemplate(notify = true) {
       kvRows.value.push({
         key: f.field, value: valueToText(f.default_value ?? ''), secret: f.secret, configured: false,
         label: f.label, required: f.required, known: true, desc: f.desc,
+        input_type: rowInputType(f.field, f.input_type), placeholder: f.placeholder ?? '',
+        maxlength: f.maxlength ?? null, rows: f.rows ?? null,
       })
       added++
     }
-    kvRows.value = kvRows.value.filter((r) => r.key.trim() || r.value.trim())
+    kvRows.value = sortKvRows(kvRows.value.filter((r) => r.key.trim() || r.value.trim()))
     if (!kvRows.value.length) kvRows.value = [blankRow()]
   }
   if (notify) {
-    toast.success(added ? `已填充 ${added} 个模板参数` : '模板参数已齐全', '只补缺失项，不覆盖已填内容')
+    toast.success(added ? `已带入 ${added} 个参数项` : '参数项已齐全', '只补缺失项，不覆盖已填内容')
   }
 }
 
@@ -326,6 +417,8 @@ function openEdit(ch: PaymentChannel) {
     seen.add(f.field)
     rows.push({
       key: f.field,
+      input_type: rowInputType(f.field, f.input_type), placeholder: f.placeholder ?? '',
+      maxlength: f.maxlength ?? null, rows: f.rows ?? null,
       value: f.secret ? '' : valueToText(f.value),
       secret: f.secret,
       configured: f.configured,
@@ -348,9 +441,21 @@ function openEdit(ch: PaymentChannel) {
       required: false,
       known: !!label,
       desc: '',
+      input_type: rowInputType(key), placeholder: '', maxlength: null, rows: null,
     })
   }
-  kvRows.value = rows.length ? rows : [blankRow()]
+  // 补齐模板里有、存量 config 里还没有的参数项（神泉顺序铺满表单）
+  const def = checkoutDefOf(ch.channel_type, ch.checkout_kind)
+  for (const f of def?.template_fields ?? []) {
+    if (seen.has(f.field) || rows.some((r) => r.key === f.field)) continue
+    rows.push({
+      key: f.field, value: valueToText(f.default_value ?? ''), secret: f.secret, configured: false,
+      label: f.label, required: f.required, known: true, desc: f.desc,
+      input_type: rowInputType(f.field, f.input_type), placeholder: f.placeholder ?? '',
+      maxlength: f.maxlength ?? null, rows: f.rows ?? null,
+    })
+  }
+  kvRows.value = rows.length ? sortKvRows(rows) : [blankRow()]
   configJsonText.value = JSON.stringify(ch.config ?? {}, null, 2)
   configMode.value = 'kv'
   formOpen.value = true
@@ -559,50 +664,112 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
       </template>
     </PageHeader>
 
-    <DataState :loading="loading" :error="error" :empty="!loading && !error && !channels.length" empty-text="暂无支付渠道，点「新增渠道」添加" @retry="load" />
+    <DataState :loading="loading" :error="error" @retry="load" />
 
-    <template v-if="!loading && !error && channels.length">
-      <Card>
+    <template v-if="!loading && !error">
+      <Card v-if="generalGroup">
         <CardHeader>
-          <CardTitle>支付渠道（{{ channels.length }}）</CardTitle>
-          <p class="text-[13px] text-muted-foreground">按排序展示；启用、结算方式已接通且必填齐全的渠道才进收银台，未配置不假下单</p>
+          <CardTitle>通用配置</CardTitle>
+          <p class="text-[13px] text-muted-foreground">订单超时、退款审核、模拟支付（生产必须关闭模拟支付）；通用项非渠道属性，仍在配置中心维护</p>
         </CardHeader>
         <CardContent>
-          <div class="grid divide-y">
-            <div v-for="ch in channels" :key="ch.channel_type" class="grid gap-2 py-4 first:pt-1 last:pb-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="text-sm font-medium">{{ ch.name }}</span>
-                <Badge :variant="ch.status === 1 ? 'success' : 'secondary'">{{ ch.status === 1 ? '已启用' : '未启用' }}</Badge>
-                <Badge v-if="ch.checkout_label" variant="outline">{{ ch.checkout_label }}</Badge>
-                <Badge v-if="!ch.adapter_supported" variant="warning">无适配器 · 仅维护配置</Badge>
-                <Badge v-else-if="!ch.checkout_supported" variant="warning">结算方式暂未接通 · 不可下单</Badge>
-                <Badge v-if="ch.config?.sandbox === true" variant="warning">沙箱模式</Badge>
-                <Badge v-if="ch.status === 1 && ch.missing.length" variant="warning">缺：{{ ch.missing.join('、') }}</Badge>
-                <span class="text-[11.5px] text-muted-foreground">排序 {{ ch.sort_order }}</span>
-                <span class="ml-auto flex flex-wrap items-center gap-1.5">
-                  <Switch
-                    :model-value="ch.status === 1"
-                    :disabled="toggling === ch.channel_type"
-                    @update:model-value="(v: boolean) => toggleStatus(ch, v)"
-                  />
-                  <Button variant="outline" size="sm" :disabled="checking === ch.channel_type" @click="selfCheck(ch)">
-                    <Stethoscope />{{ checking === ch.channel_type ? '自检中…' : '自检' }}
+          <ConfigEditor :items="generalGroup.items" @saved="load" />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div class="flex flex-wrap items-center gap-2">
+            <CardTitle>支付渠道</CardTitle>
+            <Badge variant="secondary">{{ channels.length }} 个</Badge>
+            <span class="text-[12px] text-muted-foreground">拖拽左侧手柄调整顺序，松手即保存；启停即时保存，其余点编辑修改。</span>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <p v-if="!channels.length" class="py-2 text-[13px] text-muted-foreground">暂无支付渠道，点「新增渠道」添加。</p>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full min-w-[860px] border-collapse text-left">
+              <thead>
+                <tr class="border-b text-[12px] text-muted-foreground">
+                  <th class="w-10 py-2 pr-2 font-medium">排序</th>
+                  <th class="py-2 pr-3 font-medium">渠道</th>
+                  <th class="w-[240px] py-2 pr-3 font-medium">结算方式</th>
+                  <th class="w-[92px] py-2 pr-3 font-medium">启用</th>
+                  <th class="w-[210px] py-2 font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y">
+                <template v-for="(ch, i) in channels" :key="ch.channel_type">
+                <tr
+                  :draggable="dragArmed === i"
+                  class="align-top transition-opacity"
+                  :class="[dragIndex === i ? 'opacity-50' : '', dragOverIndex === i && dragIndex !== i ? 'bg-muted/40' : '']"
+                  @dragstart="onDragStart(i, $event)"
+                  @dragover="onDragOver(i, $event)"
+                  @drop.prevent="onDrop(i)"
+                  @dragend="onDragEnd"
+                >
+                  <td class="py-3 pr-2">
+                    <button
+                      type="button"
+                      class="flex size-8 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40"
+                      :disabled="sorting"
+                      :aria-label="`拖拽调整${ch.name}顺序，也可用上下方向键`"
+                      title="拖拽排序"
+                      @pointerdown="dragArmed = i"
+                      @pointerup="dragArmed = -1"
+                      @keydown.up.prevent="moveByKeyboard(i, -1)"
+                      @keydown.down.prevent="moveByKeyboard(i, 1)"
+                    >
+                      <GripVertical class="size-4" />
+                    </button>
+                  </td>
+                  <td class="py-3 pr-3">
+                    <div class="min-w-[220px]">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-[13px] font-medium">{{ ch.name }}</span>
+                    <Badge :variant="ch.status === 1 ? 'success' : 'secondary'">{{ ch.status === 1 ? '已启用' : '未启用' }}</Badge>
+                    <Badge v-if="!ch.adapter_supported" variant="secondary">无适配器</Badge>
+                    <Badge v-else-if="!ch.checkout_supported" variant="warning">尚未接通</Badge>
+                    <Badge v-else variant="success">已接通</Badge>
+                    <Badge v-if="ch.missing.length" variant="warning">缺 {{ ch.missing.length }} 项：{{ ch.missing.join('、') }}</Badge>
+                    <Badge v-else-if="ch.adapter_supported && ch.checkout_supported" variant="success">必填参数齐全</Badge>
+                    <Badge v-if="ch.config?.sandbox === true" variant="warning">沙箱模式</Badge>
+                  </div>
+                  <p v-if="ch.description" class="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">{{ ch.description }}</p>
+                  <p class="mt-0.5 text-[12px] text-muted-foreground">{{ usableNote(ch) }}</p>
+                  <p v-if="notifyUrl(ch)" class="mt-0.5 flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                    回调地址：<span class="break-all font-mono text-[11.5px]">{{ notifyUrl(ch) }}</span>
+                    <Button variant="ghost" size="icon" class="size-6 shrink-0 opacity-70 hover:opacity-100" aria-label="复制回调地址" @click="copyText(notifyUrl(ch))">
+                      <Copy class="size-3.5" />
+                    </Button>
+                  </p>
+                    </div>
+                  </td>
+                  <td class="py-3 pr-3">
+                    <p class="text-[13px]">{{ ch.checkout_label || '未设置结算方式' }}</p>
+                    <p class="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                      已填参数：{{ filledLabels(ch).length ? filledLabels(ch).join('、') : '暂未填写' }}
+                    </p>
+                  </td>
+                  <td class="py-3 pr-3">
+                    <div class="flex items-center gap-1.5">
+                      <Switch :model-value="ch.status === 1" :disabled="toggling === ch.channel_type" @update:model-value="(v: boolean) => toggleStatus(ch, v)" />
+                      <span class="text-[12px] text-muted-foreground">{{ ch.status === 1 ? '启用' : '停用' }}</span>
+                    </div>
+                  </td>
+                  <td class="py-3">
+                    <div class="flex items-center gap-1">
+                  <Button variant="ghost" size="sm" class="h-8 px-2" :disabled="checking === ch.channel_type" @click="selfCheck(ch)">
+                    <Stethoscope class="size-3.5" />{{ checking === ch.channel_type ? '自检中…' : '自检' }}
                   </Button>
-                  <Button variant="outline" size="sm" @click="openEdit(ch)"><Pencil />编辑</Button>
-                  <Button variant="ghost" size="sm" class="text-destructive" @click="deleteChannel(ch)">
-                    <Trash2 />删除
-                  </Button>
-                </span>
-              </div>
-              <p v-if="ch.description" class="text-[12.5px] text-muted-foreground">{{ ch.description }}</p>
-              <p v-if="notifyUrl(ch)" class="flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
-                回调地址：
-                <span class="break-all font-mono text-[11.5px]">{{ notifyUrl(ch) }}</span>
-                <Button variant="ghost" size="icon" class="size-6 shrink-0 opacity-70 hover:opacity-100" aria-label="复制回调地址" @click="copyText(notifyUrl(ch))">
-                  <Copy class="size-3.5" />
-                </Button>
-              </p>
-              <div v-if="checkResults[ch.channel_type]" class="grid gap-1.5 text-[13px]">
+                  <Button variant="ghost" size="sm" class="h-8 px-2" @click="openEdit(ch)"><Pencil class="size-3.5" />编辑</Button>
+                  <Button variant="ghost" size="sm" class="h-8 px-2 text-destructive" @click="deleteChannel(ch)"><Trash2 class="size-3.5" />删除</Button>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="checkResults[ch.channel_type]"><td></td><td colspan="4" class="pb-3">
+              <div v-if="checkResults[ch.channel_type]"  class="grid gap-1.5 text-[13px]">
                 <p class="flex items-center gap-1.5 font-medium">
                   <CircleCheck v-if="checkResults[ch.channel_type].ok" class="size-4 text-emerald-600" />
                   <CircleX v-else class="size-4 text-destructive" />
@@ -614,20 +781,14 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
                   <span>{{ c.name }}<span v-if="c.message">：{{ c.message }}</span></span>
                 </p>
               </div>
-            </div>
+                </td></tr>
+                </template>
+              </tbody>
+            </table>
           </div>
         </CardContent>
       </Card>
 
-      <Card v-if="generalGroup">
-        <CardHeader>
-          <CardTitle>支付通用</CardTitle>
-          <p class="text-[13px] text-muted-foreground">订单超时、退款审核、模拟支付（生产必须关闭模拟支付）；通用项非渠道属性，仍在配置中心维护</p>
-        </CardHeader>
-        <CardContent>
-          <ConfigEditor :items="generalGroup.items" @saved="load" />
-        </CardContent>
-      </Card>
     </template>
 
     <!-- 新增 / 编辑渠道表单 -->
@@ -635,17 +796,13 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
       v-model:open="formOpen"
       :title="editingType ? `编辑渠道 · ${form.name || '支付渠道'}` : '新增支付渠道'"
       desc="结算方式决定收银台呈现与必填参数；密钥加密保存，留空保留原值；未接通的结算方式不可下单。"
-      class="max-w-3xl"
+      class="max-w-2xl"
     >
       <div class="grid max-h-[70vh] gap-4 overflow-auto pr-1">
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid gap-3">
           <div class="grid gap-1.5">
             <Label required>渠道名称</Label>
             <Input v-model="form.name" placeholder="展示名称，如 微信支付" />
-          </div>
-          <div class="grid gap-1.5">
-            <Label>描述</Label>
-            <Input v-model="form.description" placeholder="渠道说明（可选）" />
           </div>
           <div class="grid gap-1.5">
             <Label required>渠道类型</Label>
@@ -660,6 +817,10 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
               ]"
               @update:model-value="onPresetChange"
             />
+          </div>
+          <div class="grid gap-1.5">
+            <Label>描述</Label>
+            <Input v-model="form.description" placeholder="渠道说明（可选）" />
           </div>
           <div class="grid gap-1.5">
             <Label required>结算方式</Label>
@@ -692,49 +853,51 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
               </label>
             </div>
           </div>
-          <div class="grid gap-1.5">
-            <Label>排序</Label>
-            <Input v-model="form.sort_order" type="number" />
-          </div>
         </div>
 
         <div class="grid gap-2">
           <div class="flex flex-wrap items-center gap-2">
             <Label>渠道配置</Label>
-            <span class="ml-auto flex gap-1.5">
-              <Button v-if="channelPreset && channelPreset !== 'custom'" variant="outline" size="sm" @click="applyTemplate()">填充模板</Button>
-              <Button variant="outline" size="sm" :disabled="configMode === 'kv'" @click="switchConfigMode('kv')">表单模式</Button>
-              <Button variant="outline" size="sm" :disabled="configMode === 'json'" @click="switchConfigMode('json')">JSON 模式</Button>
+            <span class="flex rounded-lg border bg-background/70 p-0.5">
+              <Button variant="ghost" size="sm" class="h-7 px-2.5" :class="configMode === 'kv' ? 'bg-primary/10 text-primary' : ''" @click="switchConfigMode('kv')">表单模式</Button>
+              <Button variant="ghost" size="sm" class="h-7 px-2.5" :class="configMode === 'json' ? 'bg-primary/10 text-primary' : ''" @click="switchConfigMode('json')">JSON 模式</Button>
             </span>
           </div>
           <p v-if="!channelPreset" class="rounded-xl border border-dashed px-3 py-6 text-center text-[13px] text-muted-foreground">
             请先选择渠道类型，再填写商户参数
           </p>
           <template v-else-if="configMode === 'kv'">
-            <div v-for="(row, i) in kvRows" :key="i" class="grid items-start gap-2 sm:grid-cols-[220px_1fr_auto]">
+            <div v-for="(row, i) in kvRows" :key="i" class="grid gap-1.5">
               <div class="grid gap-1">
                 <span v-if="row.known" class="flex min-h-9 items-center text-sm">
                   {{ row.label }}<span v-if="row.required" class="text-destructive"> *</span>
-                  <Badge v-if="row.secret" variant="warning" class="ml-1.5">敏感 · 只写</Badge>
                 </span>
                 <Input v-else v-model="row.key" class="font-mono text-[12.5px]" placeholder="参数名（自定义参数填英文键）" />
                 <span v-if="row.desc" class="text-[11.5px] leading-relaxed text-muted-foreground">{{ row.desc }}</span>
               </div>
+              <div class="flex items-start gap-2">
               <Textarea
-                v-if="row.key.includes('private_key')"
-                v-model="row.value" :rows="3" class="font-mono text-[12.5px]"
-                :placeholder="row.configured ? '已配置，填入新值覆盖，留空不改' : '尚未配置，填入后加密保存'"
+                v-if="rowInputType(row.key, row.input_type) === 'textarea'"
+                v-model="row.value" :rows="row.rows ?? 4" class="min-w-0 flex-1 font-mono text-[12.5px]"
+                :placeholder="row.placeholder || (row.label ? `请输入${row.label}` : '参数值')"
+                autocomplete="off"
               />
+              <span v-else-if="rowInputType(row.key, row.input_type) === 'switch'" class="flex min-h-9 flex-1 items-center gap-2">
+                <Switch :model-value="row.value === 'true'" @update:model-value="(v: boolean) => { row.value = v ? 'true' : 'false' }" />
+                <span class="text-sm text-muted-foreground">{{ row.value === 'true' ? '开' : '关' }}</span>
+              </span>
               <Input
                 v-else
-                v-model="row.value"
-                :type="row.secret || SECRET_KEY_RE.test(row.key) ? 'password' : 'text'"
-                :placeholder="row.secret && row.configured ? '已配置（掩码），填入新值覆盖，留空不改' : row.key === 'sandbox' ? '填 true 开启，false 或留空关闭' : row.label ? `填写${row.label}` : '参数值'"
+                v-model="row.value" class="min-w-0 flex-1"
+                type="text"
+                :maxlength="row.maxlength ?? undefined"
+                :placeholder="row.placeholder || (row.label ? `请输入${row.label}` : '参数值')"
                 autocomplete="off"
               />
               <Button variant="ghost" size="icon" aria-label="删除此键" @click="kvRows.splice(i, 1)">
                 <Trash2 class="size-4" />
               </Button>
+              </div>
             </div>
             <Button
               variant="outline" size="sm" class="justify-self-start"
@@ -744,7 +907,7 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
             </Button>
           </template>
           <JsonConfigEditor v-else-if="channelPreset" v-model="configJsonText" filename="payment-channel-config.json" />
-          <p class="text-[12px] text-muted-foreground">密钥类参数自动按敏感项处理：掩码或留空保留原值，绝不明文回显。填充模板只补缺失参数，不覆盖已填内容。</p>
+          <p class="text-[12px] text-muted-foreground">密钥类参数自动按敏感项处理：掩码或留空保留原值，绝不明文回显。</p>
         </div>
 
         <div class="grid gap-1.5">

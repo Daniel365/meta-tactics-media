@@ -95,13 +95,19 @@ const WECHAT_REQUIRED = [
   'app_id', 'mch_id', 'api_v3_key', 'cert_serial_no',
   'private_key', 'platform_public_key', 'notify_url',
 ];
-// 模板键按神泉清单字母序（apiBase/apiV3Key/appId/...），存储用本端适配器读的
-// snake_case 键；神泉 camelCase 键保存/导入时映射兼容（见 CONFIG_KEY_ALIASES）。
+// 模板键按神泉 console 表单顺序（App ID→商户号→商户证书序列号→API v3 Key→
+// 商户私钥→平台公钥/证书→平台证书序列号→API Base 地址→支付/退款回调地址→
+// 回调容差），存储用本端适配器读的 snake_case 键；神泉 camelCase 键保存/导入
+// 时映射兼容（见 CONFIG_KEY_ALIASES）。沙箱为本端附加项，排最后。
 // 地址类预填官方默认，密钥空，回调容差默认 300 秒。
 const WECHAT_TEMPLATE = [
-  'api_base', 'api_v3_key', 'app_id', 'cert_serial_no', 'mch_id', 'notify_url',
-  'platform_cert_serial_no', 'platform_public_key', 'private_key',
-  'refund_notify_url', 'sandbox', 'webhook_tolerance_seconds',
+  'app_id', 'mch_id', 'cert_serial_no', 'api_v3_key', 'private_key',
+  'platform_public_key', 'platform_cert_serial_no', 'api_base', 'notify_url',
+  'refund_notify_url', 'webhook_tolerance_seconds', 'sandbox',
+];
+const ALIPAY_TEMPLATE = [
+  'app_id', 'private_key', 'alipay_public_key', 'gateway_url', 'notify_url',
+  'return_url', 'sandbox',
 ];
 const TEMPLATE_DEFAULTS: Record<string, unknown> = {
   api_base: 'https://api.mch.weixin.qq.com',
@@ -148,25 +154,25 @@ export const CHECKOUT_CATALOG: Record<string, { label: string; kinds: CheckoutKi
         value: 'page', label: '官方支付·电脑网站', mode: 'redirect', supported: true,
         scene_note: '电脑浏览器跳转支付宝收银台付款；同步返回地址可选，支付结果以异步通知为准',
         required_fields: ALIPAY_REQUIRED,
-        template_fields: ['app_id', 'gateway_url', 'notify_url', 'private_key', 'alipay_public_key', 'return_url', 'sandbox'],
+        template_fields: ALIPAY_TEMPLATE,
       },
       {
         value: 'precreate', label: '当面付', mode: 'qr', supported: true,
         scene_note: '收银台展示二维码，用户用支付宝扫一扫付款；必须配置异步通知地址',
         required_fields: ALIPAY_REQUIRED,
-        template_fields: ['app_id', 'gateway_url', 'notify_url', 'private_key', 'alipay_public_key', 'sandbox'],
+        template_fields: ALIPAY_TEMPLATE.filter((f) => f !== 'return_url'),
       },
       {
         value: 'wap', label: '官方支付·手机网站', mode: null, supported: false,
         scene_note: '手机浏览器跳转支付宝付款，支付完需跳回本站页面，同步返回地址必填；适配器暂未接通，不可下单',
         required_fields: [...ALIPAY_REQUIRED, 'return_url'],
-        template_fields: ['app_id', 'gateway_url', 'notify_url', 'private_key', 'alipay_public_key', 'return_url', 'sandbox'],
+        template_fields: ALIPAY_TEMPLATE,
       },
       {
         value: 'app', label: '官方支付·App', mode: null, supported: false,
         scene_note: '自有 App 内唤起支付宝付款，适配器暂未接通，不可下单',
         required_fields: ALIPAY_REQUIRED,
-        template_fields: ['app_id', 'gateway_url', 'notify_url', 'private_key', 'alipay_public_key', 'sandbox'],
+        template_fields: ALIPAY_TEMPLATE.filter((f) => f !== 'return_url'),
       },
     ],
   },
@@ -240,13 +246,13 @@ const CONFIG_FIELD_LABELS: Record<string, string> = {
   private_key: '商户私钥',
   public_key: '支付宝公钥',
   alipay_public_key: '支付宝公钥',
-  platform_public_key: '平台公钥证书',
+  platform_public_key: '平台公钥 / 证书',
   platform_cert_serial_no: '平台证书序列号',
-  api_base: 'API Base地址',
-  notify_url: '支付回调',
-  refund_notify_url: '退款回调',
+  api_base: 'API Base 地址',
+  notify_url: '支付回调地址',
+  refund_notify_url: '退款回调地址',
   webhook_tolerance_seconds: '回调容差（秒）',
-  return_url: '同步返回',
+  return_url: '同步返回地址',
   sandbox: '沙箱模式',
   gateway: '网关地址',
   gateway_url: '网关地址',
@@ -260,9 +266,57 @@ const CONFIG_FIELD_LABELS: Record<string, string> = {
 };
 
 export function configFieldLabel(channel: string, field: string): string {
+  if (channel === 'alipay' && field === 'notify_url') return '异步回调地址';
+  if (channel === 'alipay' && field === 'app_id') return '应用 App ID';
+  if (channel === 'alipay' && field === 'private_key') return '应用私钥';
   const schema = channelFieldSchemas(channel).find((s) => fieldOf(s) === field);
-  if (schema) return schema.label;
+  if (schema && field !== 'platform_public_key' && field !== 'notify_url') return schema.label;
   return CONFIG_FIELD_LABELS[field] ?? field;
+}
+
+/**
+ * 表单控件元数据（对齐神泉 console）：私钥/公钥/证书用文本域（rows=4），
+ * 其余普通输入框（不用密码框），沙箱用开关；placeholder/maxlength 同神泉。
+ */
+export function configFieldInput(
+  channel: string,
+  field: string,
+): { input_type: 'input' | 'textarea' | 'switch'; placeholder: string; maxlength: number | null; rows: number | null } {
+  const meta: Record<string, [string, number | null]> = {
+    app_id: [channel === 'alipay' ? '请输入应用 App ID' : '请输入 App ID', 64],
+    mch_id: ['请输入商户号', 32],
+    cert_serial_no: ['请输入商户证书序列号', 64],
+    api_v3_key: ['请输入 32 字节 API v3 Key', 32],
+    platform_cert_serial_no: ['请输入平台证书序列号', 64],
+    api_base: ['请输入 API Base 地址', 200],
+    notify_url: [channel === 'alipay' ? '请输入异步回调地址' : '请输入支付回调地址', 200],
+    refund_notify_url: ['请输入退款回调地址', 200],
+    webhook_tolerance_seconds: ['请输入回调容差（秒）', 10],
+    gateway_url: ['请输入网关地址', 200],
+    return_url: ['请输入同步返回地址', 200],
+  };
+  if (field === 'sandbox') return { input_type: 'switch', placeholder: '', maxlength: null, rows: null };
+  if (field === 'private_key') {
+    return {
+      input_type: 'textarea', rows: 4, maxlength: null,
+      placeholder: channel === 'alipay' ? '请输入应用私钥内容' : '请输入 API 证书私钥内容，也可填私钥文件路径',
+    };
+  }
+  if (field === 'platform_public_key') {
+    return { input_type: 'textarea', rows: 4, maxlength: null, placeholder: '请输入微信支付平台公钥或平台证书' };
+  }
+  if (field === 'alipay_public_key' || field === 'public_key') {
+    return { input_type: 'textarea', rows: 4, maxlength: null, placeholder: '请输入支付宝公钥内容' };
+  }
+  const [placeholder, maxlength] = meta[field] ?? [`请输入${configFieldLabel(channel, field)}`, null];
+  return { input_type: 'input', placeholder, maxlength, rows: null };
+}
+
+/** 已知渠道字段的表单顺序（神泉顺序；未知键排最后） */
+export function configFieldOrder(channel: string): string[] {
+  if (channel === 'wechat') return WECHAT_TEMPLATE;
+  if (channel === 'alipay') return ALIPAY_TEMPLATE;
+  return [];
 }
 
 /** 神泉 camelCase 配置键 -> 本端适配器读的 snake_case 键（映射兼容，不改运行时） */
@@ -315,6 +369,7 @@ export function checkoutCatalogForAdmin() {
             label: configFieldLabel(channel, field),
             desc: schema?.desc ?? TEMPLATE_FIELD_DESCS[field] ?? '',
             type: schema?.type ?? (field === 'webhook_tolerance_seconds' ? 'number' : 'string'),
+            ...configFieldInput(channel, field),
             secret: isSecretField(channel, field),
             required: def.required_fields.includes(field),
             default_value: TEMPLATE_DEFAULTS[field] ?? (schema?.type === 'boolean' ? false : ''),
@@ -706,13 +761,21 @@ export class PaymentChannelConfigService implements OnModuleInit {
       const supported = isAdapterSupported(channel);
       const checkoutKind = normalizeCheckoutKind(channel, state.row.checkout_kind);
       const def = checkoutKindDef(channel, checkoutKind);
-      const fields = channelFieldSchemas(channel).map((schema) => {
+      const order = configFieldOrder(channel);
+      const fields = [...channelFieldSchemas(channel)]
+        .sort((a, b) => {
+          const ia = order.indexOf(fieldOf(a));
+          const ib = order.indexOf(fieldOf(b));
+          return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+        })
+        .map((schema) => {
         const field = fieldOf(schema);
         const raw = field in state.config ? state.config[field] : this.config.get(schema.key);
         return {
           key: schema.key,
           field,
-          label: schema.label,
+          label: configFieldLabel(channel, field),
+          ...configFieldInput(channel, field),
           desc: schema.desc,
           type: schema.type,
           secret: !!schema.secret,
