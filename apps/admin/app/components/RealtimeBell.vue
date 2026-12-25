@@ -28,11 +28,24 @@
         <div v-if="open" class="fixed inset-0 z-[90]">
           <div class="bell-drawer-overlay absolute inset-0 bg-black/40 backdrop-blur-[2px]" aria-hidden="true" @click="close" />
           <aside
-            class="bell-drawer-panel absolute right-0 top-0 flex h-full w-[380px] max-w-[92vw] flex-col border-l border-border bg-background shadow-2xl"
+            class="bell-drawer-panel absolute right-0 top-0 flex h-full max-w-[92vw] flex-col border-l border-border bg-background shadow-2xl"
+            :style="{ width: `${drawerWidth}px` }"
             role="dialog"
             aria-modal="true"
             aria-label="通知"
           >
+            <div
+              class="bell-drawer-resize"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖拽调整通知栏宽度"
+              :aria-valuenow="drawerWidth"
+              tabindex="0"
+              title="拖拽调整宽度，双击恢复默认"
+              @pointerdown="startResize"
+              @dblclick="resetWidth"
+              @keydown="onResizeKeydown"
+            />
             <header class="flex items-center gap-2 border-b border-border px-4 py-3">
               <b class="text-[14px]">通知</b>
               <span v-if="realtime.unread" class="rounded-full bg-destructive px-1.5 font-mono text-[10px] leading-4 text-white">{{ realtime.unread > 99 ? '99+' : realtime.unread }}</span>
@@ -78,6 +91,49 @@ const realtime = useRealtimeStore()
 const api = useAdminApi()
 const open = ref(false)
 const items = ref<any[]>([])
+
+/** 通知栏宽度可拖拽伸缩（左边缘），本地记住，双击恢复默认 380 */
+const WIDTH_KEY = 'yuanyi-notification-drawer-width'
+const drawerWidth = ref(380)
+function clampWidth(v: number) {
+  const max = Math.min(760, Math.floor(window.innerWidth * 0.92))
+  return Math.round(Math.min(Math.max(v, Math.min(300, max)), max))
+}
+function persistWidth() {
+  try { localStorage.setItem(WIDTH_KEY, String(drawerWidth.value)) } catch { /* 隐私模式忽略 */ }
+}
+function startResize(e: PointerEvent) {
+  if (e.button !== 0) return
+  e.preventDefault()
+  const startX = e.clientX
+  const startW = drawerWidth.value
+  const move = (ev: PointerEvent) => { drawerWidth.value = clampWidth(startW + startX - ev.clientX) }
+  const up = () => {
+    window.removeEventListener('pointermove', move)
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+    persistWidth()
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up, { once: true })
+  document.body.style.cursor = 'ew-resize'
+  document.body.style.userSelect = 'none'
+}
+function resetWidth() {
+  drawerWidth.value = clampWidth(380)
+  persistWidth()
+}
+function onResizeKeydown(e: KeyboardEvent) {
+  const step = e.shiftKey ? 48 : 16
+  if (e.key === 'ArrowLeft') drawerWidth.value = clampWidth(drawerWidth.value + step)
+  else if (e.key === 'ArrowRight') drawerWidth.value = clampWidth(drawerWidth.value - step)
+  else return
+  e.preventDefault()
+  persistWidth()
+}
+function onWindowResize() {
+  drawerWidth.value = clampWidth(drawerWidth.value)
+}
 const error = ref('')
 
 async function load() {
@@ -114,6 +170,11 @@ async function markAllRead() {
 }
 let offNew: (() => void) | null = null
 onMounted(() => {
+  try {
+    const saved = Number(localStorage.getItem(WIDTH_KEY))
+    if (saved) drawerWidth.value = clampWidth(saved)
+  } catch { /* 隐私模式忽略 */ }
+  window.addEventListener('resize', onWindowResize)
   void load()
   offNew = realtime.on('notification:new', () => { if (open.value) void load() })
   window.addEventListener('keydown', onKeydown)
@@ -121,6 +182,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   offNew?.()
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('resize', onWindowResize)
   if (import.meta.client) document.body.style.overflow = ''
 })
 </script>
@@ -141,5 +203,35 @@ onBeforeUnmount(() => {
 .bell-drawer-enter-from .bell-drawer-panel,
 .bell-drawer-leave-to .bell-drawer-panel {
   transform: translateX(100%);
+}
+.bell-drawer-resize {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 10px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 20;
+  outline: none;
+}
+.bell-drawer-resize::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3px;
+  height: 44px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: currentColor;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.bell-drawer-resize:hover::after,
+.bell-drawer-resize:focus-visible::after,
+.bell-drawer-resize:active::after {
+  opacity: 0.35;
 }
 </style>
