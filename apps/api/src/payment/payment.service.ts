@@ -17,13 +17,19 @@ import {
 } from 'meta-payment-core';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { StorageService } from '../storage/storage.service';
+import {
+  PaymentChannelConfigService,
+  isAdapterSupported,
+} from './payment-channel-config.service';
 
 /**
  * 支付组件门面（梦媒宿主层）：渠道可用性、适配器分发、回调验签 + 事件日志。
  *
  * PAY1 起渠道适配器与统一契约来自共享内核 meta-payment-core（packages/meta-payment-core），
- * 本服务只做 Nest 接线：把 DynamicConfigService 适配成内核的 PaymentConfigGetter 注入，
- * 商户参数仍在 3102 配置中心维护（加密/脱敏/热生效），密钥不进 env/聊天。
+ * 本服务只做 Nest 接线：把 PaymentChannelConfigService 适配成内核的
+ * PaymentConfigGetter 注入——商户参数维护在专用表 payment_channel_configs
+ * （3102/payment，整段加密/脱敏/热生效），读表优先、旧配置中心键双读回落一版，
+ * 密钥不进 env/聊天。渠道启用判定即表 status + 必填齐全（适配器 isConfigured）。
  * 对 Billing 的接口（availableChannels/adapterFor/handleNotify 等）保持不变。
  *
  * 边界：本服务不碰订单表、不做履约。回调验签通过后返回 NotifyResult，
@@ -55,10 +61,11 @@ export class PaymentService {
   constructor(
     private readonly config: DynamicConfigService,
     private readonly storage: StorageService,
+    private readonly channelConfigs: PaymentChannelConfigService,
   ) {
     const getter: PaymentConfigGetter = {
-      getString: (key) => this.config.getString(key),
-      getBool: (key) => this.config.getBool(key),
+      getString: (key) => this.channelConfigs.getString(key),
+      getBool: (key) => this.channelConfigs.getBool(key),
     };
     const logger = {
       warn: (message: string) => this.logger.warn(message),
@@ -80,15 +87,32 @@ export class PaymentService {
     }
   }
 
-  /** 只返回已配置完整的渠道（未配置的不向用户展示），mock 开关开启时附带模拟渠道 */
+  /**
+   * 只返回已启用（表 status=1）且配置完整的渠道（未配置的不向用户展示、
+   * 不假下单），按表 sort_order 排序，label 取表 name；mock 开关开启时附带模拟渠道。
+   */
   availableChannels(): AvailableChannel[] {
     this.ensureTable();
+    const adapters: Record<string, ChannelAdapter> = {
+      wechat: this.wechat,
+      alipay: this.alipay,
+    };
+    const labels: Record<string, string> = { wechat: '微信支付', alipay: '支付宝' };
+    // 通用渠道表按 sort_order 遍历；无适配器的渠道只维护配置，永不展示/下单
+    const ordered = this.channelConfigs.listChannels();
+    const sequence = ordered.length
+      ? ordered
+          .filter((s) => isAdapterSupported(s.row.channel_type))
+          .map((s) => ({
+            channel: s.row.channel_type,
+            label: s.row.name || labels[s.row.channel_type] || s.row.channel_type,
+          }))
+      : Object.keys(adapters).map((channel) => ({ channel, label: labels[channel] }));
     const channels: AvailableChannel[] = [];
-    if (this.wechat.isConfigured()) {
-      channels.push({ channel: 'wechat', label: '微信支付', configured: true });
-    }
-    if (this.alipay.isConfigured()) {
-      channels.push({ channel: 'alipay', label: '支付宝', configured: true });
+    for (const item of sequence) {
+      if (adapters[item.channel].isConfigured()) {
+        channels.push({ channel: item.channel, label: item.label, configured: true });
+      }
     }
     if (this.mockEnabled()) {
       channels.push({ channel: 'mock', label: '开发模拟支付（开发模式）', configured: true });
@@ -100,8 +124,8 @@ export class PaymentService {
     if (channel === 'mock') {
       throw new Error('[payment] mock 渠道无真实适配器，模拟履约由 Billing 处理');
     }
-    if (channel === 'wechat' || channel === 'alipay') return this.core.adapterFor(channel);
-    throw new Error(`[payment] 未知支付渠道：${channel}`);
+    if (isAdapterSupported(channel)) return this.core.adapterFor(channel);
+    throw new Error(`[payment] 渠道 ${channel} 无运行时适配器（仅维护配置，不可下单）`);
   }
 
   // —— 便捷透传：Billing 也可经 adapterFor 直接调适配器 ——

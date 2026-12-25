@@ -63,6 +63,10 @@ export const CONFIG_COMPONENT_LABELS: Record<string, string> = {
 };
 
 export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
+  // ---- 微信/支付宝渠道参数：已迁专用表 payment_channel_configs 维护 ----
+  // 下列 payment.wechat.* / payment.alipay.* schema 保留作字段白名单/元数据
+  // 与双读回落（过渡一版）；保存入口改写专用表，旧键不再写入。
+  // 支付通用（payment.*）非渠道属性，继续在配置中心维护。
   // ---- 微信支付 ----
   { key: 'payment.wechat.enabled', component: 'payment.wechat', label: '启用微信支付', desc: '关闭后下单页不展示微信支付渠道', type: 'boolean', defaultValue: false },
   { key: 'payment.wechat.app_id', component: 'payment.wechat', label: 'AppID', desc: '微信开放平台 / 公众号 / 小程序的 AppID', type: 'string', defaultValue: '', required: true },

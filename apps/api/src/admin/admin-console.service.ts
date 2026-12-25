@@ -12,6 +12,10 @@ import { StorageService } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { CONFIG_SCHEMAS } from '../config-center/config-schemas';
 import { BillingService } from '../billing/billing.service';
+import {
+  PaymentChannelConfigService,
+  isAdapterSupported,
+} from '../payment/payment-channel-config.service';
 import { ReferralService } from '../referral/referral.service';
 import { AdminService, normalizeAdminEmail, type AdminInfo } from './admin.service';
 import { DomainEventsService } from '../common/domain-events';
@@ -218,6 +222,7 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly referral?: ReferralService,
     @Optional() private readonly events?: DomainEventsService,
     @Optional() private readonly realtime?: RealtimeService,
+    @Optional() private readonly paymentChannels?: PaymentChannelConfigService,
   ) {}
 
   private syncRunning = false;
@@ -2761,20 +2766,22 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
    */
   paymentSelfCheck(admin: AdminInfo, body: any = {}) {
     const channel = String(body.channel ?? '').trim();
-    if (!['wechat', 'alipay', 'mock'].includes(channel)) {
-      throw new BadRequestException('channel 只能是 wechat / alipay / mock');
+    if (channel !== 'mock' && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(channel)) {
+      throw new BadRequestException('channel 须为渠道 channel_type（字母/数字/下划线/连字符）或 mock');
     }
     const checks: Array<{ key: string; label: string; ok: boolean; detail: string }> = [];
+    // 渠道参数读专用表优先、旧配置中心键双读回落（与下单适配器同口径）；
+    // 通用项（mock/site.domain）仍走配置中心
     const getString = (key: string) => {
       try {
-        return (this.config?.getString(key) ?? '').trim();
+        return (this.paymentChannels?.getString(key) ?? this.config?.getString(key) ?? '').trim();
       } catch {
         return '';
       }
     };
     const getBool = (key: string) => {
       try {
-        return this.config?.getBool(key) ?? false;
+        return this.paymentChannels?.getBool(key) ?? this.config?.getBool(key) ?? false;
       } catch {
         return false;
       }
@@ -2786,6 +2793,16 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         detail: enabled ? '已开启（仅开发联调，生产必须关闭）' : '未开启',
       });
     } else {
+      const state = this.paymentChannels?.getChannel(channel) ?? null;
+      checks.push({
+        key: `channels.${channel}`, label: '渠道配置行', ok: !!state,
+        detail: state ? '专用表已有该渠道' : '专用表无此渠道，请先在支付配置新增',
+      });
+      const supported = isAdapterSupported(channel);
+      checks.push({
+        key: `channels.${channel}.adapter`, label: '运行时适配器', ok: supported,
+        detail: supported ? '已有适配器实现' : '无适配器：仅维护配置，不可下单、不展示',
+      });
       const enabled = getBool(`payment.${channel}.enabled`);
       checks.push({
         key: `payment.${channel}.enabled`, label: '渠道启用', ok: enabled,

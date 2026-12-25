@@ -14,40 +14,21 @@ import { AdminService, type AdminInfo } from './admin.service';
 import { sessionCandidates } from '../common/session-cookie';
 import { AdminGuard, AdminPublic, RequirePermission } from './admin.guard';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
-import { CONFIG_SCHEMAS, type ConfigSchemaItem } from '../config-center/config-schemas';
-
-/** 支付配置 JSON 导入/导出（v1.0.0，三端统一规格：梦媒 app_code=metadream） */
-const PAYMENT_JSON_VERSION = 1;
-const PAYMENT_APP_CODE = 'metadream';
-/** 密钥导出一律此掩码占位，绝不明文；导入遇掩码/空串保留原密钥 */
-const PAYMENT_SECRET_MASK = '********';
-
-interface PaymentJsonEntry {
-  key: string;
-  label: string;
-  secret: boolean;
-  action: 'update' | 'keep' | 'unchanged';
-  current: unknown;
-  next: unknown;
-  /** 待落库值（仅后端内部，预览响应剥离，密钥不回前端） */
-  value?: unknown;
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
-
-/** 掩码占位判定：空串 / 纯星号 / 含导出占位串，均视为保留原密钥 */
-function isMaskedSecret(v: unknown): boolean {
-  if (typeof v !== 'string') return false;
-  const t = v.trim();
-  return t === '' || /^\*+$/.test(t) || t.includes(PAYMENT_SECRET_MASK);
-}
+import {
+  PAYMENT_APP_CODE,
+  PAYMENT_JSON_VERSION,
+  PaymentChannelConfigService,
+  type ChannelPatch,
+} from '../payment/payment-channel-config.service';
 
 /**
  * 管理员后台接口（全局前缀 api 之下，即 /api/admin/*）。
  * 类级 AdminGuard 全覆盖：除登录公开外，每个接口必须显式标注权限，
  * 未标注默认 403（见 admin.guard.ts）。
+ *
+ * 支付渠道配置维护在专用表 payment_channel_configs（app_code=metadream，
+ * 见 PaymentChannelConfigService）；本控制器只做鉴权/审计/入参形状，
+ * 渠道读写与 JSON 同步契约都在该服务。通用项仍走配置中心。
  */
 @Controller('admin')
 @UseGuards(AdminGuard)
@@ -55,6 +36,7 @@ export class AdminController {
   constructor(
     private readonly adminService: AdminService,
     private readonly config: DynamicConfigService,
+    private readonly paymentChannels: PaymentChannelConfigService,
   ) {}
 
   /**
@@ -127,7 +109,11 @@ export class AdminController {
     return this.config.listForAdmin();
   }
 
-  /** 写一项配置，body {value, reason}；key 含点分命名空间，路由 param 原样传入 */
+  /**
+   * 写一项配置，body {value, reason}；key 含点分命名空间，路由 param 原样传入。
+   * 渠道键 payment.wechat.* / payment.alipay.* 已迁专用表：旧入口保存改写表，
+   * 避免配置中心页与支付页双写分叉（旧键仅作双读回落，不再写入）。
+   */
   @RequirePermission('config:write')
   @Put('configs/:key')
   setConfig(
@@ -137,7 +123,9 @@ export class AdminController {
   ) {
     if (!body || !('value' in body)) throw new BadRequestException('缺少 value');
     const admin = req.admin as AdminInfo;
-    const result = this.config.set(key, body.value, admin.username, body.reason ?? '');
+    const result = /^payment\.(wechat|alipay)\./.test(key)
+      ? this.paymentChannels.setByConfigKey(key, body.value, admin.username)
+      : this.config.set(key, body.value, admin.username, body.reason ?? '');
     // result.value 对敏感项已是掩码，可安全进审计
     this.adminService.audit(admin.id, 'config:update', key, {
       reason: body.reason ?? '',
@@ -171,164 +159,121 @@ export class AdminController {
     return { ok: true, ...result };
   }
 
-  /* ----------------- 支付配置 JSON 导入 / 导出（/payment 专页） ----------------- */
+  /* ------- 支付渠道专用表（通用渠道维护，channel_type 自由填写） ------- */
 
-  /** payment.* schema → JSON 路径：channels.wechat/alipay.<字段> 与 general.<字段> */
-  private paymentJsonPath(schema: ConfigSchemaItem): { section: string; channel?: string; field: string } {
-    if (schema.component === 'payment') {
-      return { section: 'general', field: schema.key.slice('payment.'.length) };
-    }
-    const channel = schema.component.slice('payment.'.length);
-    return { section: 'channels', channel, field: schema.key.slice(`payment.${channel}.`.length) };
+  /** 渠道列表：元信息 + config 脱敏 + adapter_supported/缺项提示 */
+  @RequirePermission('config:read')
+  @Get('payment/channels')
+  listPaymentChannels() {
+    return { ok: true, app_code: PAYMENT_APP_CODE, channels: this.paymentChannels.listForAdmin() };
   }
 
-  private paymentSchemas(): ConfigSchemaItem[] {
-    return CONFIG_SCHEMAS.filter((s) => s.component === 'payment' || s.component.startsWith('payment.'));
+  private channelPatch(body: any): ChannelPatch {
+    return {
+      values: body?.values,
+      config: body?.config,
+      status: body?.status,
+      sort_order: body?.sort_order,
+      name: body?.name,
+      description: body?.description,
+      checkout_kind: body?.checkout_kind,
+      extra: body?.extra,
+    };
   }
 
-  /** 导出当前支付配置：非密钥回生效值，密钥一律掩码占位（未配置为空串），绝不明文 */
+  private requireReason(body: any): string {
+    const reason = String(body?.reason ?? '').trim();
+    if (!reason) throw new BadRequestException('修改原因必填（将记入审计）');
+    return reason;
+  }
+
+  /** 新增渠道，body {channel_type, name, description, checkout_kind, status, sort_order, config, extra, reason} */
+  @RequirePermission('config:write')
+  @Post('payment/channels')
+  createPaymentChannel(@Req() req: any, @Body() body: any) {
+    const reason = this.requireReason(body);
+    const admin = req.admin as AdminInfo;
+    const result = this.paymentChannels.createChannel(
+      { ...this.channelPatch(body), channel_type: body?.channel_type },
+      admin.username,
+    );
+    this.adminService.audit(admin.id, 'payment:channel-create', result.channel_type, {
+      reason, changed: result.changed, status: result.status, sort_order: result.sort_order,
+    });
+    return { ok: true, ...result };
+  }
+
+  /** 保存渠道（config 全量替换或 values 合并），审计只记变更字段名 */
+  @RequirePermission('config:write')
+  @Put('payment/channels/:channel')
+  updatePaymentChannel(
+    @Req() req: any,
+    @Param('channel') channel: string,
+    @Body() body: any,
+  ) {
+    const reason = this.requireReason(body);
+    const admin = req.admin as AdminInfo;
+    const result = this.paymentChannels.updateChannel(
+      channel, this.channelPatch(body), admin.username,
+    );
+    this.adminService.audit(admin.id, 'payment:channel-update', channel, {
+      reason, changed: result.changed, status: result.status, sort_order: result.sort_order,
+    });
+    return { ok: true, ...result };
+  }
+
+  /** 删除渠道，body {reason} */
+  @RequirePermission('config:write')
+  @Post('payment/channels/:channel/delete')
+  deletePaymentChannel(
+    @Req() req: any,
+    @Param('channel') channel: string,
+    @Body() body: any,
+  ) {
+    const reason = this.requireReason(body);
+    const admin = req.admin as AdminInfo;
+    const result = this.paymentChannels.deleteChannel(channel);
+    this.adminService.audit(admin.id, 'payment:channel-delete', channel, { reason });
+    return { ok: true, ...result };
+  }
+
+  /* ------- 支付配置 JSON 导入 / 导出（通用 channels map，兼容旧结构） ------- */
+
+  /** 导出：{version,app_code,channels:{<任意channel_type>:{…}},general}，密钥掩码 */
   @RequirePermission('config:read')
   @Get('payment/config-json')
   exportPaymentConfigJson(@Req() req: any) {
     const admin = req.admin as AdminInfo;
-    const channels: Record<string, Record<string, unknown>> = { wechat: {}, alipay: {} };
-    const general: Record<string, unknown> = {};
-    for (const schema of this.paymentSchemas()) {
-      const snap = this.config.snapshot(schema.key);
-      const value = schema.secret ? (snap.configured ? PAYMENT_SECRET_MASK : '') : snap.value;
-      const p = this.paymentJsonPath(schema);
-      if (p.section === 'general') general[p.field] = value;
-      else (channels[p.channel!] ??= {})[p.field] = value;
-    }
+    const data = this.paymentChannels.exportJson();
     this.adminService.audit(admin.id, 'payment:config-json-export', 'payment', {
       app_code: PAYMENT_APP_CODE,
       version: PAYMENT_JSON_VERSION,
     });
-    return {
-      ok: true,
-      data: { version: PAYMENT_JSON_VERSION, app_code: PAYMENT_APP_CODE, channels, general },
-    };
+    return { ok: true, data };
   }
 
-  /**
-   * 导入白名单校验（后端再校验，不信任前端）：
-   * 顶层只认 version/app_code/channels/general；渠道与字段只认 payment.* schema，
-   * 未知键全部收集后明示拒绝；类型经 DynamicConfigService.parseValue 规范化；
-   * 密钥掩码/空串 → keep（保留原密钥），非掩码 → update（值只留后端内部）。
-   */
-  private parsePaymentConfigJson(data: unknown): PaymentJsonEntry[] {
-    if (!isPlainObject(data)) throw new BadRequestException('导入内容必须是 JSON 对象');
-    const unknown: string[] = [];
-    for (const k of Object.keys(data)) {
-      if (!['version', 'app_code', 'channels', 'general'].includes(k)) unknown.push(k);
-    }
-    if (data.version !== PAYMENT_JSON_VERSION) {
-      throw new BadRequestException(`version 必须是 ${PAYMENT_JSON_VERSION}，收到：${JSON.stringify(data.version ?? null)}`);
-    }
-    if (data.app_code !== PAYMENT_APP_CODE) {
-      throw new BadRequestException(`app_code 必须是 ${PAYMENT_APP_CODE}，收到：${JSON.stringify(data.app_code ?? null)}（疑似其他项目的配置文件，已拒绝）`);
-    }
-    if (data.channels !== undefined && !isPlainObject(data.channels)) {
-      throw new BadRequestException('channels 必须是对象');
-    }
-    if (data.general !== undefined && !isPlainObject(data.general)) {
-      throw new BadRequestException('general 必须是对象');
-    }
-
-    const byPath = new Map<string, ConfigSchemaItem>();
-    for (const schema of this.paymentSchemas()) {
-      const p = this.paymentJsonPath(schema);
-      byPath.set(p.section === 'general' ? `general.${p.field}` : `channels.${p.channel}.${p.field}`, schema);
-    }
-
-    const entries: PaymentJsonEntry[] = [];
-    const collect = (sectionObj: Record<string, unknown>, prefix: string) => {
-      for (const [field, raw] of Object.entries(sectionObj)) {
-        const path = `${prefix}.${field}`;
-        const schema = byPath.get(path);
-        if (!schema) {
-          unknown.push(path);
-          continue;
-        }
-        const snap = this.config.snapshot(schema.key);
-        if (schema.secret) {
-          if (isMaskedSecret(raw)) {
-            entries.push({
-              key: schema.key, label: schema.label, secret: true, action: 'keep',
-              current: snap.configured ? '已配置（掩码）' : '未配置', next: '保留原密钥',
-            });
-          } else {
-            if (typeof raw !== 'string') throw new BadRequestException(`${path}（${schema.label}）必须是字符串`);
-            entries.push({
-              key: schema.key, label: schema.label, secret: true, action: 'update',
-              current: snap.configured ? '已配置（掩码）' : '未配置', next: '将更新密钥',
-              value: this.config.parseValue(schema.key, raw),
-            });
-          }
-        } else {
-          const parsed = this.config.parseValue(schema.key, raw);
-          entries.push({
-            key: schema.key, label: schema.label, secret: false,
-            action: parsed === snap.value ? 'unchanged' : 'update',
-            current: snap.value, next: parsed, value: parsed,
-          });
-        }
-      }
-    };
-
-    const channels = (data.channels ?? {}) as Record<string, unknown>;
-    for (const [channel, obj] of Object.entries(channels)) {
-      if (!['wechat', 'alipay'].includes(channel)) {
-        unknown.push(`channels.${channel}`);
-        continue;
-      }
-      if (!isPlainObject(obj)) throw new BadRequestException(`channels.${channel} 必须是对象`);
-      collect(obj, `channels.${channel}`);
-    }
-    if (isPlainObject(data.general)) collect(data.general, 'general');
-
-    if (unknown.length) {
-      throw new BadRequestException(`存在未知键，已拒绝导入：${unknown.join('、')}`);
-    }
-    if (!entries.length) throw new BadRequestException('导入内容没有任何支付配置项');
-    return entries;
-  }
-
-  private paymentJsonSummary(entries: PaymentJsonEntry[]) {
-    return {
-      update: entries.filter((e) => e.action === 'update').length,
-      keep: entries.filter((e) => e.action === 'keep').length,
-      unchanged: entries.filter((e) => e.action === 'unchanged').length,
-    };
-  }
-
-  /** 导入预览 diff：密钥只显示将更新/保留，绝不回值 */
+  /** 导入预览 diff：白名单/app_code 防串在服务层校验，密钥只显示将更新/保留 */
   @RequirePermission('config:write')
   @Post('payment/config-json/preview')
   previewPaymentConfigJson(@Body() body: { data?: unknown }) {
-    const entries = this.parsePaymentConfigJson(body?.data);
+    const entries = this.paymentChannels.parseImport(body?.data);
     return {
       ok: true,
-      summary: this.paymentJsonSummary(entries),
-      entries: entries.map(({ value: _value, ...rest }) => rest),
+      summary: this.paymentChannels.importSummary(entries),
+      entries: entries.map(({ value: _value, channel: _channel, field: _field, ...rest }) => rest),
     };
   }
 
-  /** 确认导入：全量校验通过后逐项走配置中心 set（加密/脱敏/版本/热生效），审计只记键与动作 */
+  /** 确认导入：渠道项写专用表、general 写配置中心，审计只记键与动作 */
   @RequirePermission('config:write')
   @Post('payment/config-json/import')
   importPaymentConfigJson(@Req() req: any, @Body() body: { data?: unknown; reason?: string }) {
     const reason = String(body?.reason ?? '').trim();
     if (!reason) throw new BadRequestException('导入原因必填（将记入审计）');
     const admin = req.admin as AdminInfo;
-    const entries = this.parsePaymentConfigJson(body?.data);
-    const applied: string[] = [];
-    for (const e of entries) {
-      if (e.action !== 'update') continue;
-      this.config.set(e.key, e.value, admin.username, reason);
-      applied.push(e.key);
-    }
-    const summary = this.paymentJsonSummary(entries);
+    const entries = this.paymentChannels.parseImport(body?.data);
+    const applied = this.paymentChannels.applyImport(entries, admin.username, reason);
+    const summary = this.paymentChannels.importSummary(entries);
     this.adminService.audit(admin.id, 'payment:config-json-import', 'payment', {
       reason,
       applied,
