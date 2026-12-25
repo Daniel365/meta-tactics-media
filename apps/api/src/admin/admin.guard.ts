@@ -7,7 +7,8 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { ADMIN_COOKIE, AdminService, type AdminInfo } from './admin.service';
+import { AdminService, type AdminInfo } from './admin.service';
+import { sessionCandidates } from '../common/session-cookie';
 
 export const ADMIN_PERMISSION_KEY = 'admin:permission';
 export const ADMIN_PUBLIC_KEY = 'admin:public';
@@ -24,7 +25,7 @@ export const RequirePermission = (permission?: string) =>
 export const AdminPublic = () => SetMetadata(ADMIN_PUBLIC_KEY, true);
 
 /**
- * 管理员守卫：cookie admin_sid → 会话 → 权限点。
+ * 管理员守卫：cookie metadream_admin_sid（旧名 admin_sid 仅 DB 有效才认并迁移）→ 会话 → 权限点。
  * - 无 cookie / 会话无效：401
  * - must_change_password（初始密码未改）：仅放行改密与 me，其余 403
  * - 有权限标注：校验权限点（含 * 与 orders:* 通配）；无标注默认 403
@@ -47,8 +48,8 @@ export class AdminGuard implements CanActivate {
     ]);
     if (isPublic) return true;
 
-    const sid = req?.cookies?.[ADMIN_COOKIE] ?? this.cookieFromHeader(req);
-    const admin: AdminInfo | null = this.adminService.resolveSession(sid);
+    const res = ctx.switchToHttp().getResponse();
+    const admin: AdminInfo | null = this.adminService.resolveSession(sessionCandidates(req, 'admin'), res);
     if (!admin) throw new UnauthorizedException('未登录或会话已过期');
     req.admin = admin;
 
@@ -75,13 +76,4 @@ export class AdminGuard implements CanActivate {
     return true;
   }
 
-  /** cookie-parser 未挂时从原始头兜底解析 admin_sid */
-  private cookieFromHeader(req: any): string | undefined {
-    const header = String(req?.headers?.cookie ?? '');
-    for (const part of header.split(';')) {
-      const [name, ...rest] = part.trim().split('=');
-      if (name === ADMIN_COOKIE) return decodeURIComponent(rest.join('='));
-    }
-    return undefined;
-  }
 }

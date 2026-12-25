@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Optional, Param, Post, Put, Query, Req, Res } from '@nestjs/common';
-import { ADMIN_COOKIE, AdminService } from '../admin/admin.service';
+import { AdminService } from '../admin/admin.service';
+import { sessionCandidates } from '../common/session-cookie';
 import type { Response } from 'express';
 import { DigitalHumanService } from './digital-human.service';
 
@@ -20,15 +21,7 @@ export class DigitalHumanController {
   /** 全局（workspace_id=''）条目仅管理员可改删；普通用户请求 403 */
   private assertGlobalWritable(req: any, workspaceId: string) {
     if (workspaceId) return;
-    const header = String(req?.headers?.cookie ?? '');
-    let sid: string | undefined = req?.cookies?.[ADMIN_COOKIE];
-    if (!sid) {
-      for (const part of header.split(';')) {
-        const [name, ...rest] = part.trim().split('=');
-        if (name === ADMIN_COOKIE) sid = decodeURIComponent(rest.join('='));
-      }
-    }
-    const admin = this.adminSvc?.resolveSession(sid);
+    const admin = this.adminSvc?.resolveSession(sessionCandidates(req, 'admin'));
     if (!admin || !this.adminSvc?.hasPermission(admin.id, 'system:write')) {
       throw new ForbiddenException('平台数字人仅管理员可维护');
     }

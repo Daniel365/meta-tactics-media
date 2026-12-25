@@ -7,6 +7,7 @@ import { StorageService } from '../storage/storage.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { DomainEventsService } from '../common/domain-events';
 import { isMember } from '../common/pricing';
+import { sessionCandidates } from '../common/session-cookie';
 import { WritingService } from '../writing/writing.service';
 import { CoverService } from '../cover/cover.service';
 import { ProductionService } from '../production/production.service';
@@ -27,7 +28,7 @@ import {
 
 /**
  * AI 助手 P0 内核（用户陪跑/一步到位 + 管理只读/退分闭环，两套隔离、底层共用）。
- * - 身份只认 sid/admin_sid 真实会话，请求体 userId 一律忽略；
+ * - 身份只认 metadream_sid/metadream_admin_sid 真实会话（旧名仅 DB 有效才认），请求体 userId 一律忽略；
  * - run/step/confirmation/artifact/event 落库，断线重连拉快照+按 seq 补事件；
  * - 整单计划后端重算报价，预算一次批准，超预算暂停；确认卡 CAS 先到先得；
  * - 陪跑真生成：确认写步骤后真正调用现有业务服务（选题采集/成稿/成片/封面/
@@ -150,18 +151,10 @@ export class AssistantService implements OnModuleInit {
 
   /* ---------------- 身份（真实 principal，surface 隔离） ---------------- */
 
-  principalFromReq(surface: AssistantSurface, req: any): AssistantPrincipal {
-    const cookieName = surface === 'user' ? 'sid' : 'admin_sid';
-    let sid = req?.cookies?.[cookieName];
-    if (!sid) {
-      for (const part of String(req?.headers?.cookie ?? '').split(';')) {
-        const [name, ...rest] = part.trim().split('=');
-        if (name === cookieName) { try { sid = decodeURIComponent(rest.join('=')); } catch { sid = rest.join('='); } }
-      }
-    }
+  principalFromReq(surface: AssistantSurface, req: any, res?: any): AssistantPrincipal {
     const p = surface === 'user'
-      ? this.realtime.resolveUserSession(sid)
-      : this.realtime.resolveAdminSession(sid);
+      ? this.realtime.resolveUserSession(sessionCandidates(req, 'user'), res)
+      : this.realtime.resolveAdminSession(sessionCandidates(req, 'admin'), res);
     if (!p) throw new UnauthorizedException('请先登录');
     if (p.mustChangePassword) throw new ForbiddenException('首次登录必须先修改初始密码');
     return { surface, id: p.id };

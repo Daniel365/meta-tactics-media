@@ -347,7 +347,7 @@ score = 0.35*normalize(plays) + 0.25*normalize(fans_delta) + 0.20*normalize(like
 ### 3.7 安全与校验
 
 - 全部写接口用 `class-validator` DTO；文本字段 `@MaxLength`（对应线上：改稿要求 8000、案例替换 4000、规避词 2500、长文要求 3000、封面文案 16000、画面重点 160）。
-- 会话：HttpOnly cookie `sid`，`SameSite=Lax`；写操作校验 `X-CSRF-Token`（开发期可关）。
+- 会话：HttpOnly cookie `metadream_sid`（旧名 `sid` 与网关同名会互顶，仅 DB 有效时兼容接受并迁移补写新名），`SameSite=Lax`，30 天滑动续期；管理员 cookie `metadream_admin_sid`（配置时长，默认 12h，同样滑动续期）。写操作校验 `X-CSRF-Token`（开发期可关）。
 - 返佣绑定：同一 user 只能被绑定一次、不能绑自己、不能绑已被他人绑定的账号。
 - 金额一律整数分（`*_fen`），展示层 `/100` 格式化。
 

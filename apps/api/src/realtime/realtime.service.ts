@@ -3,11 +3,16 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { DomainEventsService } from '../common/domain-events';
+import {
+  DEFAULT_ADMIN_SESSION_HOURS, USER_SESSION_TTL_MS, normalizeSessionCandidates,
+  sessionCandidates, sessionRenewal, writeSessionCookie, type SessionInput,
+} from '../common/session-cookie';
 
 /**
  * Socket.IO 实时层（3101 唯一投递通道，见《元弈-Socket.IO登录态与定时器收拢技术实现文档》）。
  *
- * - namespace /user（cookie sid）与 /admin（cookie admin_sid）强绑定主体，
+ * - namespace /user（cookie metadream_sid）与 /admin（cookie metadream_admin_sid）强绑定主体，
+ *   旧名 sid/admin_sid 仅 DB 有效才认（与网关同名互顶的兼容迁移，见 common/session-cookie），
  *   握手与 HTTP 共用同一套 DB 会话校验（过期/禁用/must_change_password），
  *   无有效会话直接拒绝，绝不降级 guest；跨 namespace 用错 cookie 同样拒绝。
  * - /ticket 是唯一匿名通道：只许 watch 一次性扫码票据房间，票据短 TTL、
@@ -30,6 +35,8 @@ export interface Principal {
   sessionId: string;
   expiresAt: string;
   mustChangePassword?: boolean;
+  /** 会话来自旧名 cookie（待 HTTP 响应补写新名迁移） */
+  legacyCookie?: boolean;
 }
 
 export interface SchedulerTaskDef {
@@ -56,17 +63,6 @@ interface ConnInfo {
 
 const now = () => new Date().toISOString();
 const uid = () => randomUUID().replace(/-/g, '');
-
-function parseCookies(header: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of String(header ?? '').split(';')) {
-    const [name, ...rest] = part.trim().split('=');
-    if (name) {
-      try { out[name] = decodeURIComponent(rest.join('=')); } catch { out[name] = rest.join('='); }
-    }
-  }
-  return out;
-}
 
 @Injectable()
 export class RealtimeService implements OnModuleInit, OnModuleDestroy {
@@ -186,44 +182,76 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
 
   /* ------------------------------ 会话校验（与 HTTP 同口径） ------------------------------ */
 
-  /** 用户会话：sessions 表 + users 未禁用/未删除（同 AuthService.realUserId） */
-  resolveUserSession(sid?: string): Principal | null {
-    if (!sid || !this.dbReady) return null;
-    const row = this.db.get<{ user_id: string; expires_at: string }>(
-      'SELECT user_id,expires_at FROM sessions WHERE sid = ?', sid,
-    );
-    if (!row) return null;
-    if (row.expires_at && row.expires_at <= now()) {
-      this.db.run('DELETE FROM sessions WHERE sid = ?', sid);
-      return null;
+  /**
+   * 用户会话：sessions 表 + users 未禁用/未删除（同 AuthService.realUserId）。
+   * 候选新名优先、旧名仅 DB 有效才认；滑动续期剩余不足 30 天一半时延 DB，
+   * 有 res 时补写新名 cookie（Socket 握手无 res，至少延 DB）。
+   */
+  resolveUserSession(sid?: SessionInput, res?: any): Principal | null {
+    if (!this.dbReady) return null;
+    for (const candidate of normalizeSessionCandidates(sid, 'user')) {
+      const row = this.db.get<{ user_id: string; expires_at: string }>(
+        'SELECT user_id,expires_at FROM sessions WHERE sid = ?', candidate.value,
+      );
+      if (!row) continue;
+      if (row.expires_at && row.expires_at <= now()) {
+        this.db.run('DELETE FROM sessions WHERE sid = ?', candidate.value);
+        continue;
+      }
+      const user = this.db.get(
+        "SELECT id FROM users WHERE id = ? AND COALESCE(status,'active') NOT IN ('disabled','deleted')",
+        row.user_id,
+      );
+      if (!user) continue;
+      const renewal = sessionRenewal(row.expires_at, USER_SESSION_TTL_MS);
+      if (renewal.renew) {
+        this.db.run('UPDATE sessions SET expires_at = ? WHERE sid = ?', renewal.expiresAt, candidate.value);
+      }
+      if (res && (candidate.legacy || renewal.renew)) {
+        writeSessionCookie(res, 'user', candidate.value, USER_SESSION_TTL_MS);
+      }
+      return {
+        kind: 'user', id: row.user_id, sessionId: candidate.value,
+        expiresAt: renewal.expiresAt, legacyCookie: candidate.legacy,
+      };
     }
-    const user = this.db.get(
-      "SELECT id FROM users WHERE id = ? AND COALESCE(status,'active') NOT IN ('disabled','deleted')",
-      row.user_id,
-    );
-    if (!user) return null;
-    return { kind: 'user', id: row.user_id, sessionId: sid, expiresAt: row.expires_at };
+    return null;
   }
 
-  /** 管理员会话：admin_sessions + admin_users active（同 AdminService.resolveSession） */
-  resolveAdminSession(sid?: string): Principal | null {
-    if (!sid || !this.dbReady) return null;
-    const session = this.db.get<{ admin_id: string; expires_at: string }>(
-      'SELECT admin_id,expires_at FROM admin_sessions WHERE sid = ?', sid,
-    );
-    if (!session) return null;
-    if (session.expires_at && session.expires_at <= now()) {
-      this.db.run('DELETE FROM admin_sessions WHERE sid = ?', sid);
-      return null;
+  /**
+   * 管理员会话：admin_sessions + admin_users active（同 AdminService.resolveSession）。
+   * 候选新名优先、旧名仅 DB 有效才认；滑动续期剩余不足配置时长（默认 12h）
+   * 一半时延 DB，有 res 时补写新名 cookie（Socket 握手无 res，至少延 DB）。
+   */
+  resolveAdminSession(sid?: SessionInput, res?: any): Principal | null {
+    if (!this.dbReady) return null;
+    const ttlMs = this.cfgNumber('security.admin_session_hours', DEFAULT_ADMIN_SESSION_HOURS) * 3600 * 1000;
+    for (const candidate of normalizeSessionCandidates(sid, 'admin')) {
+      const session = this.db.get<{ admin_id: string; expires_at: string }>(
+        'SELECT admin_id,expires_at FROM admin_sessions WHERE sid = ?', candidate.value,
+      );
+      if (!session) continue;
+      if (session.expires_at && session.expires_at <= now()) {
+        this.db.run('DELETE FROM admin_sessions WHERE sid = ?', candidate.value);
+        continue;
+      }
+      const row = this.db.get<{ id: string; status: string; must_change_password: number }>(
+        'SELECT id,status,must_change_password FROM admin_users WHERE id = ?', session.admin_id,
+      );
+      if (!row || row.status !== 'active') continue;
+      const renewal = sessionRenewal(session.expires_at, ttlMs);
+      if (renewal.renew) {
+        this.db.run('UPDATE admin_sessions SET expires_at = ? WHERE sid = ?', renewal.expiresAt, candidate.value);
+      }
+      if (res && (candidate.legacy || renewal.renew)) {
+        writeSessionCookie(res, 'admin', candidate.value, ttlMs);
+      }
+      return {
+        kind: 'admin', id: row.id, sessionId: candidate.value, expiresAt: renewal.expiresAt,
+        mustChangePassword: !!row.must_change_password, legacyCookie: candidate.legacy,
+      };
     }
-    const row = this.db.get<{ id: string; status: string; must_change_password: number }>(
-      'SELECT id,status,must_change_password FROM admin_users WHERE id = ?', session.admin_id,
-    );
-    if (!row || row.status !== 'active') return null;
-    return {
-      kind: 'admin', id: row.id, sessionId: sid, expiresAt: session.expires_at,
-      mustChangePassword: !!row.must_change_password,
-    };
+    return null;
   }
 
   /* ------------------------------ 挂载 Socket.IO ------------------------------ */
@@ -254,7 +282,7 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
     this.setupNamespace('user');
     this.setupNamespace('admin');
     this.setupTicketNamespace();
-    this.logger.log('socket.io 已挂载：/user(sid) /admin(admin_sid) /ticket(匿名票据)');
+    this.logger.log('socket.io 已挂载：/user(metadream_sid) /admin(metadream_admin_sid) /ticket(匿名票据)');
     return this.io;
   }
 
@@ -281,7 +309,6 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
 
   private setupNamespace(kind: PrincipalKind) {
     const nsp = this.io.of(`/${kind}`);
-    const cookieName = kind === 'user' ? 'sid' : 'admin_sid';
     nsp.use((socket: any, next: (err?: Error) => void) => {
       try {
         const headers = socket.handshake?.headers ?? {};
@@ -290,8 +317,10 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
         }
         const ip = String(socket.handshake?.address ?? '');
         if (!this.ipRateOk(ip)) return next(new Error('rate_limited'));
-        const sid = parseCookies(String(headers.cookie ?? ''))[cookieName];
-        const principal = kind === 'user' ? this.resolveUserSession(sid) : this.resolveAdminSession(sid);
+        // 握手无 res 可补写 cookie：新名优先、旧名 DB 有效才认，续期至少延 DB，
+        // 新名迁移靠后续 HTTP status/me/通知响应补写（不清旧名以免踢网关）。
+        const candidates = sessionCandidates(String(headers.cookie ?? ''), kind);
+        const principal = kind === 'user' ? this.resolveUserSession(candidates) : this.resolveAdminSession(candidates);
         if (!principal) return next(new Error('unauthorized'));
         if (principal.mustChangePassword) return next(new Error('must_change_password'));
         const limit = Math.floor(this.cfgNumber('realtime.max_connections_per_principal', 10));

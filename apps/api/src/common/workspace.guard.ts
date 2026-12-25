@@ -1,10 +1,11 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { AuthService } from '../auth/auth.service';
+import { sessionCandidates } from './session-cookie';
 
 /**
  * 工作台归属守卫（全局）。
- * 只管 /api/workspaces/:id 形式；按 cookie sid 解析真实用户，
+ * 只管 /api/workspaces/:id 形式；按 cookie metadream_sid 解析真实用户（旧名 sid 仅 DB 有效才认并迁移），
  * 未登录回落 DEMO_USER_ID，保证老演示流程照常可用。
  */
 @Injectable()
@@ -22,7 +23,8 @@ export class WorkspaceGuard implements CanActivate {
     const id = decodeURIComponent(m[1]);
     if (id === 'templates') return true;
 
-    const userId = this.auth.userIdForSid(req?.cookies?.sid);
+    const res = ctx.switchToHttp().getResponse();
+    const userId = this.auth.userIdForSid(sessionCandidates(req, 'user'), res);
     const owned = this.db.get(
       'SELECT 1 FROM members WHERE workspace_id = ? AND user_id = ? LIMIT 1',
       id,

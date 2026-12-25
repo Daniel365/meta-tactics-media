@@ -17,6 +17,7 @@ import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { AdminService, type AdminInfo } from '../admin/admin.service';
 import { requestJson } from '../common/net';
 import { DomainEventsService } from '../common/domain-events';
+import { USER_SESSION_TTL_MS, sessionCandidates, sessionRenewal } from '../common/session-cookie';
 import { RealtimeService } from '../realtime/realtime.service';
 
 const uid = () => randomUUID().replace(/-/g, '');
@@ -823,19 +824,23 @@ export class RiskService implements OnModuleInit, OnModuleDestroy {
     return normalizeIp(String(req?.ip ?? req?.socket?.remoteAddress ?? ''));
   }
 
-  /** sid cookie → 用户 id（禁用/删除视为无）；无会话回落工作台 owner 仅用于用量归属 */
+  /** metadream_sid cookie（旧名 sid 仅 DB 有效才认）→ 用户 id（禁用/删除视为无）；无会话回落工作台 owner 仅用于用量归属 */
   userIdForRequest(req: any, workspaceId: string): string {
     this.ensureTables();
-    const sid = req?.cookies?.sid ?? cookieFromHeader(req, 'sid');
-    if (sid) {
-      const session = this.db.get('SELECT user_id,expires_at FROM sessions WHERE sid=?', sid);
-      if (session && (!session.expires_at || session.expires_at > now())) {
-        const user = this.db.get(
-          "SELECT id FROM users WHERE id=? AND COALESCE(status,'active') NOT IN ('disabled','deleted')",
-          session.user_id,
-        );
-        if (user) return user.id;
+    for (const candidate of sessionCandidates(req, 'user')) {
+      const session = this.db.get('SELECT user_id,expires_at FROM sessions WHERE sid=?', candidate.value);
+      if (!session || (session.expires_at && session.expires_at <= now())) continue;
+      const user = this.db.get(
+        "SELECT id FROM users WHERE id=? AND COALESCE(status,'active') NOT IN ('disabled','deleted')",
+        session.user_id,
+      );
+      if (!user) continue;
+      // 无 res 路径：滑动续期至少延 DB（cookie 补写靠 status/me/通知响应）
+      const renewal = sessionRenewal(session.expires_at, USER_SESSION_TTL_MS);
+      if (renewal.renew) {
+        this.db.run('UPDATE sessions SET expires_at=? WHERE sid=?', renewal.expiresAt, candidate.value);
       }
+      return user.id;
     }
     if (workspaceId) {
       const ws = this.db.get('SELECT owner_id FROM workspaces WHERE id=?', workspaceId);
@@ -991,14 +996,6 @@ export function normalizeIp(ip: string): string {
   return v.slice(0, 64);
 }
 
-function cookieFromHeader(req: any, name: string): string | undefined {
-  const header = String(req?.headers?.cookie ?? '');
-  for (const part of header.split(';')) {
-    const [k, ...rest] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(rest.join('='));
-  }
-  return undefined;
-}
 
 /** 响应容错：数组 / {events} / {data} / {items} / 单条事件对象 */
 export function extractEvents(data: any): any[] {

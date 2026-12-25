@@ -34,7 +34,7 @@ async function login() {
   // 先落地到目标域再注入 cookie，否则 about:blank 上注入的 sid 在后续导航里不生效。
   await page.goto(WEB + '/today', { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.cdp('Network.enable');
-  await page.cdp('Network.setCookie', { name: 'sid', value: sid, url: WEB + '/', httpOnly: true });
+  await page.cdp('Network.setCookie', { name: 'metadream_sid', value: sid, url: WEB + '/', httpOnly: true });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(600);
 }

@@ -52,7 +52,7 @@ await run('S1-2', '点「管理全部技能 →」打开右侧抽屉（Sheet/dia
 
 // ---------- 需求3：平台统一目录 ----------
 await run('S3-1', '/compliance/meta 返回 7 大平台统一 key', async () => {
-  const r = await fetch(`${API}/api/compliance/meta`, { headers: { cookie: `sid=${sid}` } });
+  const r = await fetch(`${API}/api/compliance/meta`, { headers: { cookie: `metadream_sid=${sid}` } });
   const m = await r.json();
   const keys = (m.platforms || []).map((p) => p.key);
   const expect = ['douyin', 'xiaohongshu', 'wechat_channels', 'bilibili', 'kuaishou', 'weibo', 'zhihu'];
@@ -147,14 +147,14 @@ await run('S6-1', '/production?content=… 带参数进入，显示来源角标�
     body: JSON.stringify({ email: 'demo@metadream.local' }),
   });
   const { sid: s2 } = await r.json();
-  const ws = await (await fetch(`${API}/api/workspaces`, { headers: { cookie: `sid=${s2}` } })).json();
+  const ws = await (await fetch(`${API}/api/workspaces`, { headers: { cookie: `metadream_sid=${s2}` } })).json();
   const wid = (Array.isArray(ws) ? ws : ws.items || [])[0].id;
-  const list = await (await fetch(`${API}/api/workspaces/${wid}/contents`, { headers: { cookie: `sid=${s2}` } })).json();
+  const list = await (await fetch(`${API}/api/workspaces/${wid}/contents`, { headers: { cookie: `metadream_sid=${s2}` } })).json();
   const arr = Array.isArray(list) ? list : list.items || [];
   // 列表只返回 excerpt，body 在 detail 里；逐条找到有正文的稿件
   let c = null;
   for (const x of arr.slice(0, 20)) {
-    const d = await (await fetch(`${API}/api/workspaces/${wid}/contents/${x.id}`, { headers: { cookie: `sid=${s2}` } })).json();
+    const d = await (await fetch(`${API}/api/workspaces/${wid}/contents/${x.id}`, { headers: { cookie: `metadream_sid=${s2}` } })).json();
     if (((d.body || d.script || '') as string).length > 20) { c = d; break; }
   }
   if (!c?.id) throw new Error('demo workspace 无带正文的稿件可做 fixture');
@@ -180,7 +180,7 @@ await run('S4-1', '切换到小红书图文，格式 key 与后端归一一致�
 
 await run('S4-2', 'POST /repurpose 接受 xiaohongshu 且返回 job_id（异步）', async () => {
   const { sid: s3 } = await loginBody();
-  const h = { cookie: `sid=${s3}`, 'content-type': 'application/json' };
+  const h = { cookie: `metadream_sid=${s3}`, 'content-type': 'application/json' };
   const ws = await (await fetch(`${API}/api/workspaces`, { headers: h })).json();
   const wid = (Array.isArray(ws) ? ws : ws.items || [])[0].id;
   const list = await (await fetch(`${API}/api/workspaces/${wid}/contents`, { headers: h })).json();

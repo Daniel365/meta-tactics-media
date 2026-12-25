@@ -41,7 +41,7 @@ const lr = await fetch(`${API}/api/auth/login`, {
 const sid = (await lr.json()).sid;
 console.log('login sid:', !!sid);
 await page.cdp('Network.enable');
-await page.cdp('Network.setCookie', { name: 'sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
+await page.cdp('Network.setCookie', { name: 'metadream_sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
 
 await page.goto(WEB, { waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(1200);

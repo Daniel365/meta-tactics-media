@@ -28,18 +28,18 @@ const r = await fetch(`${API}/api/auth/login`, {
   body: JSON.stringify({ email: 'demo@metadream.local' }),
 });
 const { sid } = await r.json();
-const ws = (await (await fetch(`${API}/api/auth/me`, { headers: { cookie: `sid=${sid}` } })).json())?.workspace?.id ?? '';
+const ws = (await (await fetch(`${API}/api/auth/me`, { headers: { cookie: `metadream_sid=${sid}` } })).json())?.workspace?.id ?? '';
 
 // 先落一条作品解析记录，历史里才有两类记录可看
 await fetch(`${API}/api/resources/resolve`, {
-  method: 'POST', headers: { 'content-type': 'application/json', cookie: `sid=${sid}` },
+  method: 'POST', headers: { 'content-type': 'application/json', cookie: `metadream_sid=${sid}` },
   body: JSON.stringify({ url: VIDEO_URL, workspace_id: ws }),
 });
 
 const task = await taskSpace('resolve-mgmt-' + Date.now());
 const page = task.page('p1');
 await page.cdp('Network.enable');
-await page.cdp('Network.setCookie', { name: 'sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
+await page.cdp('Network.setCookie', { name: 'metadream_sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
 
 await page.goto(`${WEB}/resources`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 await page.waitForTimeout(4000);
@@ -92,7 +92,7 @@ ok('主页采集：结果带监控状态', /已加入监控|加入已监控账�
 ok('主页采集：如实说明作品不可取', /作品列表暂不可取|作品需签名通道/.test(prof.text));
 
 // ④b 对标账号 02 里能读到这个账号（共用同一份账号库）
-const monitors = await (await fetch(`${API}/api/workspaces/${ws}/benchmark/account-monitors`, { headers: { cookie: `sid=${sid}` } })).json();
+const monitors = await (await fetch(`${API}/api/workspaces/${ws}/benchmark/account-monitors`, { headers: { cookie: `metadream_sid=${sid}` } })).json();
 const hit = (monitors.items ?? []).find((a) => (a.name ?? '').includes('睡觉监督'));
 ok('对标账号 02：采集的账号出现在已监控列表', Boolean(hit), hit ? `${hit.name} · 粉丝 ${hit.followers} · ${hit.source_label}` : '未找到');
 ok('对标账号 02：粉丝数已回填', Number(hit?.followers) > 0, String(hit?.followers));

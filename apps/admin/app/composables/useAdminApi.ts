@@ -16,7 +16,7 @@ export interface ApiOptions {
 }
 
 /**
- * 统一 fetch 封装：全部走 {apiBase}/admin/*，credentials include 带 cookie admin_sid。
+ * 统一 fetch 封装：全部走 {apiBase}/admin/*，credentials include 带 cookie metadream_admin_sid。
  * 401 → 清登录态并跳 /login；403 → toast「无权限」；其余错误 toast 后端 message 并抛错。
  */
 export function useAdminApi() {

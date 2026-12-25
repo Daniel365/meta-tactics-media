@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS publish_accounts (
   avatar_url TEXT DEFAULT '',
   profile_url TEXT DEFAULT '',
   detect_source TEXT NOT NULL DEFAULT 'manual',  -- 'extension' | 'manual'
-  bound_by TEXT,                   -- auth.userIdForSid(req.cookies.sid)
+  bound_by TEXT,                   -- auth.userIdForSid(sessionCandidates(req, 'user'))
   created_at TEXT, updated_at TEXT,
   UNIQUE(workspace_id, platform)   -- P0：每工作台每平台一条；改绑 = UPSERT
 );

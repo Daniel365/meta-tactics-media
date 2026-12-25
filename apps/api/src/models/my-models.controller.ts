@@ -1,11 +1,12 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Req, UnauthorizedException } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from '../auth/auth.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { ModelsService } from './models.service';
 
 /**
  * 我的模型（用户端供应商卡）：BYOK 供应商 + 本地桥接卡 + 平台只读。
- * owner 一律服务端按 sid 推导，请求体里的 owner/workspace 忽略。
+ * owner 一律服务端按 metadream_sid 推导，请求体里的 owner/workspace 忽略。
  */
 @Controller('my/models')
 export class MyModelsController {
@@ -15,7 +16,7 @@ export class MyModelsController {
   ) {}
 
   private requireUser(req: Request): string {
-    const uid = this.auth.userIdForSid((req as any)?.cookies?.sid);
+    const uid = this.auth.userIdForSid(sessionCandidates(req, 'user'));
     if (!uid) throw new UnauthorizedException('请先登录后再管理我的模型');
     return uid;
   }

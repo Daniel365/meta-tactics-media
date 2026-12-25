@@ -25,7 +25,7 @@ const login = async () => {
   return b.sid;
 };
 const sid = await login();
-const H = { cookie: `sid=${sid}`, 'content-type': 'application/json' };
+const H = { cookie: `metadream_sid=${sid}`, 'content-type': 'application/json' };
 const jget = async (p) => (await fetch(`${API}${p}`, { headers: H })).json();
 const jreq = async (method, p, body) => {
   const r = await fetch(`${API}${p}`, { method, headers: H, body: body === undefined ? undefined : JSON.stringify(body) });

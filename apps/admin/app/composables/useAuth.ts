@@ -2,7 +2,7 @@ import type { AdminInfo, AdminMenu, AdminSetupStatus, MeResponse } from '~/types
 import { hasPermission } from '~/utils/nav'
 
 /**
- * 管理员登录态（与前台邮箱账号完全分离，cookie admin_sid）。
+ * 管理员登录态（与前台邮箱账号完全分离，cookie metadream_admin_sid）。
  * 状态存 useState，中间件与布局共用；fetchMe 只在未加载或 force 时请求。
  */
 export function useAuth() {

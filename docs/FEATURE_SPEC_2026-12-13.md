@@ -78,6 +78,6 @@ navigate('/sources')
 
 ## e2e 验收（ego lite）
 
-- 用 ego-browser skill 通过 `ego-browser` CLI 起 ego lite 真实浏览器会话，登录态用 `e2e/ego-harness.mjs`（`ensureLogin`）的 demo 账号 sid 注入。
+- 用 ego-browser skill 通过 `ego-browser` CLI 起 ego lite 真实浏览器会话，登录态用 `e2e/ego-harness.mjs`（`ensureLogin`）的 demo 账号 metadream_sid 注入。
 - 覆盖：雷达列数配置、来源卡 3 张 + 页内切换、素材库预览层封面、AI 助手层级、语音 PTT/tap、一句话成链。
 - 截图落 `shots/`，每步 `page.snapshot()` 断言关键文案/testid，失败项记录到报告。

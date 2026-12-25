@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Req } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { WorkspacesService } from './workspaces.service';
 
 @Controller('workspaces')
@@ -11,7 +12,7 @@ export class WorkspacesController {
 
   /** 当前登录用户的工作台；未登录回落 DEMO_USER_ID（演示模式） */
   private uid(req: any) {
-    return this.auth.userIdForSid(req?.cookies?.sid);
+    return this.auth.userIdForSid(sessionCandidates(req, 'user'));
   }
 
   @Get()

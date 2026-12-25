@@ -199,7 +199,7 @@ try {
   // 建用户并拿到会话
   r = await req('POST', '/auth/email/login', { email: userEmail, password: userOldPw });
   check('测试用户注册登录', r.status === 200 || r.status === 201);
-  const userCookie = (r.setCookie.match(/sid=[^;]+/) ?? [''])[0];
+  const userCookie = (r.setCookie.match(/metadream_sid=[^;]+/) ?? [''])[0];
   check('拿到用户会话 cookie', Boolean(userCookie));
 
   // 防枚举：存在 vs 不存在恒定响应，且只给存在者发信
@@ -291,7 +291,7 @@ try {
   check('管理员重置成功', r.status === 200 && r.data.ok === true);
   r = await req('POST', '/admin/auth/password/reset', { token: adminToken, new_password: `${adminNewPw}x`, confirm_password: `${adminNewPw}x` });
   check('管理员令牌重复使用拒绝', r.status === 400);
-  r = await req('GET', '/admin/auth/me', null, `admin_sid=${adminSid}`);
+  r = await req('GET', '/admin/auth/me', null, `metadream_admin_sid=${adminSid}`);
   check('管理员重置后旧会话被踢（me 401）', r.status === 401);
   r = await req('POST', '/admin/auth/login', { identifier: adminEmail, password: adminNewPw });
   check('管理员新密码登录成功且 must_change_password 已清',

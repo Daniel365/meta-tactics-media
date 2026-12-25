@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from '../auth/auth.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { PluginService } from './plugin.service';
 import { ModelsService } from '../models/models.service';
 
@@ -26,7 +27,7 @@ import { ModelsService } from '../models/models.service';
  *
  * 因此本控制器：
  * - 目录类（market/ui-slots/capabilities）开放读取；
- * - 涉及本机状态与个人接入开关的接口要求用户登录（sid），不再要求管理员；
+ * - 涉及本机状态与个人接入开关的接口要求用户登录（metadream_sid），不再要求管理员；
  * - 旧的服务端代装接口（install-github/upgrade/uninstall/rescan/引擎一键安装）
  *   一律 410 停用并指引自行安装，service 实现保留兼容但不再暴露。
  */
@@ -41,7 +42,7 @@ export class PluginController {
 
   /** 用户登录校验：插件是用户端生态，接入状态属于用户自己，不走管理员体系。 */
   private requireUser(req: Request): string {
-    const uid = this.auth.userIdForSid((req as any)?.cookies?.sid);
+    const uid = this.auth.userIdForSid(sessionCandidates(req, 'user'));
     if (!uid) throw new UnauthorizedException('请先登录后再使用插件中心');
     return uid;
   }

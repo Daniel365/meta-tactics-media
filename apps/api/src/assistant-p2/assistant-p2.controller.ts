@@ -6,7 +6,7 @@ import { AdminGuard, RequirePermission } from '../admin/admin.guard';
 /**
  * AI 助手 P2 用户端：/api/assistant/p2/*
  * 插件工具开放注册 / 批量量产 / 定时选题 / 语音图像理解 / trace。
- * 身份只认 sid（复用 P0 principalFromReq），后端定价与权限。
+ * 身份只认 metadream_sid（复用 P0 principalFromReq），后端定价与权限。
  */
 @Controller('assistant/p2')
 export class AssistantP2Controller {

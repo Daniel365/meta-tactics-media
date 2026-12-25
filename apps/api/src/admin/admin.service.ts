@@ -15,9 +15,14 @@ import { StorageService } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { setAllDisabledEngines } from '../plugins/local-engines';
 import { DomainEventsService } from '../common/domain-events';
+import {
+  ADMIN_COOKIE, clearSessionCookies, normalizeSessionCandidates, sessionRenewal,
+  writeSessionCookie, type SessionInput,
+} from '../common/session-cookie';
 
 const now = () => new Date().toISOString();
-export const ADMIN_COOKIE = 'admin_sid';
+/** 管理员 cookie 名 metadream_admin_sid（定义见 common/session-cookie） */
+export { ADMIN_COOKIE, LEGACY_ADMIN_COOKIE } from '../common/session-cookie';
 
 /**
  * 旧版种子默认密码（仅用于识别「仍是种子默认密码、尚未初始化」的存量库）。
@@ -244,7 +249,8 @@ function seedRoleMenus(): Record<string, string[]> {
 
 /**
  * 管理员体系骨架：账号 / 角色 / 菜单权限点 / 会话 / 审计。
- * 与 C 端用户（users 表）完全分离，cookie 用 admin_sid，与 C 端 sid 互不干扰。
+ * 与 C 端用户（users 表）完全分离，cookie 用 metadream_admin_sid，与 C 端 metadream_sid
+ * 互不干扰（旧名 admin_sid/sid 与网关同名会互顶，见 common/session-cookie）。
  * 惰性建表 + 种子，模式与 DynamicConfigService / 旧 ConfigService 一致。
  */
 @Injectable()
@@ -743,22 +749,44 @@ export class AdminService implements OnModuleInit {
     }
   }
 
-  /** 按 sid 解析管理员（供 AdminGuard / me 复用）；无效或过期返回 null 并清掉过期会话 */
-  resolveSession(sid?: string): AdminInfo | null {
-    if (!sid || !this.dbReady) return null;
+  /**
+   * 按候选顺序解析管理员（供 AdminGuard / me 复用）：新名 metadream_admin_sid
+   * 优先，旧名 admin_sid 仅 DB 有效才认（网关值查不到本仓会话）。
+   * 滑动续期：剩余不足配置时长（默认 12h）一半时延 DB expires_at，有 res 时
+   * 补写新名 cookie（旧名迁移同理，不清旧名以免踢网关）。过期会话顺手清掉。
+   */
+  resolveSessionDetail(sid?: SessionInput, res?: any): { admin: AdminInfo; sid: string; legacy: boolean; expiresAt: string } | null {
+    if (!this.dbReady) return null;
+    const candidates = normalizeSessionCandidates(sid, 'admin');
+    if (!candidates.length) return null;
     this.ensureReady();
-    const session = this.db.get<{ admin_id: string; expires_at: string }>(
-      'SELECT admin_id,expires_at FROM admin_sessions WHERE sid = ?',
-      sid,
-    );
-    if (!session) return null;
-    if (session.expires_at && session.expires_at <= now()) {
-      this.db.run('DELETE FROM admin_sessions WHERE sid = ?', sid);
-      return null;
+    const ttlMs = this.sessionHours() * 3600 * 1000;
+    for (const candidate of candidates) {
+      const session = this.db.get<{ admin_id: string; expires_at: string }>(
+        'SELECT admin_id,expires_at FROM admin_sessions WHERE sid = ?',
+        candidate.value,
+      );
+      if (!session) continue;
+      if (session.expires_at && session.expires_at <= now()) {
+        this.db.run('DELETE FROM admin_sessions WHERE sid = ?', candidate.value);
+        continue;
+      }
+      const row = this.db.get<AdminRow>('SELECT * FROM admin_users WHERE id = ?', session.admin_id);
+      if (!row || row.status !== 'active') continue;
+      const renewal = sessionRenewal(session.expires_at, ttlMs);
+      if (renewal.renew) {
+        this.db.run('UPDATE admin_sessions SET expires_at = ? WHERE sid = ?', renewal.expiresAt, candidate.value);
+      }
+      if (res && (candidate.legacy || renewal.renew)) {
+        writeSessionCookie(res, 'admin', candidate.value, ttlMs);
+      }
+      return { admin: presentAdmin(row), sid: candidate.value, legacy: candidate.legacy, expiresAt: renewal.expiresAt };
     }
-    const row = this.db.get<AdminRow>('SELECT * FROM admin_users WHERE id = ?', session.admin_id);
-    if (!row || row.status !== 'active') return null;
-    return presentAdmin(row);
+    return null;
+  }
+
+  resolveSession(sid?: SessionInput, res?: any): AdminInfo | null {
+    return this.resolveSessionDetail(sid, res)?.admin ?? null;
   }
 
   /* ------------------------------ 账号 ------------------------------ */
@@ -804,20 +832,27 @@ export class AdminService implements OnModuleInit {
     return { ok: true, admin, permissions: this.permissionsFor(row.id) };
   }
 
-  logout(sid?: string, res?: any) {
-    const admin = this.resolveSession(sid);
-    if (sid && this.dbReady) {
+  logout(sid?: SessionInput, res?: any) {
+    const candidates = normalizeSessionCandidates(sid, 'admin');
+    const current = this.resolveSessionDetail(candidates);
+    if (this.dbReady && candidates.length) {
       this.ensureReady();
-      this.db.run('DELETE FROM admin_sessions WHERE sid = ?', sid);
+      // 候选中凡在本仓 DB 有会话行的都注销（防旧名里另一条有效会话登出后复活）；
+      // 网关 admin_sid 值查不到本仓会话，不受影响。
+      for (const candidate of candidates) {
+        if (!this.db.get('SELECT sid FROM admin_sessions WHERE sid = ?', candidate.value)) continue;
+        this.db.run('DELETE FROM admin_sessions WHERE sid = ?', candidate.value);
+        this.events?.emit('auth.session.revoked', { kind: 'admin', sessionId: candidate.value, reason: 'logout' });
+      }
     }
-    res?.clearCookie?.(ADMIN_COOKIE, { path: '/' });
-    if (sid) this.events?.emit('auth.session.revoked', { kind: 'admin', sessionId: sid, reason: 'logout' });
-    if (admin) this.audit(admin.id, 'admin:logout', admin.username, '');
+    // 只清新名 cookie；旧名仅当其值等于当前会话才清（否则可能是网关登录态）
+    clearSessionCookies(res, 'admin', candidates, current?.sid);
+    if (current) this.audit(current.admin.id, 'admin:logout', current.admin.username, '');
     return { ok: true };
   }
 
-  me(sid?: string) {
-    const admin = this.resolveSession(sid);
+  me(sid?: SessionInput, res?: any) {
+    const admin = this.resolveSession(sid, res);
     if (!admin) throw new UnauthorizedException('未登录或会话已过期');
     return {
       admin,
@@ -826,8 +861,9 @@ export class AdminService implements OnModuleInit {
     };
   }
 
-  changePassword(sid: string | undefined, oldPassword: string, newPassword: string) {
-    const admin = this.resolveSession(sid);
+  changePassword(sid: SessionInput, oldPassword: string, newPassword: string) {
+    const detail = this.resolveSessionDetail(sid);
+    const admin = detail?.admin;
     if (!admin) throw new UnauthorizedException('未登录或会话已过期');
     const next = String(newPassword ?? '');
     if (next.length < 8) throw new BadRequestException('新密码至少 8 位');
@@ -844,9 +880,9 @@ export class AdminService implements OnModuleInit {
         hashPassword(next), admin.id,
       );
       // 改密后踢掉其它会话，当前会话保留
-      this.db.run('DELETE FROM admin_sessions WHERE admin_id = ? AND sid != ?', admin.id, sid);
+      this.db.run('DELETE FROM admin_sessions WHERE admin_id = ? AND sid != ?', admin.id, detail!.sid);
     });
-    this.events?.emit('auth.session.revoked', { kind: 'admin', principalId: admin.id, exceptSessionId: sid, reason: 'password_changed' });
+    this.events?.emit('auth.session.revoked', { kind: 'admin', principalId: admin.id, exceptSessionId: detail!.sid, reason: 'password_changed' });
     this.audit(admin.id, 'admin:change_password', admin.username, '');
     return { ok: true, must_change_password: false };
   }

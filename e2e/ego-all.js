@@ -23,7 +23,7 @@ async function loginGoto(path = '') {
   sid = body.sid;
   ok(sid, 'demo 登录未拿到 sid');
   await page.cdp('Network.enable');
-  await page.cdp('Network.setCookie', { name: 'sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
+  await page.cdp('Network.setCookie', { name: 'metadream_sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
   // 注入假 SpeechRecognition，避免真点语音按钮触发全局麦克风权限弹窗（语音线已单独 6/6 验证）
   await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source: "window.SpeechRecognition=window.webkitSpeechRecognition=class{constructor(){this.lang='';this.continuous=false;this.interimResults=false}start(){}stop(){}abort(){}};" });
   await page.goto(`${WEB}/${path}`, { waitUntil: 'domcontentloaded' });

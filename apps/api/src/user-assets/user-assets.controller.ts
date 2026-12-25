@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { AdminGuard, RequirePermission } from '../admin/admin.guard';
 import { AI_LABEL, CONSENT_TEXT, CONSENT_TEXT_VERSION, UserAssetsService } from './user-assets.service';
 
@@ -17,8 +18,7 @@ export class UserAssetsController {
   ) {}
 
   private userId(req: any): string {
-    const sid = req?.cookies?.sid ?? cookieOf(req, 'sid');
-    return this.auth.requireUserId(sid);
+    return this.auth.requireUserId(sessionCandidates(req, 'user'));
   }
 
   @Get('user-assets/consent')
@@ -72,11 +72,3 @@ export class UserAssetsController {
   }
 }
 
-function cookieOf(req: any, name: string): string | undefined {
-  const header = String(req?.headers?.cookie ?? '');
-  for (const part of header.split(';')) {
-    const [k, ...rest] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(rest.join('='));
-  }
-  return undefined;
-}

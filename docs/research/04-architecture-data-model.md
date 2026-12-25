@@ -953,7 +953,7 @@ interface RouteResult { provider: string; reason: string; fallbacks: string[]; e
 
 ### 7.1 鉴权与权限模型
 
-- 身份：cookie `sid` → `AuthService.userIdForSid`（现有）。
+- 身份：cookie `metadream_sid`（旧名 `sid` 仅 DB 有效时兼容）→ `AuthService.userIdForSid`（现有）。
 - 工作台路由 `/api/workspaces/:id/voices/...` 由全局 `WorkspaceGuard` 校验 `members(workspace_id, user_id)`。
 - 用户指定偏好路由 `/api/voices`、`/api/avatars`、`/api/syntheses` 等无 `/workspaces/:id` 前缀：新增全局 `ResourceOwnerGuard`（或模块级守卫）：
   - 写/读具体资源时从 DB 查资源的 `workspace_id`，校验 `members` 存在；请求体/query 必带 `workspace_id` 的列表/创建接口校验 `members`。

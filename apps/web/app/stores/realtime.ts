@@ -3,7 +3,7 @@ import { io, type Socket } from 'socket.io-client';
 
 /**
  * 实时连接 store（Pinia 响应式状态，避开神泉非响应式快照缺陷）。
- * - cookie sid 鉴权（withCredentials），不带 token、不进 localStorage；
+ * - cookie metadream_sid 鉴权（withCredentials），不带 token、不进 localStorage；
  * - App 层 watch 登录态启停，登出/被踢断开；
  * - 重连无限次 1s→5s 退避+抖动；鉴权失败停重试并跳登录，网络错误继续重试；
  * - 重连成功触发补拉回调（进行中任务/未读/账号），事件经 typed emitter 分发，

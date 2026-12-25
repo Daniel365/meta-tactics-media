@@ -10,7 +10,8 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { AdminService, ADMIN_COOKIE, type AdminInfo } from './admin.service';
+import { AdminService, type AdminInfo } from './admin.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { AdminGuard, AdminPublic, RequirePermission } from './admin.guard';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 
@@ -50,7 +51,7 @@ export class AdminController {
     return this.adminService.initializeAdmin(req, body ?? {});
   }
 
-  /** 管理员登录：写 httpOnly cookie admin_sid */
+  /** 管理员登录：写 httpOnly cookie metadream_admin_sid */
   @AdminPublic()
   @Post('auth/login')
   login(
@@ -65,14 +66,14 @@ export class AdminController {
   @RequirePermission()
   @Post('auth/logout')
   logout(@Req() req: any, @Res({ passthrough: true }) res: any) {
-    return this.adminService.logout(req.cookies?.[ADMIN_COOKIE], res);
+    return this.adminService.logout(sessionCandidates(req, 'admin'), res);
   }
 
   /** 当前管理员 + 权限点 + 可见菜单（初始密码未改时也可访问，供前端引导改密） */
   @RequirePermission()
   @Get('auth/me')
-  me(@Req() req: any) {
-    return this.adminService.me(req.cookies?.[ADMIN_COOKIE]);
+  me(@Req() req: any, @Res({ passthrough: true }) res: any) {
+    return this.adminService.me(sessionCandidates(req, 'admin'), res);
   }
 
   @RequirePermission()
@@ -82,7 +83,7 @@ export class AdminController {
     @Body() body: { old_password?: string; new_password?: string; oldPassword?: string; newPassword?: string },
   ) {
     return this.adminService.changePassword(
-      req.cookies?.[ADMIN_COOKIE],
+      sessionCandidates(req, 'admin'),
       body?.old_password ?? body?.oldPassword ?? '',
       body?.new_password ?? body?.newPassword ?? '',
     );

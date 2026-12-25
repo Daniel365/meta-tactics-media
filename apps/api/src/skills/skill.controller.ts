@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Optional, Param, Post, Query, Req, UnauthorizedException, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
 import { AdminGuard, RequirePermission } from '../admin/admin.guard';
-import { ADMIN_COOKIE, AdminService } from '../admin/admin.service';
+import { AdminService } from '../admin/admin.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { SkillService } from './skill.service';
 import { SkillImportService } from './skill-import.service';
@@ -29,21 +30,12 @@ export class SkillController {
     @Optional() private readonly auth?: AuthService,
   ) {}
 
-  private sid(req: any): string {
-    if (req?.cookies?.sid) return req.cookies.sid;
-    for (const part of String(req?.headers?.cookie ?? '').split(';')) {
-      const [name, ...rest] = part.trim().split('=');
-      if (name === 'sid') return decodeURIComponent(rest.join('='));
-    }
-    return '';
-  }
-
   /** 校验登录用户对工作台的成员资格；claimed 为空取其默认工作台，未登录返回 '' */
   private verifiedWorkspace(req: any, claimed?: string): string {
-    const sid = this.sid(req);
-    if (!sid || !this.auth) return '';
+    const candidates = sessionCandidates(req, 'user');
+    if (!candidates.length || !this.auth) return '';
     try {
-      const me = this.auth.me(sid, claimed || undefined);
+      const me = this.auth.me(candidates, claimed || undefined);
       const wsId = me?.workspace?.id ?? '';
       if (claimed && wsId !== claimed) throw new ForbiddenException('只能访问本工作台的技能');
       return wsId;
@@ -59,17 +51,9 @@ export class SkillController {
     return ws;
   }
 
-  /** 当前请求是否为具备 skills:read 的管理员（cookie admin_sid） */
+  /** 当前请求是否为具备 skills:read 的管理员（cookie metadream_admin_sid，旧名仅 DB 有效才认） */
   private isSkillAdmin(req: any): boolean {
-    const header = String(req?.headers?.cookie ?? '');
-    let sid: string | undefined = req?.cookies?.[ADMIN_COOKIE];
-    if (!sid) {
-      for (const part of header.split(';')) {
-        const [name, ...rest] = part.trim().split('=');
-        if (name === ADMIN_COOKIE) sid = decodeURIComponent(rest.join('='));
-      }
-    }
-    const admin = this.adminSvc?.resolveSession(sid);
+    const admin = this.adminSvc?.resolveSession(sessionCandidates(req, 'admin'));
     return !!admin && !!this.adminSvc?.hasPermission(admin.id, 'skills:read');
   }
 

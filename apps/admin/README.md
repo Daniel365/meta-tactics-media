@@ -4,7 +4,7 @@
 仓库根 `pnpm-workspace.yaml` 的 `apps/*` 已自动包含本应用。
 
 - 端口：**3102**（前台 3100、后端 API 3101）
-- 接口：全部走同源 `/api/admin/*`，由 Nuxt 代理（nitro devProxy + routeRules）转发到 `http://localhost:3101`，管理员 cookie `admin_sid` 同源下发
+- 接口：全部走同源 `/api/admin/*`，由 Nuxt 代理（nitro devProxy + routeRules）转发到 `http://localhost:3101`，管理员 cookie `metadream_admin_sid` 同源下发
 - UI：Tailwind CSS v4 + 自研 shadcn/ui 风格组件（`app/components/ui/`：Button / Card / Table / Input / Badge / Dialog 等，基于 class-variance-authority + clsx + tailwind-merge，图标 lucide-vue-next）
 
 ## 启动

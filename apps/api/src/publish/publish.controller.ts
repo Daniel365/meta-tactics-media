@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from '../auth/auth.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { PublishService } from './publish.service';
 import { FingerprintService } from './fingerprint.service';
 
@@ -17,7 +18,7 @@ export class PublishController {
   ) {}
 
   private uid(req: Request) {
-    return this.auth.userIdForSid(req.cookies?.sid);
+    return this.auth.userIdForSid(sessionCandidates(req, 'user'));
   }
 
   @Get('meta')

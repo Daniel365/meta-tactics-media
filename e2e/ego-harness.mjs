@@ -293,7 +293,7 @@ export async function ensureLogin(page) {
   const sid = body.sid;
   if (!sid) throw new Error(`demo login 未拿到 sid: status=${r.status} body=${JSON.stringify(body)}`);
   await page.cdp('Network.enable');
-  await page.cdp('Network.setCookie', { name: 'sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
+  await page.cdp('Network.setCookie', { name: 'metadream_sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
   return sid;
 }
 

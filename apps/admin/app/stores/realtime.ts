@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { io, type Socket } from 'socket.io-client'
 
 /**
- * 管理端实时连接 store（Pinia）：cookie admin_sid 鉴权连 /admin namespace。
+ * 管理端实时连接 store（Pinia）：cookie metadream_admin_sid 鉴权连 /admin namespace。
  * App 层 watch 登录态启停；被踢/改密撤销即跳登录；重连成功触发补拉。
  */
 export type RealtimeStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'unauthorized'

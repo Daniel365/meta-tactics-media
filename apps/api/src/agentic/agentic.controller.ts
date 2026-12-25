@@ -1,10 +1,11 @@
 import { Body, Controller, Headers, Param, Post, Req, UnauthorizedException } from '@nestjs/common';
 import { AgenticService, AgentResultInput, AgentRunInput } from './agentic.service';
 import { RealtimeService } from '../realtime/realtime.service';
+import { sessionCandidates } from '../common/session-cookie';
 
 /**
  * POST /api/copilot/agent/run — 开始/续接 plan，产出首轮 tool_calls 或答案
- * 身份只认 cookie sid 真实会话（请求体 userId 一律忽略，修 demo 身份）；
+ * 身份只认 cookie metadream_sid 真实会话（旧名 sid 仅 DB 有效才认；请求体 userId 一律忽略，修 demo 身份）；
  * plan 推进在 service 层校验归属。
  */
 @Controller('copilot/agent')
@@ -15,14 +16,7 @@ export class AgenticController {
   ) {}
 
   private userId(req: any): string {
-    let sid = req?.cookies?.sid;
-    if (!sid) {
-      for (const part of String(req?.headers?.cookie ?? '').split(';')) {
-        const [name, ...rest] = part.trim().split('=');
-        if (name === 'sid') { try { sid = decodeURIComponent(rest.join('=')); } catch { sid = rest.join('='); } }
-      }
-    }
-    const principal = this.realtime.resolveUserSession(sid);
+    const principal = this.realtime.resolveUserSession(sessionCandidates(req, 'user'));
     if (!principal) throw new UnauthorizedException('请先登录');
     return principal.id;
   }

@@ -74,7 +74,7 @@
 - `optionsFrom: "installed-engines"` 为动态选项：后端按本机已安装且已启用的引擎解析。
 - 保存走 `POST /api/plugins/:id/settings`，后端按 schema 校验，errors 非空不落库。
 - 接入开关走 `POST /api/plugins/:id/toggle`，只管本系统接入，不安装/卸载本体。
-- 以上接口要求用户登录（sid），不要求管理员；当前接入状态是单机全局一份，
+- 以上接口要求用户登录（metadream_sid），不要求管理员；当前接入状态是单机全局一份，
   逐用户隔离尚未实现。
 
 ## 5. 回连与连接状态检测（真实检测，不假装已装）

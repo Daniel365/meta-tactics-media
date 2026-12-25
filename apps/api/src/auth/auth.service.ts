@@ -8,11 +8,15 @@ import {
 import { StorageService, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { DomainEventsService } from '../common/domain-events';
+import {
+  USER_COOKIE, USER_SESSION_TTL_MS, USER_SESSION_TTL_SEC,
+  clearSessionCookies, normalizeSessionCandidates, sessionRenewal, writeSessionCookie,
+  type SessionInput,
+} from '../common/session-cookie';
 import { randomBytes, scryptSync, timingSafeEqual, createHash, randomUUID } from 'node:crypto';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-/** 会话有效期：与 cookie 的 maxAge 保持一致，30 天 */
-const SESSION_TTL_SEC = 30 * 86400;
+/** 会话有效期 30 天：TTL 与 cookie 名统一定义在 common/session-cookie */
 
 /** scrypt 密码摘要：salt:hash(64B)，不引入额外依赖 */
 function hashPassword(password: string): string {
@@ -53,9 +57,8 @@ export class AuthService {
   }
 
   /** 真实登录用户 id，未登录返回空串（不回落演示账号）；后台禁用/软删（users.status='disabled'/'deleted'）视为未登录 */
-  realUserId(sid?: string): string {
-    if (!sid) return '';
-    const userId = this.lookupSession(sid);
+  realUserId(sid?: SessionInput, res?: any): string {
+    const userId = this.resolveSession(sid, res)?.userId ?? '';
     if (!userId) return '';
     try {
       const row = this.db.get(
@@ -70,8 +73,8 @@ export class AuthService {
   }
 
   /** 计费/邀请等敏感接口用：未登录直接 401（开发回落开启时返回演示账号） */
-  requireUserId(sid?: string): string {
-    const userId = this.realUserId(sid);
+  requireUserId(sid?: SessionInput, res?: any): string {
+    const userId = this.realUserId(sid, res);
     if (userId) return userId;
     if (this.devDemoFallback()) return DEMO_USER_ID;
     throw new UnauthorizedException('请先登录');
@@ -81,8 +84,8 @@ export class AuthService {
    * 当前登录态。preferredWs 来自 ?ws= 或 cookie wsid，
    * 只有确实属于该用户时才采用，否则回落到最早创建的工作台。
    */
-  me(sid?: string, preferredWs?: string) {
-    const userId = this.sessionUser(sid);
+  me(sid?: SessionInput, preferredWs?: string, res?: any) {
+    const userId = this.sessionUser(sid, res);
     if (!userId) throw new UnauthorizedException('未登录');
     const user = this.db.get(
       'SELECT id,email,name,wechat_openid FROM users WHERE id = ?',
@@ -116,10 +119,12 @@ export class AuthService {
     };
   }
 
-  status(sid?: string) {
+  status(sid?: SessionInput, res?: any) {
     // 会话落库后仍然要和 users 行对得上才算数：账号被删/被清库时，
     // sessions 里可能还留着一条指向已不存在用户的记录，直接当未登录并清掉。
-    const userId = sid ? this.lookupSession(sid) : '';
+    // 候选新名 metadream_sid 优先、旧名 sid 仅 DB 有效才认，认了在 res 上补写新名。
+    const session = this.resolveSession(sid, res);
+    const userId = session?.userId ?? '';
     // 与通知/socket 的 resolveUserSession 同口径：禁用/删除账号视为未登录，
     // 避免页面假装已登录、通知接口却 401 的口径不一致
     const alive = userId
@@ -128,7 +133,7 @@ export class AuthService {
           userId,
         ))
       : false;
-    if (sid && userId && !alive) this.dropSession(sid);
+    if (session && userId && !alive) this.dropSession(session.sid);
     return {
       authenticated: alive,
       providers: { wechat: true, email: true },
@@ -137,8 +142,8 @@ export class AuthService {
   }
 
   /** 微信绑定信息：读取 users.wechat_openid */
-  wechatStatus(sid?: string) {
-    const userId = this.sessionUser(sid);
+  wechatStatus(sid?: SessionInput, res?: any) {
+    const userId = this.sessionUser(sid, res);
     const user = this.db.get('SELECT id,name,wechat_openid FROM users WHERE id = ?', userId);
     return {
       bound: Boolean(user?.wechat_openid),
@@ -148,16 +153,16 @@ export class AuthService {
   }
 
   /** 生成绑定二维码：返回一次性 token 与模拟二维码内容 */
-  wechatBindQrcode(sid?: string) {
-    const userId = this.sessionUser(sid);
+  wechatBindQrcode(sid?: SessionInput, res?: any) {
+    const userId = this.sessionUser(sid, res);
     const token = randomBytes(12).toString('hex');
     this.bindTokens.set(token, userId);
     return { token, qrcode: `WECHAT_BIND://${token}`, expires_in: 300 };
   }
 
   /** 确认绑定：演示环境将 token 换成当前用户的微信身份 */
-  wechatBind(sid?: string, body?: { token?: string }) {
-    const userId = this.sessionUser(sid);
+  wechatBind(sid?: SessionInput, body?: { token?: string }, res?: any) {
+    const userId = this.sessionUser(sid, res);
     const token = String(body?.token ?? '');
     if (!token || !this.bindTokens.has(token)) {
       return { ok: false, message: '二维码已失效，请重新获取' };
@@ -171,18 +176,25 @@ export class AuthService {
   }
 
   /** 解绑：仅演示，真实环境需走微信开放平台 */
-  wechatUnbind(sid?: string) {
-    const userId = this.sessionUser(sid);
+  wechatUnbind(sid?: SessionInput, res?: any) {
+    const userId = this.sessionUser(sid, res);
     this.db.run('UPDATE users SET wechat_openid = NULL WHERE id = ?', userId);
     return { ok: true };
   }
 
-  logout(sid?: string) {
-    if (sid) {
-      this.dropSession(sid);
+  logout(sid?: SessionInput, res?: any) {
+    const candidates = normalizeSessionCandidates(sid, 'user');
+    const current = this.resolveSession(candidates);
+    // 候选中凡在本仓 DB 有会话行的都注销（防旧名里另一条有效会话登出后复活）；
+    // 网关的 sid 值查不到本仓会话，不受影响。
+    for (const candidate of candidates) {
+      if (!this.db.get('SELECT sid FROM sessions WHERE sid = ?', candidate.value)) continue;
+      this.dropSession(candidate.value);
       // 撤销即断：实时层推 revoked 并主动断开该会话的 socket
-      this.events?.emit('auth.session.revoked', { kind: 'user', sessionId: sid, reason: 'logout' });
+      this.events?.emit('auth.session.revoked', { kind: 'user', sessionId: candidate.value, reason: 'logout' });
     }
+    // 只清新名 cookie；旧名仅当其值等于当前会话才清（否则可能是网关登录态）
+    clearSessionCookies(res, 'user', candidates, current?.sid);
     return { ok: true };
   }
 
@@ -332,13 +344,13 @@ export class AuthService {
     this.saveSession(sid, userId);
     // 写 httpOnly cookie，前端 fetch credentials:'include' 自动带上
     // express cookie maxAge 单位是毫秒：此前传秒数，浏览器约 43 分钟就过期（登录频掉线根因）
-    res?.cookie?.('sid', sid, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: SESSION_TTL_SEC * 1000 });
+    res?.cookie?.(USER_COOKIE, sid, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: USER_SESSION_TTL_SEC * 1000 });
     return sid;
   }
 
-  /** 供全局 WorkspaceGuard 按 sid 解析真实用户（未登录返回 ''，仅开发演示开关开启时回落演示账号） */
-  userIdForSid(sid?: string): string {
-    return this.sessionUser(sid);
+  /** 供全局 WorkspaceGuard 按会话 cookie 解析真实用户（未登录返回 ''，仅开发演示开关开启时回落演示账号） */
+  userIdForSid(sid?: SessionInput, res?: any): string {
+    return this.sessionUser(sid, res);
   }
 
   private bindTokens = new Map<string, string>();
@@ -347,24 +359,44 @@ export class AuthService {
 
   private saveSession(sid: string, userId: string) {
     const now = new Date();
-    const exp = new Date(now.getTime() + SESSION_TTL_SEC * 1000);
+    const exp = new Date(now.getTime() + USER_SESSION_TTL_SEC * 1000);
     this.db.run(
       'INSERT OR REPLACE INTO sessions (sid,user_id,created_at,expires_at) VALUES (?,?,?,?)',
       sid, userId, now.toISOString(), exp.toISOString(),
     );
   }
 
-  /** 取会话：顺手把已过期的删掉，返回空串表示无效 */
-  private lookupSession(sid: string): string {
-    const row = this.db.get<{ user_id: string; expires_at: string }>(
-      'SELECT user_id,expires_at FROM sessions WHERE sid = ?', sid,
-    );
-    if (!row) return '';
-    if (row.expires_at <= new Date().toISOString()) {
-      this.dropSession(sid);
-      return '';
+  /**
+   * 按候选顺序取会话：新名 metadream_sid 优先，旧名 sid 仅 DB 有效才认
+   * （网关 sid 查不到本仓会话）。已过期顺手删掉并试下一个候选。
+   * 滑动续期：剩余不足 30 天一半时延 DB expires_at，有 res 时补写新名
+   * cookie（旧名迁移也靠这一步补写，不清旧名以免踢网关）。
+   */
+  private resolveSession(sid?: SessionInput, res?: any): { sid: string; userId: string; legacy: boolean; expiresAt: string } | null {
+    for (const candidate of normalizeSessionCandidates(sid, 'user')) {
+      const row = this.db.get<{ user_id: string; expires_at: string }>(
+        'SELECT user_id,expires_at FROM sessions WHERE sid = ?', candidate.value,
+      );
+      if (!row) continue;
+      if (row.expires_at && row.expires_at <= new Date().toISOString()) {
+        this.dropSession(candidate.value);
+        continue;
+      }
+      const renewal = sessionRenewal(row.expires_at, USER_SESSION_TTL_MS);
+      if (renewal.renew) {
+        this.db.run('UPDATE sessions SET expires_at = ? WHERE sid = ?', renewal.expiresAt, candidate.value);
+      }
+      if (res && (candidate.legacy || renewal.renew)) {
+        writeSessionCookie(res, 'user', candidate.value, USER_SESSION_TTL_MS);
+      }
+      return { sid: candidate.value, userId: row.user_id, legacy: candidate.legacy, expiresAt: renewal.expiresAt };
     }
-    return row.user_id;
+    return null;
+  }
+
+  /** 取会话用户 id（单 sid 入口）：无效返回空串 */
+  private lookupSession(sid: string): string {
+    return this.resolveSession(sid)?.userId ?? '';
   }
 
   private dropSession(sid: string) {
@@ -397,8 +429,8 @@ export class AuthService {
     return { sid, user_id: user.id, user: { id: user.id } };
   }
 
-  private sessionUser(sid?: string) {
-    const real = sid ? this.lookupSession(sid) : '';
+  private sessionUser(sid?: SessionInput, res?: any) {
+    const real = this.resolveSession(sid, res)?.userId ?? '';
     if (real) return real;
     // 默认不回落演示账号；仅开发开关开启时回落（见 devDemoFallback）
     return this.devDemoFallback() ? DEMO_USER_ID : '';

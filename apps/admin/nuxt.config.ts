@@ -18,7 +18,7 @@ export default defineNuxtConfig({
   },
   runtimeConfig: {
     public: {
-      // 前端请求统一走同源 /api/admin/*，由下方代理转发到后端，cookie admin_sid 同源下发
+      // 前端请求统一走同源 /api/admin/*，由下方代理转发到后端，cookie metadream_admin_sid 同源下发
       apiBase: '/api',
     },
   },

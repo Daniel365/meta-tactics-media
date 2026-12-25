@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, GoneException, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from '../auth/auth.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { AdminGuard, RequirePermission } from '../admin/admin.guard';
 import { ModelsService } from './models.service';
 import { ModelRegistry } from './registry.service';
@@ -23,7 +24,7 @@ export class ModelsController {
   ) {}
 
   private uid(req: Request): string {
-    return this.auth.userIdForSid((req as any)?.cookies?.sid) ?? '';
+    return this.auth.userIdForSid(sessionCandidates(req, 'user')) ?? '';
   }
 
   /** 模型清单（纯读，无副作用）。本地引擎模型由「接入引擎」显式建组写入。 */

@@ -59,7 +59,7 @@
 - **S2 静音零文字**：纯静音（全零）或 < -55dB 低电平 → `ok=false` + 明确 error，不返回文字。
 - **S3 非语音音调零文字**：440Hz 正弦波（RMS ≈ -15dB）→ `ok=false` 或 `text=""`，不得幻听出中文。
 - **S4 真语音转写**：含中文语音的 wav → 返回非空中文文本，provider=`faster-whisper`。
-- **S5 未登录访问受控**：未带 cookie 调 `/api/ai/transcribe` 返回 401/403；带 demo sid 正常转写。
+- **S5 未登录访问受控**：未带 cookie 调 `/api/ai/transcribe` 返回 401/403；带 demo metadream_sid cookie 正常转写。
 
 ### 5.2 前端 e2e（ego lite，禁止 Chrome 直连）
 

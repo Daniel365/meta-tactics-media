@@ -5,45 +5,40 @@ import { RealtimeService } from './realtime.service';
 import { AdminGuard, RequirePermission } from '../admin/admin.guard';
 import { StorageService } from '../storage/storage.service';
 import { randomBytes } from 'node:crypto';
+import { USER_COOKIE, USER_SESSION_TTL_MS, sessionCandidates } from '../common/session-cookie';
 
 /** 用户端通知中心：落库为准，socket 只加速；未登录 401 不回落演示账号 */
 @Controller('notifications')
 export class NotificationsController {
   constructor(private readonly realtime: RealtimeService) {}
 
-  private userId(req: any): string {
-    // cookie-parser 未挂/代理改写时从原始头兜底（同 AdminGuard 口径），避免已登录却通知 401
-    let sid = req?.cookies?.sid;
-    if (!sid) {
-      for (const part of String(req?.headers?.cookie ?? '').split(';')) {
-        const [name, ...rest] = part.trim().split('=');
-        if (name === 'sid') { try { sid = decodeURIComponent(rest.join('=')); } catch { sid = rest.join('='); } }
-      }
-    }
-    const principal = this.realtime.resolveUserSession(sid);
+  private userId(req: any, res?: any): string {
+    // 新名 metadream_sid 优先、旧名 sid 仅 DB 有效才认并在 res 上补写新名；
+    // cookie-parser 未挂/代理改写时从原始头兜底，避免已登录却通知 401
+    const principal = this.realtime.resolveUserSession(sessionCandidates(req, 'user'), res);
     if (!principal) throw new UnauthorizedException('请先登录');
     return principal.id;
   }
 
   @Get()
-  list(@Req() req: any, @Query('limit') limit?: string) {
-    return this.realtime.listNotifications('user', this.userId(req), Number(limit) || 50);
+  list(@Req() req: any, @Res({ passthrough: true }) res: any, @Query('limit') limit?: string) {
+    return this.realtime.listNotifications('user', this.userId(req, res), Number(limit) || 50);
   }
 
   @Get('unread')
-  unread(@Req() req: any) {
-    return { count: this.realtime.unreadCount('user', this.userId(req)) };
+  unread(@Req() req: any, @Res({ passthrough: true }) res: any) {
+    return { count: this.realtime.unreadCount('user', this.userId(req, res)) };
   }
 
   @Post('read')
-  read(@Req() req: any, @Body() body: { ids?: string[] } = {}) {
-    return this.realtime.markNotificationsRead('user', this.userId(req), body?.ids);
+  read(@Req() req: any, @Res({ passthrough: true }) res: any, @Body() body: { ids?: string[] } = {}) {
+    return this.realtime.markNotificationsRead('user', this.userId(req, res), body?.ids);
   }
 }
 
 /**
  * 扫码登录票据：桌面端建票据 → /ticket namespace watch 状态 →
- * 已登录设备（或微信回调）confirm → 桌面端单次 exchange 换 sid cookie。
+ * 已登录设备（或微信回调）confirm → 桌面端单次 exchange 换 metadream_sid cookie。
  * 票据 5 分钟过期、单次兑换，匿名通道只推状态不带任何账号数据。
  */
 @Controller('auth/ticket')
@@ -66,8 +61,8 @@ export class TicketController {
 
   /** 已登录用户确认扫码（手机端/微信回调落点） */
   @Post(':id/confirm')
-  confirm(@Param('id') id: string, @Req() req: any) {
-    const principal = this.realtime.resolveUserSession(req?.cookies?.sid);
+  confirm(@Param('id') id: string, @Req() req: any, @Res({ passthrough: true }) res: any) {
+    const principal = this.realtime.resolveUserSession(sessionCandidates(req, 'user'), res);
     if (!principal) throw new UnauthorizedException('请先登录');
     return { ok: this.realtime.confirmTicket(id, principal.id) };
   }
@@ -79,12 +74,12 @@ export class TicketController {
     if (!userId) throw new UnauthorizedException('票据未确认或已失效，请重新扫码');
     const sid = randomBytes(16).toString('hex');
     const now = new Date();
-    const exp = new Date(now.getTime() + 30 * 86400 * 1000);
+    const exp = new Date(now.getTime() + USER_SESSION_TTL_MS);
     this.db.run(
       'INSERT OR REPLACE INTO sessions (sid,user_id,created_at,expires_at) VALUES (?,?,?,?)',
       sid, userId, now.toISOString(), exp.toISOString(),
     );
-    res?.cookie?.('sid', sid, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 30 * 86400 * 1000 });
+    res?.cookie?.(USER_COOKIE, sid, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: USER_SESSION_TTL_MS });
     return { ok: true, user_id: userId };
   }
 }
@@ -141,8 +136,8 @@ export class AdminRealtimeController {
   /** 当前管理员会话有效期（顶栏倒计时数据源，socket 连接即推同一值） */
   @RequirePermission()
   @Get('session')
-  session(@Req() req: any) {
-    const principal = this.realtime.resolveAdminSession(req?.cookies?.admin_sid);
+  session(@Req() req: any, @Res({ passthrough: true }) res: any) {
+    const principal = this.realtime.resolveAdminSession(sessionCandidates(req, 'admin'), res);
     return {
       expires_at: principal?.expiresAt ?? null,
       online: this.realtime.isOnline('admin', req.admin.id),

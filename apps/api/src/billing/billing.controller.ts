@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Post, Query, Req } from '@nestjs/common';
 import { BillingService } from './billing.service';
 import { AuthService } from '../auth/auth.service';
+import { sessionCandidates } from '../common/session-cookie';
 
 /**
  * 计费接口全部要求登录（开发演示回落开关开启时除外），
@@ -14,7 +15,7 @@ export class BillingController {
   ) {}
 
   private userId(req: any): string {
-    return this.auth.requireUserId(req?.cookies?.sid);
+    return this.auth.requireUserId(sessionCandidates(req, 'user'));
   }
 
   @Get()

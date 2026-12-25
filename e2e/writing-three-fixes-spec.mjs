@@ -24,7 +24,7 @@ let SID = '';
 const post = async (path, body) => {
   const r = await fetch(`${API}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', cookie: `sid=${SID}` },
+    headers: { 'content-type': 'application/json', cookie: `metadream_sid=${SID}` },
     body: JSON.stringify(body ?? {}),
   });
   const text = await r.text();
@@ -33,7 +33,7 @@ const post = async (path, body) => {
   return { status: r.status, json, text };
 };
 const get = async (path) => {
-  const r = await fetch(`${API}${path}`, { headers: { cookie: `sid=${SID}` } });
+  const r = await fetch(`${API}${path}`, { headers: { cookie: `metadream_sid=${SID}` } });
   const text = await r.text();
   let json = null;
   try { json = JSON.parse(text); } catch { /* 非 JSON */ }

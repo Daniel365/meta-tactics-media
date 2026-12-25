@@ -156,7 +156,7 @@ const PLATFORM_OVERRIDES: Record<string, Record<string, ComplianceLevel>> = {
 ```bash
 # 1. 先跑一遍看现在报什么、报不报
 curl -s -X POST localhost:3101/api/workspaces/$WS/compliance/check \
-  -H "cookie: sid=$SID" -H 'content-type: application/json' \
+  -H "cookie: metadream_sid=$SID" -H 'content-type: application/json' \
   -d '{"text":"待测文本","platforms":"douyin"}' | jq '.verdict, .hits[].word'
 
 # 2. 改 compliance.rules.ts 的对应分类数组（注意别加单字/多义词）

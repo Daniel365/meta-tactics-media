@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Optional, Param, Post, Put, Query, Req } from '@nestjs/common';
-import { ADMIN_COOKIE, AdminService } from '../admin/admin.service';
+import { AdminService } from '../admin/admin.service';
+import { sessionCandidates } from '../common/session-cookie';
 import { TtsService } from './tts.service';
 
 /**
@@ -24,17 +25,9 @@ export class TtsController {
     @Optional() private readonly adminSvc?: AdminService,
   ) {}
 
-  /** 当前请求是否为具备指定权限点的管理员（cookie admin_sid，与后台同一会话） */
+  /** 当前请求是否为具备指定权限点的管理员（cookie metadream_admin_sid，与后台同一会话；旧名仅 DB 有效才认） */
   private isAdmin(req: any, permission: string): boolean {
-    const header = String(req?.headers?.cookie ?? '');
-    let sid: string | undefined = req?.cookies?.[ADMIN_COOKIE];
-    if (!sid) {
-      for (const part of header.split(';')) {
-        const [name, ...rest] = part.trim().split('=');
-        if (name === ADMIN_COOKIE) sid = decodeURIComponent(rest.join('='));
-      }
-    }
-    const admin = this.adminSvc?.resolveSession(sid);
+    const admin = this.adminSvc?.resolveSession(sessionCandidates(req, 'admin'));
     return !!admin && !!this.adminSvc?.hasPermission(admin.id, permission);
   }
 

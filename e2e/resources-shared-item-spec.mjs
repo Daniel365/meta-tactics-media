@@ -31,7 +31,7 @@ const { sid } = await r.json();
 const task = await taskSpace('resources-spec-' + Date.now());
 const page = task.page('p1');
 await page.cdp('Network.enable');
-await page.cdp('Network.setCookie', { name: 'sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
+await page.cdp('Network.setCookie', { name: 'metadream_sid', value: sid, domain: '127.0.0.1', path: '/', httpOnly: true });
 
 // ---------- ① 选题页：打开素材库按钮已去掉 ----------
 await page.goto(`${WEB}/sources`, { waitUntil: 'domcontentloaded', timeout: 30000 });

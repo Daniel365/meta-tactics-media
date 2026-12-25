@@ -50,7 +50,7 @@ function runScript(file) {
 async function postTranscribe(audioBuf, sid, mime = 'audio/wav') {
   return fetch(`${API}/api/ai/transcribe`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...(sid ? { cookie: `sid=${sid}` } : {}) },
+    headers: { 'content-type': 'application/json', ...(sid ? { cookie: `metadream_sid=${sid}` } : {}) },
     body: JSON.stringify({ audio: audioBuf.toString('base64'), mime }),
   });
 }
