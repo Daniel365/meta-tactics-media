@@ -199,7 +199,7 @@ function statusText(p: any) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="运维插件" desc="系统运维插件（巡检、异常研判、积分异常检测），只对本后台生效；管理员个人插件在「我的插件」，用户插件中心在 3100">
       <template #actions>
         <Button size="sm" @click="ghOpen = true"><Github />从 GitHub 安装</Button>

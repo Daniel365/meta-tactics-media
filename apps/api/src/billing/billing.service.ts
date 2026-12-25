@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -671,7 +672,11 @@ export class BillingService implements OnModuleInit {
    * 收银台下单：选渠道 → 适配器下单返回二维码/跳转参数。
    * mock 渠道仅开发模式开关开启时可用，明确标注不产生真实扣款。
    */
-  async payOrder(userId: string, id: string, body: { channel?: string } = {}) {
+  async payOrder(
+    userId: string,
+    id: string,
+    body: { channel?: string; payment_params?: { openid?: string } } = {},
+  ) {
     this.expireStaleOrders(userId);
     const order = this.ownedOrder(userId, id);
     if (order.status === 'paid') return { ok: true, already: true, status: 'paid', order_no: order.order_no ?? order.id };
@@ -696,13 +701,21 @@ export class BillingService implements OnModuleInit {
       throw new BadRequestException(`该渠道结算方式「${checkout.checkout_label}」暂未接通，不可下单`);
     }
     this.db.run('UPDATE orders SET channel=? WHERE id=?', channel, order.id);
-    // 按后台配置的结算方式分发（扫码二维码/跳转收银台），不信任前端形态
-    const result = await this.payment.createPayment(channel, {
-      orderNo: order.order_no ?? order.id,
-      amountFen: order.payable_fen ?? order.amount_fen,
-      subject: snapshot.label ?? order.sku,
-      description: snapshot.label ?? order.sku,
-    });
+    // 按后台配置的结算方式分发（扫码二维码/跳转收银台），不信任前端形态。
+    // 渠道错误（如微信 NO_AUTH 产品未开通）透传人话并回 502，不再裸抛 500。
+    let result;
+    try {
+      result = await this.payment.createPayment(channel, {
+        orderNo: order.order_no ?? order.id,
+        amountFen: order.payable_fen ?? order.amount_fen,
+        subject: snapshot.label ?? order.sku,
+        description: snapshot.label ?? order.sku,
+      });
+    } catch (e) {
+      const message = (e as Error).message || '渠道下单失败';
+      this.logger.warn(`pay order ${order.order_no ?? order.id} via ${channel} failed: ${message}`);
+      throw new BadGatewayException(message.replace(/^\[(wechat|alipay|payment)\]\s*/, ''));
+    }
     return {
       ok: true,
       mode: result.mode,

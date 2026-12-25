@@ -8,9 +8,11 @@ import assert from 'node:assert';
 import { DatabaseSync } from 'node:sqlite';
 import {
   PaymentChannelConfigService,
+  canonicalConfigKey,
   checkoutCatalogForAdmin,
   checkoutKindDef,
   normalizeCheckoutKind,
+  normalizeConfigObject,
   validateCheckoutKind,
 } from './payment-channel-config.service';
 import { encryptValue } from '../config-center/dynamic-config.service';
@@ -290,20 +292,25 @@ check('结算方式目录：旧值归一、错配拒绝、未接通明示、必�
 check('模板目录：键以适配器实际读取为准，带人话标签', () => {
   const catalog: any = checkoutCatalogForAdmin();
   const wxNative = catalog.wechat.kinds.find((k: any) => k.value === 'native');
+  // 神泉表单顺序，契约键一律 snake_case；微信 API Base 已删（运行时固定官方域名）
   assert.deepEqual(
     wxNative.template_fields.map((f: any) => f.field),
-    ['api_base', 'api_v3_key', 'app_id', 'cert_serial_no', 'mch_id', 'notify_url',
-     'platform_cert_serial_no', 'platform_public_key', 'private_key',
-     'refund_notify_url', 'sandbox', 'webhook_tolerance_seconds'],
+    ['app_id', 'mch_id', 'cert_serial_no', 'api_v3_key', 'private_key',
+     'platform_public_key', 'platform_cert_serial_no', 'notify_url',
+     'refund_notify_url', 'webhook_tolerance_seconds', 'sandbox'],
   );
   const byField = Object.fromEntries(wxNative.template_fields.map((f: any) => [f.field, f]));
   assert.equal(byField.app_id.label, 'App ID');
   assert.equal(byField.api_v3_key.label, 'API v3 Key');
-  assert.equal(byField.api_base.default_value, 'https://api.mch.weixin.qq.com');
+  assert.equal(byField.api_v3_key.input_type, 'input');
+  assert.equal(byField.private_key.input_type, 'textarea');
+  assert.ok(!('api_base' in byField));
+  assert.ok(wxNative.template_fields.every((f: any) => !/[A-Z]/.test(f.field) && !('inputType' in f)));
   assert.equal(byField.webhook_tolerance_seconds.default_value, 300);
   assert.equal(byField.private_key.default_value, ''); // 密钥空
   const aliPage = catalog.alipay.kinds.find((k: any) => k.value === 'page');
   const aliPre = catalog.alipay.kinds.find((k: any) => k.value === 'precreate');
+  assert.ok(aliPage.template_fields.some((f: any) => f.field === 'gateway_url'));
   assert.ok(aliPage.template_fields.some((f: any) => f.field === 'return_url'));
   assert.ok(!aliPre.template_fields.some((f: any) => f.field === 'return_url'));
 });
@@ -312,8 +319,14 @@ check('神泉 camelCase 键映射兼容 + 支付宝接入方式映射结算', ()
   const { svc } = setup();
   svc.ensure();
   svc.updateChannel('wechat', {
-    config: { appId: 'wx-camel', mchId: 'm-9', apiV3Key: 'k'.repeat(32), notifyUrl: 'https://example.com/n' },
+    config: {
+      appId: 'wx-camel', mchId: 'm-9', serialNo: 'cert-9', apiV3Key: 'k'.repeat(32),
+      notifyUrl: 'https://example.com/n', apiBase: 'https://example.invalid', api_base: 'https://example.invalid',
+    },
   }, 'admin');
+  assert.equal(svc.getString('payment.wechat.cert_serial_no'), 'cert-9');
+  assert.ok(!('api_base' in svc.getChannel('wechat')!.config)); // API Base 旧键剥离不回写
+  assert.equal(svc.getString('payment.wechat.api_base'), 'https://api.mch.weixin.qq.com');
   assert.equal(svc.getString('payment.wechat.app_id'), 'wx-camel');
   assert.equal(svc.getString('payment.wechat.mch_id'), 'm-9');
   assert.equal(svc.getString('payment.wechat.notify_url'), 'https://example.com/n');
@@ -324,6 +337,134 @@ check('神泉 camelCase 键映射兼容 + 支付宝接入方式映射结算', ()
   assert.equal(ali.checkout_kind, 'precreate');
   assert.equal(svc.getString('payment.alipay.app_id'), 'ali-camel');
   assert.equal(svc.getString('payment.alipay.alipay_public_key'), 'pub');
+});
+
+
+check('存量 camelCase config 读时归一化：导出/列表只出 snake_case，掩码保留不丢密钥', () => {
+  const { storage, svc } = setup();
+  svc.ensure();
+  storage.run(
+    'UPDATE payment_channel_configs SET config_encrypted=? WHERE channel_type=?',
+    encryptValue(JSON.stringify({
+      appId: 'wx-legacy', mchId: 'm-legacy', apiV3Key: SECRET,
+      privateKey: 'legacy-private', notifyUrl: 'https://example.com/legacy',
+      apiBaseUrl: 'https://example.invalid', sandbox: true,
+    })), 'wechat',
+  );
+  assert.equal(svc.getString('payment.wechat.app_id'), 'wx-legacy');
+  assert.equal(svc.getString('payment.wechat.api_v3_key'), SECRET);
+  const wx = svc.listForAdmin().find((c) => c.channel_type === 'wechat')!;
+  assert.ok(!('appId' in wx.config) && !('api_base' in wx.config) && !('apiBaseUrl' in wx.config));
+  assert.equal(wx.config.app_id, 'wx-legacy');
+  const data: any = svc.exportJson();
+  assert.equal(data.channels.wechat.app_id, 'wx-legacy');
+  assert.equal(data.channels.wechat.config.api_v3_key, '********');
+  assert.ok(!JSON.stringify(data).includes('appId'));
+  assert.ok(!JSON.stringify(data).includes('apiBase'));
+  assert.ok(!JSON.stringify(data).includes('api_base'));
+  // 掩码保存保留旧 camel 存量密钥，落库只写 snake_case
+  svc.updateChannel('wechat', { values: { api_v3_key: '********', app_id: 'wx-legacy-2' } }, 'admin');
+  assert.equal(svc.getString('payment.wechat.api_v3_key'), SECRET);
+  assert.deepEqual(
+    Object.keys(svc.getChannel('wechat')!.config).filter((k) => /[A-Z]/.test(k)),
+    [],
+  );
+  assert.ok(!('api_base' in svc.getChannel('wechat')!.config));
+});
+
+check('JSON 导入兼容旧 camelCase 元信息/config/general，apiBase 剥离', () => {
+  const { config, svc } = setup();
+  svc.ensure();
+  const entries = svc.parseImport({
+    version: 1, appCode: 'metadream',
+    channels: {
+      wechat: {
+        checkoutKind: 'native', sortOrder: 15,
+        config: { appId: 'wx-import-camel', apiBase: 'https://example.invalid', notifyUrl: 'https://example.com/i' },
+      },
+      alipay: { config: { appId: 'ali-import-camel', gatewayUrl: 'https://openapi.alipay.com/gateway.do' } },
+    },
+    general: { orderTimeoutMinutes: 50 },
+  });
+  assert.ok(entries.every((e) => !e.key.includes('apiBase') && !e.key.includes('api_base')));
+  assert.ok(entries.some((e) => e.key === 'channels.wechat.checkout_kind'));
+  assert.ok(entries.some((e) => e.key === 'channels.wechat.sort_order'));
+  svc.applyImport(entries, 'admin', 'spec');
+  assert.equal(svc.getString('payment.wechat.app_id'), 'wx-import-camel');
+  assert.equal(svc.getString('payment.alipay.gateway_url'), 'https://openapi.alipay.com/gateway.do');
+  assert.equal(config.store['payment.order_timeout_minutes'], 50);
+  assert.ok(!('api_base' in svc.getChannel('wechat')!.config));
+});
+
+check('跨端旧导出简写键入站别名（渠道作用域）：canonical 优先，通用渠道同名键不误伤', () => {
+  // 仅对应渠道语义内别名
+  assert.equal(canonicalConfigKey('cert_serial', 'wechat'), 'cert_serial_no');
+  assert.equal(canonicalConfigKey('platform_serial', 'wechat'), 'platform_cert_serial_no');
+  assert.equal(canonicalConfigKey('public_key', 'alipay'), 'alipay_public_key');
+  // 跨渠道 / 通用渠道 / 无渠道上下文：同名自定义键原样保留
+  assert.equal(canonicalConfigKey('public_key', 'wechat'), 'public_key');
+  assert.equal(canonicalConfigKey('cert_serial', 'alipay'), 'cert_serial');
+  assert.equal(canonicalConfigKey('platform_serial', 'alipay'), 'platform_serial');
+  assert.equal(canonicalConfigKey('public_key', 'unionpay'), 'public_key');
+  assert.equal(canonicalConfigKey('cert_serial', 'unionpay'), 'cert_serial');
+  assert.equal(canonicalConfigKey('platform_serial', 'unionpay'), 'platform_serial');
+  assert.equal(canonicalConfigKey('public_key'), 'public_key');
+  // canonical 与别名并存：非空 canonical 优先（与顺序无关）；canonical 空/掩码时别名真实值补位
+  assert.equal(
+    normalizeConfigObject('wechat', { cert_serial: 'alias', cert_serial_no: 'canonical' }).cert_serial_no,
+    'canonical',
+  );
+  assert.equal(
+    normalizeConfigObject('wechat', { cert_serial_no: 'canonical', cert_serial: 'alias' }).cert_serial_no,
+    'canonical',
+  );
+  assert.equal(
+    normalizeConfigObject('alipay', { alipay_public_key: '********', public_key: 'alias-pub' }).alipay_public_key,
+    'alias-pub',
+  );
+  assert.deepEqual(
+    normalizeConfigObject('unionpay', { public_key: 'u-pub', cert_serial: 'u-cert', platform_serial: 'u-plat' }),
+    { public_key: 'u-pub', cert_serial: 'u-cert', platform_serial: 'u-plat' },
+  );
+
+  const { svc } = setup();
+  svc.ensure();
+  // 旧导出导入（平铺 + config 两种形态）：入站别名到 canonical，落库/导出只出 canonical
+  const entries = svc.parseImport({
+    version: 1, app_code: 'metadream',
+    channels: {
+      wechat: { cert_serial: 'wx-cert-alias', config: { platform_serial: 'wx-plat-alias' } },
+      alipay: { config: { public_key: 'ali-pub-alias' } },
+      unionpay: { config: { public_key: 'u-pub', cert_serial: 'u-cert', platform_serial: 'u-plat' } },
+    },
+  });
+  const entryKeys = entries.map((e) => e.key);
+  assert.ok(entryKeys.includes('payment.wechat.cert_serial_no'));
+  assert.ok(entryKeys.includes('payment.wechat.platform_cert_serial_no'));
+  assert.ok(entryKeys.includes('payment.alipay.alipay_public_key'));
+  assert.ok(!entryKeys.includes('payment.wechat.cert_serial'));
+  assert.ok(!entryKeys.includes('payment.wechat.platform_serial'));
+  assert.ok(!entryKeys.includes('payment.alipay.public_key'));
+  svc.applyImport(entries, 'admin', 'spec');
+  assert.equal(svc.getString('payment.wechat.cert_serial_no'), 'wx-cert-alias');
+  assert.equal(svc.getString('payment.wechat.platform_cert_serial_no'), 'wx-plat-alias');
+  assert.equal(svc.getString('payment.alipay.alipay_public_key'), 'ali-pub-alias');
+  // 保存入参同样别名；通用渠道同名键原样落库
+  svc.updateChannel('wechat', { values: { cert_serial: 'wx-cert-save' } }, 'admin');
+  assert.equal(svc.getString('payment.wechat.cert_serial_no'), 'wx-cert-save');
+  assert.equal(svc.getString('payment.unionpay.public_key'), 'u-pub');
+  assert.equal(svc.getString('payment.unionpay.cert_serial'), 'u-cert');
+  assert.equal(svc.getString('payment.unionpay.platform_serial'), 'u-plat');
+  const data: any = svc.exportJson();
+  assert.equal(data.channels.wechat.config.cert_serial_no, 'wx-cert-save');
+  assert.equal(data.channels.wechat.config.platform_cert_serial_no, 'wx-plat-alias');
+  assert.ok(!('cert_serial' in data.channels.wechat.config));
+  assert.ok(!('platform_serial' in data.channels.wechat.config));
+  assert.ok('alipay_public_key' in data.channels.alipay.config);
+  assert.ok(!('public_key' in data.channels.alipay.config));
+  assert.equal(data.channels.unionpay.config.cert_serial, 'u-cert');
+  assert.equal(data.channels.unionpay.config.platform_serial, 'u-plat');
+  assert.ok('public_key' in data.channels.unionpay.config); // 通用渠道同名键保留（密钥掩码）
 });
 
 console.log(`\n${passed} checks passed`);

@@ -71,10 +71,17 @@ export function verifyWechatSignature(
   signatureBase64: string,
 ): boolean {
   try {
+    // 字段名「平台公钥/证书」：既支持微信支付公钥 PEM，也支持平台证书 PEM
+    // （证书模式提取其公钥验签）；商户证书 apiclient_cert 不是平台证书，
+    // 填错时验签仍会失败，由上层报明确配置错误。
+    const pem = String(publicKeyPem ?? '').trim();
+    const key = pem.includes('BEGIN CERTIFICATE')
+      ? new crypto.X509Certificate(pem).publicKey
+      : normalizePemKey(pem, 'PUBLIC KEY');
     return crypto
       .createVerify('RSA-SHA256')
       .update(message, 'utf8')
-      .verify(normalizePemKey(publicKeyPem, 'PUBLIC KEY'), signatureBase64, 'base64');
+      .verify(key, signatureBase64, 'base64');
   } catch {
     return false;
   }
@@ -228,21 +235,6 @@ export class WechatAdapter implements ChannelAdapter {
     }
 
     const text = await res.text();
-    // 应答验签：有签名头才验（204 关单应答无 body 时微信不带签名头）
-    const respSignature = res.headers.get('wechatpay-signature');
-    if (respSignature) {
-      const respTimestamp = res.headers.get('wechatpay-timestamp') ?? '';
-      const respNonce = res.headers.get('wechatpay-nonce') ?? '';
-      const ok = verifyWechatSignature(
-        c.platformPublicKey,
-        wechatNotifySignMessage(respTimestamp, respNonce, text),
-        respSignature,
-      );
-      if (!ok) {
-        throw new Error(`[wechat] ${method} ${urlPath} 应答验签失败，疑似平台公钥配置错误或应答被篡改`);
-      }
-    }
-
     let json: any = null;
     if (text) {
       try {
@@ -251,10 +243,34 @@ export class WechatAdapter implements ChannelAdapter {
         /* 非 JSON 应答在下面按 HTTP 状态报错 */
       }
     }
+    // 应答验签：有签名头才验（204 关单应答无 body 时微信不带签名头）。
+    // 错误应答先透传微信 code/message（如 NO_AUTH 产品未开通），验签失败只告警，
+    // 否则平台公钥填错会把真实原因掩盖成无意义的 500；成功应答验签失败仍拦截。
+    const respSignature = res.headers.get('wechatpay-signature');
+    let verifyOk = true;
+    if (respSignature) {
+      const respTimestamp = res.headers.get('wechatpay-timestamp') ?? '';
+      const respNonce = res.headers.get('wechatpay-nonce') ?? '';
+      verifyOk = verifyWechatSignature(
+        c.platformPublicKey,
+        wechatNotifySignMessage(respTimestamp, respNonce, text),
+        respSignature,
+      );
+    }
     if (!res.ok) {
       const code = json?.code ?? `HTTP_${res.status}`;
       const message = json?.message ?? text.slice(0, 200);
+      if (!verifyOk) {
+        this.logger.warn(
+          `[wechat] ${method} ${urlPath} 应答验签失败（平台公钥/证书可能填错，如误填商户证书 apiclient_cert），微信原始错误 ${code}：${message}`,
+        );
+      }
       throw new Error(`[wechat] ${method} ${urlPath} 失败 ${code}：${message}`);
+    }
+    if (!verifyOk) {
+      throw new Error(
+        `[wechat] ${method} ${urlPath} 应答验签失败：平台公钥/证书配置错误（勿填商户证书 apiclient_cert，应填微信支付公钥或平台证书）或应答被篡改`,
+      );
     }
     return json ?? {};
   }

@@ -90,7 +90,7 @@ const enabledPlugins = computed(() => plugins.value.filter((p: any) => p.enabled
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="我的插件" desc="管理员自己的插件中心：本地引擎、模型展示与接入状态只挂你的管理员账号，与用户端插件中心不互通">
       <template #actions>
         <NuxtLink to="/my-models"><Button size="sm" variant="outline">我的模型</Button></NuxtLink>

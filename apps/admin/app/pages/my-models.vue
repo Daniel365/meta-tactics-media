@@ -281,7 +281,7 @@ async function detachBridge(g: any) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="我的模型" desc="供应商卡归管理员本人：自带 Key（BYOK）与本地桥接只挂你的管理员账号，平台供给只读；与用户端模型不互通">
       <template #actions>
         <NuxtLink to="/plugin-center"><Button size="sm" variant="outline">我的插件</Button></NuxtLink>

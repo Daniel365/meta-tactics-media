@@ -103,7 +103,7 @@ async function remove(row: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="帮助手册" desc="前台帮助与产品手册内容：章节与常见问题，排序越小越靠前">
       <template #actions>
         <Button size="sm" @click="openCreate"><Plus />新建内容</Button>

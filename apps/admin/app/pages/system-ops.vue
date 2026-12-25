@@ -71,7 +71,7 @@ onMounted(loadByok)
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="系统运维" desc="采集通道、自动采集调度与服务状态；配置统一在配置中心维护">
       <template #actions>
         <Button variant="outline" size="sm" @click="navigateTo('/configs')">去配置中心</Button>

@@ -160,7 +160,7 @@ async function closeOrder(row: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="订单管理" desc="会员与积分购买订单；点击行查看详情，金额以元显示">
       <template #actions>
       </template>
@@ -236,7 +236,7 @@ async function closeOrder(row: Row) {
     </Card>
 
     <Dialog v-model:open="detailOpen" title="订单详情" :desc="detailLoading ? '正在加载完整详情…' : undefined" class="max-w-2xl">
-      <div v-if="detail" class="grid gap-5 text-sm">
+      <div v-if="detail" class="grid gap-4 text-sm">
         <section class="grid gap-2">
           <h3 class="font-medium">基本信息</h3>
           <dl class="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2">

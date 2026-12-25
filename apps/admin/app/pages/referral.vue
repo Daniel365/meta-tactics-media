@@ -169,7 +169,7 @@ onMounted(() => { loadOverview(); loadCommissions(); loadSettlements() })
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="邀请分佣" desc="佣金明细、结算批次与分佣规则；金额以元显示">
       <template #actions>
         <Button v-if="canSettle" size="sm" @click="createOpen = true"><Plus />生成结算批次</Button>
@@ -181,7 +181,7 @@ onMounted(() => { loadOverview(); loadCommissions(); loadSettlements() })
       <StatCard v-for="s in stats" :key="s.label" :label="s.label" :value="s.value" :hint="s.hint" />
     </div>
 
-    <Tabs v-model="tab" class="grid gap-5">
+    <Tabs v-model="tab" class="grid gap-4">
       <TabsList class="sm:w-fit">
         <TabsTrigger value="commissions">佣金明细</TabsTrigger>
         <TabsTrigger value="settlements">结算批次</TabsTrigger>

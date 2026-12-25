@@ -112,14 +112,14 @@ async function disableBatch(row: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="兑换码" desc="积分 / 会员兑换码批次生成与核销查询">
       <template #actions>
         <Button size="sm" @click="createOpen = true"><Plus />生成批次</Button>
       </template>
     </PageHeader>
 
-    <Tabs v-model="tab" class="grid gap-5">
+    <Tabs v-model="tab" class="grid gap-4">
       <TabsList class="sm:w-fit">
         <TabsTrigger value="batches">批次</TabsTrigger>
         <TabsTrigger value="codes">码明细</TabsTrigger>

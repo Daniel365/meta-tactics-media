@@ -131,7 +131,7 @@ async function resetEnvItem(item: any) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="配置中心" desc="所有运行时配置统一维护：页面覆盖 > 环境变量回落 > 默认值；敏感项加密落库、脱敏只写，改配置必填原因">
       <template #actions>
         <Badge variant="secondary">动态配置已配置 {{ configuredCount }} / {{ totalCount }} 项</Badge>

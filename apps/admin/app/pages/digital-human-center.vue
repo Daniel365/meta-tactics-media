@@ -167,7 +167,7 @@ onBeforeUnmount(stopTrial)
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="数字人中心" desc="平台数字人目录（网关供给，本地只读同步）；用户自加数字人在「用户资产审核」走合规审核">
       <template #actions>
         <Button variant="outline" size="sm" @click="navigateTo('/gateway-assets')">网关监控</Button>

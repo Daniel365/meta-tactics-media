@@ -220,7 +220,7 @@ async function submitBenefits() {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="商品套餐" desc="会员套餐与积分充值包，价格以元录入、后端以分存储">
       <template #actions>
         <Button size="sm" @click="openCreate"><Plus />新建商品</Button>

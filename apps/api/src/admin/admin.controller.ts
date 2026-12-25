@@ -175,14 +175,15 @@ export class AdminController {
   }
 
   private channelPatch(body: any): ChannelPatch {
+    // 契约键一律 snake_case；旧 camelCase 入参仅入站兼容，响应只出 snake_case
     return {
       values: body?.values,
       config: body?.config,
       status: body?.status,
-      sort_order: body?.sort_order,
+      sort_order: body?.sort_order ?? body?.sortOrder,
       name: body?.name,
       description: body?.description,
-      checkout_kind: body?.checkout_kind,
+      checkout_kind: body?.checkout_kind ?? body?.checkoutKind,
       extra: body?.extra,
     };
   }
@@ -200,7 +201,7 @@ export class AdminController {
     const reason = this.requireReason(body);
     const admin = req.admin as AdminInfo;
     const result = this.paymentChannels.createChannel(
-      { ...this.channelPatch(body), channel_type: body?.channel_type },
+      { ...this.channelPatch(body), channel_type: body?.channel_type ?? body?.channelType },
       admin.username,
     );
     this.adminService.audit(admin.id, 'payment:channel-create', result.channel_type, {

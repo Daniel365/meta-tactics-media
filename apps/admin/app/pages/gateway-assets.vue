@@ -225,7 +225,7 @@ const mappingAssetOptions = computed(() => {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="网关监控" desc="meta-tactics-gateway 数据面：同步状态、调用量、内部成本与异常；资产目录在模型 / 音色 / 数字人中心">
       <template #actions>
         <Button variant="outline" size="sm" @click="navigateTo('/digital-human-center')">数字人中心</Button>
@@ -351,13 +351,13 @@ const mappingAssetOptions = computed(() => {
           </Tabs>
         </div>
       </CardHeader>
-      <CardContent class="grid gap-5">
+      <CardContent class="grid gap-4">
         <div v-if="costError" class="rounded-md border bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground">{{ costError }}</div>
         <template v-else>
           <div v-if="cost && cost.status !== 'ok'" class="rounded-md border bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground">
             {{ cost.message }}（成本列为 —，不谎报 0 成本）
           </div>
-          <div class="grid gap-5 xl:grid-cols-2">
+          <div class="grid gap-4 xl:grid-cols-2">
             <div>
               <p class="pb-2 text-[13px] font-medium">按资产类型</p>
               <div v-if="!costByKind.length" class="py-6 text-center text-sm text-muted-foreground">

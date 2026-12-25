@@ -173,7 +173,7 @@ async function remove(row: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="合规规则库" desc="敏感词 / 违禁词规则维护：分类、命中动作与启停，保存即参与前台检测">
       <template #actions>
         <Button size="sm" @click="openCreate()"><Plus />新建自定义规则</Button>

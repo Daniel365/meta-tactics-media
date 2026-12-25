@@ -8,8 +8,10 @@ import type { ConfigItem, Row } from '~/types/admin'
  * - 敏感项（secret）后端只回掩码：输入框留空表示不修改，填入新值才覆盖（只写）。
  * - 保存走 PUT /configs/:key {value, reason}，原因必填并记审计。
  * - 版本历史 GET /configs/:key/versions，回滚 POST /configs/:key/rollback（敏感项后端拒绝）。
+ * - batch 模式（支付通用配置，与网关/官网统一）：卡头右上一个保存按钮，
+ *   改动攒齐一次保存、只填一次修改原因；行内不展示字段名、不设逐行保存。
  */
-const props = defineProps<{ items: ConfigItem[] }>()
+const props = defineProps<{ items: ConfigItem[]; batch?: boolean; title?: string; desc?: string }>()
 const emit = defineEmits<{ saved: [key: string] }>()
 
 const api = useAdminApi()
@@ -19,6 +21,7 @@ const { confirm } = useConfirm()
 const drafts = reactive<Record<string, string>>({})
 const boolDrafts = reactive<Record<string, boolean>>({})
 const savingKey = ref('')
+const savingBatch = ref(false)
 
 function syncDrafts() {
   for (const item of props.items) {
@@ -80,6 +83,55 @@ async function save(item: ConfigItem) {
   }
 }
 
+const dirtyItems = computed(() => props.items.filter(isDirty))
+
+function batchValue(item: ConfigItem): { ok: boolean; value?: unknown } {
+  if (item.type === 'boolean') return { ok: true, value: boolDrafts[item.key] }
+  if (item.type === 'number') {
+    const value = Number(drafts[item.key])
+    if (Number.isNaN(value)) { toast.error(`「${item.label}」须填写数字`); return { ok: false } }
+    return { ok: true, value }
+  }
+  if (item.type === 'json') {
+    try { return { ok: true, value: JSON.parse(drafts[item.key] || '{}') } }
+    catch { toast.error(`「${item.label}」不是合法 JSON`); return { ok: false } }
+  }
+  return { ok: true, value: drafts[item.key] ?? '' }
+}
+
+async function saveBatch() {
+  const dirty = dirtyItems.value
+  if (!dirty.length || savingBatch.value) return
+  const payload: { item: ConfigItem; value: unknown }[] = []
+  for (const item of dirty) {
+    const r = batchValue(item)
+    if (!r.ok) return
+    payload.push({ item, value: r.value })
+  }
+  const reason = await confirm({
+    title: `保存 ${payload.length} 项通用配置？`,
+    desc: `将更新：${payload.map((x) => x.item.label).join('、')}。敏感项加密落库且不再回显明文。`,
+    confirmText: '确认保存',
+    requireReason: true,
+    reasonLabel: '修改原因',
+  })
+  if (!reason) return
+  savingBatch.value = true
+  let saved = 0
+  try {
+    for (const { item, value } of payload) {
+      await api.put(`/configs/${encodeURIComponent(item.key)}`, { value, reason })
+      saved++
+    }
+    toast.success(`已保存 ${saved} 项通用配置`, '立即生效；密钥加密存储不回明文、留空不改')
+  } catch (e: any) {
+    toast.error(saved ? `已保存 ${saved} 项，其余保存失败` : '保存失败', e?.message ?? '')
+  } finally {
+    savingBatch.value = false
+    if (saved) emit('saved', '')
+  }
+}
+
 /* 版本历史 / 回滚 */
 const versionsOpen = ref(false)
 const versionsTarget = ref<ConfigItem | null>(null)
@@ -116,53 +168,82 @@ async function rollback(v: Row) {
 </script>
 
 <template>
-  <div class="grid divide-y">
-    <div v-for="item in items" :key="item.key" class="grid gap-2 py-3.5 first:pt-1 last:pb-1 lg:grid-cols-[300px_1fr_auto] lg:items-start lg:gap-4">
+  <div>
+    <div v-if="batch" class="flex flex-wrap items-center gap-2 pb-2">
+      <span class="text-[14px] font-semibold">{{ title ?? '通用配置' }}</span>
+      <span v-if="desc" class="text-[12px] text-muted-foreground">{{ desc }}</span>
+      <Button class="ml-auto" size="sm" :disabled="savingBatch || !dirtyItems.length" @click="saveBatch">
+        {{ savingBatch ? '保存中…' : `保存通用配置${dirtyItems.length ? `（${dirtyItems.length}）` : ''}` }}
+      </Button>
+    </div>
+    <div class="grid divide-y divide-border/60">
+    <div
+      v-for="item in items"
+      :key="item.key"
+      class="grid gap-2 lg:items-start"
+      :class="batch
+        ? 'py-3 lg:grid-cols-[minmax(220px,1fr)_minmax(260px,420px)]'
+        : 'py-3.5 first:pt-1 last:pb-1 lg:grid-cols-[300px_1fr_auto] lg:gap-4'"
+    >
       <div class="min-w-0">
-        <p class="text-sm font-medium">
-          {{ item.label }}<span v-if="item.required" class="ml-0.5 text-destructive">*</span>
-          <Badge v-if="item.secret" variant="warning" class="ml-2">敏感 · 只写</Badge>
-          <Badge v-if="item.source === 'db'" variant="success" class="ml-1.5">页面覆盖</Badge>
-          <Badge v-else-if="item.source === 'env'" variant="secondary" class="ml-1.5">环境变量{{ item.env_name ? ` ${item.env_name}` : '' }}</Badge>
-          <Badge v-else variant="outline" class="ml-1.5">默认值</Badge>
-          <Badge v-if="item.restart_required" variant="warning" class="ml-1.5">改后需重启</Badge>
-        </p>
-        <p class="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span :class="batch ? 'text-[13px] font-medium' : 'text-sm font-medium'">
+            {{ item.label }}<span v-if="item.required" class="ml-0.5 text-destructive">*</span>
+          </span>
+          <template v-if="batch">
+            <Badge v-if="item.restart_required" variant="warning">改后需重启</Badge>
+            <Badge v-else variant="success">立即生效</Badge>
+            <Badge v-if="item.secret" variant="secondary">密钥</Badge>
+            <Badge v-if="item.secret && !item.configured" variant="destructive">未配置</Badge>
+          </template>
+          <template v-else>
+            <Badge v-if="item.secret" variant="warning">敏感 · 只写</Badge>
+            <Badge v-if="item.source === 'db'" variant="success">页面覆盖</Badge>
+            <Badge v-else-if="item.source === 'env'" variant="secondary">环境变量{{ item.env_name ? ` ${item.env_name}` : '' }}</Badge>
+            <Badge v-else variant="outline">默认值</Badge>
+            <Badge v-if="item.restart_required" variant="warning">改后需重启</Badge>
+          </template>
+        </div>
+        <p v-if="!batch" class="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
           {{ item.key }}<span v-if="item.env_name" class="text-muted-foreground/70"> · env {{ item.env_name }} 回落</span>
         </p>
-        <p v-if="item.desc" class="mt-1 text-[12px] leading-relaxed text-muted-foreground">{{ item.desc }}</p>
-        <p v-if="item.updated_at" class="mt-1 text-[11px] text-muted-foreground">
+        <p v-if="item.desc" class="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">{{ item.desc }}</p>
+        <p v-if="!batch && item.updated_at" class="mt-1 text-[11px] text-muted-foreground">
           v{{ item.version ?? 0 }} · {{ item.updated_by ?? '' }} · {{ fmtDate(item.updated_at) }}
         </p>
       </div>
 
-      <div class="min-w-0">
-        <div v-if="item.type === 'boolean'" class="flex items-center gap-2 pt-1">
+      <div class="flex min-w-0 items-start gap-1.5">
+        <div class="min-w-0 flex-1">
+        <div v-if="item.type === 'boolean'" class="flex h-9 items-center gap-2">
           <Switch v-model="boolDrafts[item.key]" />
-          <span class="text-sm">{{ boolDrafts[item.key] ? '开启' : '关闭' }}</span>
+          <span class="text-[12px] text-muted-foreground">{{ boolDrafts[item.key] ? '开启' : '关闭' }}</span>
         </div>
         <Textarea
           v-else-if="item.type === 'json' || (item.secret && String(item.key).includes('private_key'))"
           v-model="drafts[item.key]"
           :rows="item.secret ? 4 : 3"
           class="font-mono text-[12.5px]"
-          :placeholder="item.secret ? (item.configured ? `已配置（${item.value}），填入新值覆盖，留空不改` : '尚未配置，填入后加密保存') : ''"
+          :placeholder="item.secret ? (batch ? (item.configured ? '已配置，留空不改' : '未配置') : (item.configured ? `已配置（${item.value}），填入新值覆盖，留空不改` : '尚未配置，填入后加密保存')) : ''"
         />
         <Input
           v-else
           v-model="drafts[item.key]"
-          :type="item.type === 'number' ? 'number' : item.secret ? 'password' : 'text'"
-          :placeholder="item.secret ? (item.configured ? `已配置（${item.value}），填入新值覆盖，留空不改` : '尚未配置，填入后加密保存') : ''"
+          :type="item.type === 'number' ? 'number' : item.secret && !batch ? 'password' : 'text'"
+          :placeholder="item.secret ? (batch ? (item.configured ? '已配置，留空不改' : '未配置') : (item.configured ? `已配置（${item.value}），填入新值覆盖，留空不改` : '尚未配置，填入后加密保存')) : ''"
           autocomplete="off"
         />
+        </div>
+        <Button v-if="batch" variant="ghost" size="sm" title="版本历史" @click="openVersions(item)"><History /></Button>
       </div>
 
-      <div class="flex gap-1.5">
+      <div v-if="!batch" class="flex gap-1.5">
         <Button size="sm" :disabled="!isDirty(item) || savingKey === item.key" @click="save(item)">
           <Save />{{ savingKey === item.key ? '保存中…' : '保存' }}
         </Button>
         <Button variant="ghost" size="sm" title="版本历史" @click="openVersions(item)"><History /></Button>
       </div>
+    </div>
     </div>
 
     <Dialog v-model:open="versionsOpen" :title="`版本历史 · ${versionsTarget?.label ?? ''}`" :desc="versionsTarget?.key" class="max-w-xl">

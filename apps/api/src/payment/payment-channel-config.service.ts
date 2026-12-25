@@ -96,13 +96,16 @@ const WECHAT_REQUIRED = [
   'private_key', 'platform_public_key', 'notify_url',
 ];
 // 模板键按神泉 console 表单顺序（App ID→商户号→商户证书序列号→API v3 Key→
-// 商户私钥→平台公钥/证书→平台证书序列号→API Base 地址→支付/退款回调地址→
-// 回调容差），存储用本端适配器读的 snake_case 键；神泉 camelCase 键保存/导入
-// 时映射兼容（见 CONFIG_KEY_ALIASES）。沙箱为本端附加项，排最后。
+// 商户私钥→平台公钥/证书→平台证书序列号→支付/退款回调地址→回调容差），
+// 存储/模板/JSON/API 契约键一律 snake_case；旧 camelCase 键读/保存/导入时
+// 归一化兼容（见 CONFIG_KEY_ALIASES），保存与导出只写 snake_case。
+// 微信 API Base 地址不设配置项：运行时适配器写死官方域名
+// https://api.mch.weixin.qq.com（meta-payment-core wechat adapter API_HOST），
+// 存量 api_base/apiBase 等旧键读时剥离、保存不回写。沙箱为本端附加项，排最后。
 // 地址类预填官方默认，密钥空，回调容差默认 300 秒。
 const WECHAT_TEMPLATE = [
   'app_id', 'mch_id', 'cert_serial_no', 'api_v3_key', 'private_key',
-  'platform_public_key', 'platform_cert_serial_no', 'api_base', 'notify_url',
+  'platform_public_key', 'platform_cert_serial_no', 'notify_url',
   'refund_notify_url', 'webhook_tolerance_seconds', 'sandbox',
 ];
 const ALIPAY_TEMPLATE = [
@@ -110,7 +113,6 @@ const ALIPAY_TEMPLATE = [
   'return_url', 'sandbox',
 ];
 const TEMPLATE_DEFAULTS: Record<string, unknown> = {
-  api_base: 'https://api.mch.weixin.qq.com',
   webhook_tolerance_seconds: 300,
   gateway_url: 'https://openapi.alipay.com/gateway.do',
 };
@@ -248,7 +250,6 @@ const CONFIG_FIELD_LABELS: Record<string, string> = {
   alipay_public_key: '支付宝公钥',
   platform_public_key: '平台公钥 / 证书',
   platform_cert_serial_no: '平台证书序列号',
-  api_base: 'API Base 地址',
   notify_url: '支付回调地址',
   refund_notify_url: '退款回调地址',
   webhook_tolerance_seconds: '回调容差（秒）',
@@ -288,7 +289,6 @@ export function configFieldInput(
     cert_serial_no: ['请输入商户证书序列号', 64],
     api_v3_key: ['请输入 32 字节 API v3 Key', 32],
     platform_cert_serial_no: ['请输入平台证书序列号', 64],
-    api_base: ['请输入 API Base 地址', 200],
     notify_url: [channel === 'alipay' ? '请输入异步回调地址' : '请输入支付回调地址', 200],
     refund_notify_url: ['请输入退款回调地址', 200],
     webhook_tolerance_seconds: ['请输入回调容差（秒）', 10],
@@ -319,30 +319,119 @@ export function configFieldOrder(channel: string): string[] {
   return [];
 }
 
-/** 神泉 camelCase 配置键 -> 本端适配器读的 snake_case 键（映射兼容，不改运行时） */
+/** 微信官方 API 域名（运行时写死，不作配置项；旧键读取时回此默认） */
+export const WECHAT_API_BASE = 'https://api.mch.weixin.qq.com';
+
+/**
+ * 旧 camelCase 配置键 -> snake_case 契约键（仅入站兼容：存量 config 读取、
+ * 保存入参、JSON 导入；落库/导出/API 响应一律 snake_case）。
+ * 未登记的 camelCase 键按通用规则转 snake_case（如 customFlag -> custom_flag），
+ * 已是 snake_case 的键原样保留。
+ * 另两端旧导出用的 snake_case 简写键（cert_serial/platform_serial/public_key）
+ * 只在对应渠道语义内入站别名到本端 canonical 键，见 CHANNEL_CONFIG_KEY_ALIASES；
+ * 通用渠道的同名自定义键原样保留，不误伤。
+ */
 const CONFIG_KEY_ALIASES: Record<string, string> = {
-  apiBase: 'api_base',
   apiV3Key: 'api_v3_key',
   appId: 'app_id',
   certSerialNo: 'cert_serial_no',
+  serialNo: 'cert_serial_no',
+  merchantCertSerialNo: 'cert_serial_no',
   mchId: 'mch_id',
   notifyUrl: 'notify_url',
   platformCertSerialNo: 'platform_cert_serial_no',
+  platformSerialNo: 'platform_cert_serial_no',
   platformPublicKey: 'platform_public_key',
   privateKey: 'private_key',
+  merchantPrivateKey: 'private_key',
+  appPrivateKey: 'private_key',
   publicKey: 'alipay_public_key',
+  alipayPublicKey: 'alipay_public_key',
   refundNotifyUrl: 'refund_notify_url',
   webhookToleranceSeconds: 'webhook_tolerance_seconds',
   gatewayUrl: 'gateway_url',
   returnUrl: 'return_url',
 };
 
-export function canonicalConfigKey(field: string): string {
-  return CONFIG_KEY_ALIASES[field] ?? field;
+/**
+ * 跨端旧导出 snake_case 简写键 -> 本端 canonical 键（仅入站兼容，渠道作用域）：
+ * 微信 cert_serial/platform_serial、支付宝 public_key。其他渠道（含通用渠道）
+ * 的同名键是自定义参数，原样保留。
+ */
+const CHANNEL_CONFIG_KEY_ALIASES: Record<string, Record<string, string>> = {
+  wechat: {
+    cert_serial: 'cert_serial_no',
+    platform_serial: 'platform_cert_serial_no',
+  },
+  alipay: {
+    public_key: 'alipay_public_key',
+  },
+};
+
+/** 微信已删除的 API Base 旧键（snake/camel 各种写法）：读/保存/导入一律剥离不回写 */
+const WECHAT_DROPPED_KEYS = new Set([
+  'api_base', 'apiBase', 'api_base_url', 'apiBaseUrl', 'base_url', 'baseUrl',
+]);
+
+export function isDroppedConfigKey(channel: string, field: string): boolean {
+  return channel === 'wechat' && WECHAT_DROPPED_KEYS.has(String(field ?? '').trim());
+}
+
+export function canonicalConfigKey(field: string, channel?: string): string {
+  const key = String(field ?? '').trim();
+  const channelAlias = channel ? CHANNEL_CONFIG_KEY_ALIASES[channel]?.[key] : undefined;
+  if (channelAlias) return channelAlias;
+  if (CONFIG_KEY_ALIASES[key]) return CONFIG_KEY_ALIASES[key];
+  // 通用 camelCase -> snake_case（连续大写按词界拆，如 notifyURL -> notify_url）
+  return key
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase();
+}
+
+function isEmptyConfigValue(v: unknown): boolean {
+  return v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+}
+
+/**
+ * 存量 config 归一化：旧 camelCase 键转 snake_case、跨端旧导出简写键按渠道
+ * 别名到 canonical 键、微信 api_base 等旧键剥离、enabled 剥离（启停以 status
+ * 列为准）。同字段 canonical 与 camel/别名键并存时，非空的 canonical 值优先；
+ * canonical 为空/掩码而 camel/别名有真实值时取后者，
+ * 避免掩码占位覆盖真实密钥。false/0 视为真实值不被覆盖。
+ */
+export function normalizeConfigObject(
+  channel: string,
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const fromSnake = new Set<string>();
+  for (const [rawField, value] of Object.entries(raw ?? {})) {
+    const trimmed = rawField.trim();
+    if (!trimmed || trimmed === 'enabled' || isDroppedConfigKey(channel, trimmed)) continue;
+    const field = canonicalConfigKey(trimmed, channel);
+    if (!field || field === 'enabled') continue;
+    const exactSnake = trimmed === field;
+    if (!(field in out)) {
+      out[field] = value;
+      if (exactSnake) fromSnake.add(field);
+      continue;
+    }
+    const current = out[field];
+    const currentUseless = isEmptyConfigValue(current) || isMaskedSecret(current);
+    const nextUseless = isEmptyConfigValue(value) || isMaskedSecret(value);
+    if (currentUseless && !nextUseless) {
+      out[field] = value;
+      if (exactSnake) fromSnake.add(field);
+    } else if (!currentUseless && !nextUseless && exactSnake && !fromSnake.has(field)) {
+      out[field] = value;
+      fromSnake.add(field);
+    }
+  }
+  return out;
 }
 
 const TEMPLATE_FIELD_DESCS: Record<string, string> = {
-  api_base: '微信支付 API 域名，官方默认即可',
   platform_cert_serial_no: '微信支付平台证书序列号（公钥模式可不填）',
   refund_notify_url: '退款结果通知地址（可选）',
   webhook_tolerance_seconds: '回调时间戳允许偏差，默认 300 秒',
@@ -652,7 +741,8 @@ export class PaymentChannelConfigService implements OnModuleInit {
     if (!raw) return {};
     try {
       const parsed = JSON.parse(decryptValue(raw));
-      return isPlainObject(parsed) ? parsed : {};
+      // 存量旧 camelCase 键读时归一化为 snake_case，微信 api_base 旧键剥离
+      return isPlainObject(parsed) ? normalizeConfigObject(row.channel_type, parsed) : {};
     } catch (e) {
       // 解密/解析失败不猜测、不回落旧键掩盖损坏：渠道按未配置处理并告警
       this.logger.error(`[payment] 渠道 ${row.channel_type} 配置解密失败，按未配置处理：${(e as Error).message}`);
@@ -712,12 +802,16 @@ export class PaymentChannelConfigService implements OnModuleInit {
   getString(key: string): string {
     const parsed = this.parseChannelKey(key);
     if (parsed && parsed.field !== 'enabled') {
+      // 微信 API Base 已删配置项：旧键读取回官方默认域名（运行时同此写死值）
+      if (isDroppedConfigKey(parsed.channel, parsed.field)) return WECHAT_API_BASE;
+      const field = canonicalConfigKey(parsed.field, parsed.channel);
       const state = this.getChannel(parsed.channel);
-      if (state && parsed.field in state.config) {
-        const v = state.config[parsed.field];
+      if (state && field in state.config) {
+        const v = state.config[field];
         return v === null || v === undefined ? '' : String(v);
       }
       if (!isAdapterSupported(parsed.channel)) return '';
+      return this.config.getString(`payment.${parsed.channel}.${field}`);
     }
     return this.config.getString(key);
   }
@@ -728,12 +822,16 @@ export class PaymentChannelConfigService implements OnModuleInit {
       const state = this.getChannel(parsed.channel);
       if (state) {
         if (parsed.field === 'enabled') return state.row.status === 1;
-        if (parsed.field in state.config) {
-          const v = state.config[parsed.field];
+        const field = canonicalConfigKey(parsed.field, parsed.channel);
+        if (field in state.config) {
+          const v = state.config[field];
           return v === true || ['true', '1', 'on', 'yes'].includes(String(v).trim().toLowerCase());
         }
       }
       if (!isAdapterSupported(parsed.channel)) return false;
+      return this.config.getBool(
+        `payment.${parsed.channel}.${canonicalConfigKey(parsed.field, parsed.channel)}`,
+      );
     }
     return this.config.getBool(key);
   }
@@ -743,7 +841,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
   /** config 脱敏副本：密钥键掩码，其余原样 */
   private maskConfig(channel: string, config: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
-    for (const [field, value] of Object.entries(config)) {
+    for (const [field, value] of Object.entries(normalizeConfigObject(channel, config))) {
       out[field] = isSecretField(channel, field)
         ? String(value ?? '') ? maskValue(String(value)) : ''
         : value;
@@ -830,25 +928,43 @@ export class PaymentChannelConfigService implements OnModuleInit {
     replace: boolean,
     changed: string[],
   ): { config: Record<string, unknown>; statusFromEnabled?: number } {
-    const config: Record<string, unknown> = replace ? {} : { ...current };
+    // 存量先归一化：旧 camelCase 密钥在此转 snake_case，掩码保留才找得到原值；
+    // 微信 api_base 等已删旧键不进 current，保存自然不回写。
+    const normalizedCurrent = normalizeConfigObject(channel, current);
+    const config: Record<string, unknown> = replace ? {} : { ...normalizedCurrent };
     let statusFromEnabled: number | undefined;
+    // 入参同字段 snake/camel 并存时先择一：真实值优先于空/掩码，snake 优先于 camel
+    const chosen = new Map<string, { raw: unknown; exactSnake: boolean }>();
     for (const [rawField, raw] of Object.entries(incoming)) {
-      const field = canonicalConfigKey(rawField.trim());
+      const trimmed = rawField.trim();
+      if (!trimmed || isDroppedConfigKey(channel, trimmed)) continue;
+      const field = canonicalConfigKey(trimmed, channel);
       if (!field) continue;
       if (field === 'enabled') {
         statusFromEnabled = raw === true || raw === 1 || raw === 'true' ? 1 : 0;
         continue;
       }
+      const exactSnake = trimmed === field;
+      const prev = chosen.get(field);
+      if (!prev) { chosen.set(field, { raw, exactSnake }); continue; }
+      const prevUseless = isEmptyConfigValue(prev.raw) || isMaskedSecret(prev.raw);
+      const nextUseless = isEmptyConfigValue(raw) || isMaskedSecret(raw);
+      if ((prevUseless && !nextUseless) || (!prevUseless && !nextUseless && exactSnake && !prev.exactSnake)) {
+        chosen.set(field, { raw, exactSnake });
+      }
+    }
+    for (const [field, { raw }] of chosen) {
       if (isSecretField(channel, field) && isMaskedSecret(raw)) {
-        if (field in current) config[field] = current[field];
+        // 掩码/留空保留原密钥（current 已归一化，旧 camel 存量也找得到）
+        if (field in normalizedCurrent) config[field] = normalizedCurrent[field];
         continue;
       }
       const parsed = this.normalizeValue(channel, field, raw);
-      if (current[field] !== parsed) changed.push(field);
+      if (normalizedCurrent[field] !== parsed) changed.push(field);
       config[field] = parsed;
     }
     if (replace) {
-      for (const field of Object.keys(current)) {
+      for (const field of Object.keys(normalizedCurrent)) {
         if (!(field in config)) changed.push(`-${field}`);
       }
     }
@@ -992,12 +1108,17 @@ export class PaymentChannelConfigService implements OnModuleInit {
     if (!parsed || !isAdapterSupported(parsed.channel)) {
       throw new BadRequestException(`非已知渠道配置键：${key}`);
     }
-    const schema = CONFIG_SCHEMAS.find((s) => s.key === key);
+    if (isDroppedConfigKey(parsed.channel, parsed.field)) {
+      throw new BadRequestException('微信 API Base 地址已移除配置项，运行时固定使用官方域名');
+    }
+    const field = canonicalConfigKey(parsed.field, parsed.channel);
+    const snakeKey = `payment.${parsed.channel}.${field}`;
+    const schema = CONFIG_SCHEMAS.find((s) => s.key === snakeKey);
     if (!schema) throw new BadRequestException(`未知配置项：${key}`);
-    this.updateChannel(parsed.channel, { values: { [parsed.field]: value } }, updatedBy);
-    const effective = schema.type === 'boolean' ? this.getBool(key) : this.getString(key);
+    this.updateChannel(parsed.channel, { values: { [field]: value } }, updatedBy);
+    const effective = schema.type === 'boolean' ? this.getBool(snakeKey) : this.getString(snakeKey);
     return {
-      key,
+      key: snakeKey,
       value: schema.secret ? maskValue(String(effective ?? '')) : effective,
       version: 0,
       source: 'db' as const,
@@ -1019,7 +1140,8 @@ export class PaymentChannelConfigService implements OnModuleInit {
     for (const state of this.listChannels()) {
       const channel = state.row.channel_type;
       const masked: Record<string, unknown> = {};
-      for (const [field, value] of Object.entries(state.config)) {
+      // 导出只出 snake_case：存量 camel 归一化、微信 api_base 旧键剥离
+      for (const [field, value] of Object.entries(normalizeConfigObject(channel, state.config))) {
         masked[field] = isSecretField(channel, field)
           ? String(value ?? '') ? PAYMENT_SECRET_MASK : ''
           : value;
@@ -1048,7 +1170,8 @@ export class PaymentChannelConfigService implements OnModuleInit {
 
   /**
    * 导入校验（后端再校验，不信任前端）：顶层只认
-   * version/app_code/channels/general，app_code 防串；channels 为通用 map，
+   * version/app_code/channels/general（旧 appCode 兼容入站，导出只出 app_code），
+   * app_code 防串；channels 为通用 map，
    * 任意 channel_type 均可（新渠道导入即新增）；渠道对象认元信息键 +
    * config/extra 对象，其余键按平铺 config 字段兼容旧结构；general 白名单；
    * 密钥掩码/空串 → keep。
@@ -1057,16 +1180,17 @@ export class PaymentChannelConfigService implements OnModuleInit {
     if (!isPlainObject(data)) throw new BadRequestException('导入内容必须是 JSON 对象');
     const unknown: string[] = [];
     for (const k of Object.keys(data)) {
-      if (!['version', 'app_code', 'channels', 'general'].includes(k)) unknown.push(k);
+      if (!['version', 'app_code', 'appCode', 'channels', 'general'].includes(k)) unknown.push(k);
     }
     if (data.version !== PAYMENT_JSON_VERSION) {
       throw new BadRequestException(
         `version 必须是 ${PAYMENT_JSON_VERSION}，收到：${JSON.stringify(data.version ?? null)}`,
       );
     }
-    if (data.app_code !== PAYMENT_APP_CODE) {
+    const importAppCode = data.app_code ?? data.appCode;
+    if (importAppCode !== PAYMENT_APP_CODE) {
       throw new BadRequestException(
-        `app_code 必须是 ${PAYMENT_APP_CODE}，收到：${JSON.stringify(data.app_code ?? null)}（疑似其他项目的配置文件，已拒绝）`,
+        `app_code 必须是 ${PAYMENT_APP_CODE}，收到：${JSON.stringify(importAppCode ?? null)}（疑似其他项目的配置文件，已拒绝）`,
       );
     }
     if (data.channels !== undefined && !isPlainObject(data.channels)) {
@@ -1077,22 +1201,54 @@ export class PaymentChannelConfigService implements OnModuleInit {
     }
 
     const META_KEYS = ['name', 'description', 'checkout_kind', 'status', 'sort_order', 'enabled', 'extra'];
+    // 旧 camelCase 元信息键入站兼容（导出/API 只出 snake_case）
+    const META_ALIASES: Record<string, string> = {
+      checkoutKind: 'checkout_kind', sortOrder: 'sort_order',
+    };
     const entries: PaymentJsonEntry[] = [];
     const channels = (data.channels ?? {}) as Record<string, unknown>;
     for (const [channelRaw, obj] of Object.entries(channels)) {
       const channel = validateChannelType(channelRaw);
       if (!isPlainObject(obj)) throw new BadRequestException(`channels.${channel} 必须是对象`);
       const state = this.getChannel(channel);
-      const configFields = new Map<string, unknown>();
-      // 平铺字段（旧结构兼容）先入，config 对象后入覆盖同名
-      for (const [k, v] of Object.entries(obj)) {
-        if (!META_KEYS.includes(k) && k !== 'config') configFields.set(k, v);
+      // 渠道对象内旧 channelType/appCode 只作防串校验，不落库
+      if (obj.channelType !== undefined && obj.channelType !== channel) {
+        throw new BadRequestException(`channels.${channel}.channelType 与渠道键不一致，已拒绝`);
       }
-      if (obj.config !== undefined) {
-        if (!isPlainObject(obj.config)) {
-          throw new BadRequestException(`channels.${channel}.config 必须是对象`);
+      if (obj.channel_type !== undefined && obj.channel_type !== channel) {
+        throw new BadRequestException(`channels.${channel}.channel_type 与渠道键不一致，已拒绝`);
+      }
+      const objAppCode = obj.app_code ?? obj.appCode;
+      if (objAppCode !== undefined && objAppCode !== PAYMENT_APP_CODE) {
+        throw new BadRequestException(`channels.${channel}.app_code 不是 ${PAYMENT_APP_CODE}，已拒绝`);
+      }
+      const metaObj: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        const metaKey = META_KEYS.includes(k) ? k : META_ALIASES[k];
+        if (metaKey && !(metaKey in metaObj)) metaObj[metaKey] = v;
+        else if (metaKey && k === metaKey) metaObj[metaKey] = v; // snake 优先于 camel
+      }
+      // 平铺字段（旧结构兼容）先入，config 对象后入；统一归一化为 snake_case
+      // 并去重（真实值优先于空/掩码、snake 优先于 camel），微信 api_base 旧键剥离
+      const flat: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (!META_KEYS.includes(k) && !META_ALIASES[k] && k !== 'config'
+          && k !== 'channel_type' && k !== 'channelType' && k !== 'app_code' && k !== 'appCode') {
+          flat[k] = v;
         }
-        for (const [k, v] of Object.entries(obj.config)) configFields.set(k, v);
+      }
+      if (obj.config !== undefined && !isPlainObject(obj.config)) {
+        throw new BadRequestException(`channels.${channel}.config 必须是对象`);
+      }
+      const configFields = normalizeConfigObject(channel, flat);
+      if (isPlainObject(obj.config)) {
+        for (const [field, raw] of Object.entries(normalizeConfigObject(channel, obj.config))) {
+          const prev = configFields[field];
+          const prevUseless = isEmptyConfigValue(prev) || isMaskedSecret(prev);
+          const nextUseless = isEmptyConfigValue(raw) || isMaskedSecret(raw);
+          if (field in configFields && !prevUseless && nextUseless) continue;
+          configFields[field] = raw;
+        }
       }
       // 元信息 diff（status 与 enabled 并存时 status 优先）
       const metaCurrent: Record<string, unknown> = {
@@ -1104,10 +1260,10 @@ export class PaymentChannelConfigService implements OnModuleInit {
         extra: state?.extra ?? {},
       };
       for (const key of META_KEYS) {
-        if (!(key in obj)) continue;
-        if (key === 'enabled' && 'status' in obj) continue;
+        if (!(key in metaObj)) continue;
+        if (key === 'enabled' && 'status' in metaObj) continue;
         const field = key === 'enabled' ? 'status' : key;
-        let raw: unknown = obj[key];
+        let raw: unknown = metaObj[key];
         if (field === 'status') raw = raw === true || raw === 1 || raw === 'true' ? 1 : 0;
         if (field === 'sort_order') raw = this.parseSortOrder(raw, 0);
         if (field === 'checkout_kind') raw = validateCheckoutKind(channel, raw);
@@ -1136,8 +1292,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
           value: raw, channel, field, kind: 'meta',
         });
       }
-      for (const [rawField, raw] of configFields) {
-        const field = canonicalConfigKey(rawField);
+      for (const [field, raw] of Object.entries(configFields)) {
         const schema = channelFieldSchemas(channel).find((s) => fieldOf(s) === field);
         const currentRaw = state && field in state.config
           ? state.config[field]
@@ -1147,9 +1302,13 @@ export class PaymentChannelConfigService implements OnModuleInit {
     }
     if (isPlainObject(data.general)) {
       const schemas = new Map(generalSchemas().map((s) => [fieldOf(s), s]));
-      for (const [field, raw] of Object.entries(data.general)) {
+      const seenGeneral = new Set<string>();
+      for (const [rawField, raw] of Object.entries(data.general)) {
+        const field = canonicalConfigKey(rawField);
         const schema = schemas.get(field);
-        if (!schema) { unknown.push(`general.${field}`); continue; }
+        if (!schema) { unknown.push(`general.${rawField}`); continue; }
+        if (seenGeneral.has(field)) continue;
+        seenGeneral.add(field);
         entries.push(this.diffConfigEntry(undefined, field, raw, this.config.get(schema.key), schema));
       }
     }

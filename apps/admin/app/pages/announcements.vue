@@ -91,7 +91,7 @@ const LEVEL_LABELS: Record<string, string> = { info: '通知', warning: '提醒'
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="公告管理" desc="前台公告与维护通知">
       <template #actions>
         <Button size="sm" @click="openCreate"><Plus />新建公告</Button>

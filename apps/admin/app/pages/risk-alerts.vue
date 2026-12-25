@@ -218,7 +218,7 @@ async function lift(p: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader
       title="风控告警"
       desc="采集免费，消耗异常由网关风控报警：throttle 已自动限流待确认，封禁账号须管理员二次确认"

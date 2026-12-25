@@ -479,7 +479,8 @@ const buy = async () => {
   try {
     const order = await api.post('/billing/orders', { sku: p.sku });
     if (session !== paySession) return;
-    const pay = await api.post(`/billing/orders/${order.id}/pay`, { channel: selectedChannel.value });
+    const pay = await usePayment().initiate_payment({ order_id: order.id, channel: selectedChannel.value });
+    if (!pay) return;
     if (session !== paySession) return;
     payingOrder.value = order;
     payInfo.value = pay;

@@ -211,7 +211,7 @@ function togglePreviewId(id: string) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="技能中心" desc="平台内置技能的启停、环节挂载、安装导入与注入预览；用户自加技能在用户端本工作台维护，管理端不管">
       <template #actions>
       </template>

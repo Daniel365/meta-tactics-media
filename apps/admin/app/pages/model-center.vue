@@ -280,7 +280,7 @@ async function attachGroup() {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="模型中心" desc="只管平台供给与场景默认路由；用户桥接/BYOK 在用户端「我的模型」，后台只看聚合">
       <template #actions>
         <Button variant="outline" size="sm" @click="navigateTo('/gateway-assets')">去网关监控</Button>

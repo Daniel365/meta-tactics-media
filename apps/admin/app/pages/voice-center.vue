@@ -224,7 +224,7 @@ async function remove(row: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="音色中心" desc="平台全局音色维护（全部工作台可见）；用户自加音色在前台由各工作台自管，不在此维护">
       <template #actions>
         <Button size="sm" @click="openCreate"><Plus />新增全局音色</Button>

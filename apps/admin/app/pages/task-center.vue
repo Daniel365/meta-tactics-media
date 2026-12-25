@@ -124,7 +124,7 @@ async function cancelTask(t: any) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="任务中心" desc="跨工作台任务查询、筛选与取消">
       <template #actions>
       </template>

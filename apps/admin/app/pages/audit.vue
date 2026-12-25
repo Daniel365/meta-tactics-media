@@ -65,7 +65,7 @@ function prettyDetail(row: Row | null): string {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="审计日志" desc="管理员写操作留痕：调账、退款、改配置、结算打款等（只读）">
       <template #actions>
       </template>

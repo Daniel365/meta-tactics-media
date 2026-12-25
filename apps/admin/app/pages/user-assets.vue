@@ -73,7 +73,7 @@ function openPreview(row: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="用户资产审核" desc="用户提交资产的审核队列：通过 / 驳回 / 下架">
       <template #actions>
       </template>

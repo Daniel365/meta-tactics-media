@@ -131,7 +131,7 @@ async function executeCleanup() {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="存储治理" desc="文件用量按工作台与类型盘点、配额配置与临时文件清理">
       <template #actions>
       </template>

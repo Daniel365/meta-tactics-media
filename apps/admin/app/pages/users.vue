@@ -287,7 +287,7 @@ async function submitMember() {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="用户管理" desc="前台注册用户（邮箱账号），与管理员账号相互独立">
       <template #actions>
         <Button v-if="canWrite" size="sm" @click="openCreate"><Plus />新建用户</Button>

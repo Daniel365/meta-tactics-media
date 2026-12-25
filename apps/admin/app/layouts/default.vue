@@ -269,7 +269,7 @@ async function onLogout() {
     <!-- 主区域 -->
     <div class="flex min-w-0 flex-1 flex-col">
       <header class="glass-topbar sticky top-0 z-20">
-        <div class="flex h-14 items-center gap-2 px-4 sm:gap-3 sm:px-6">
+        <div class="flex h-14 items-center gap-2 px-3 sm:gap-3 sm:px-4 xl:px-5">
           <Button
             variant="ghost" size="icon" class="size-9 text-ink-secondary lg:hidden"
             aria-label="打开菜单"
@@ -415,7 +415,7 @@ async function onLogout() {
         <Separator />
       </header>
 
-      <main class="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6">
+      <main class="w-full min-w-0 flex-1 p-3 sm:p-4 xl:px-5">
         <slot />
       </main>
     </div>

@@ -668,12 +668,12 @@ const AUDIT_LABELS: Record<string, string> = {
  */
 .dash {
   display: grid;
-  gap: 20px;
+  gap: 16px;
   font-size: 14px;
   line-height: 1.5;
   color: var(--text-primary);
 }
-.dash-body { display: grid; gap: 24px; }
+.dash-body { display: grid; gap: 16px; }
 .muted { color: var(--text-tertiary); font-size: 13px; }
 .unit { color: var(--text-tertiary); font-size: 12px; font-weight: 400; }
 .refreshing { opacity: 0.55; pointer-events: none; transition: opacity 0.15s ease; }
@@ -687,7 +687,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 section { min-width: 0; }
 /* 玻璃面板：半透明白 + 发丝边 + 分层柔影，只透不模糊（性能）；布局/层级不变 */
 .metric-panel, .panel-main, .panel-side, .row-recent > section {
-  padding: 20px 24px; border-radius: 16px;
+  padding: 16px 20px; border-radius: 16px;
   background: var(--surface); border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-glass);
 }
@@ -696,7 +696,7 @@ section { min-width: 0; }
 }
 .section-head {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
-  gap: 4px 16px; margin-bottom: 16px;
+  gap: 4px 16px; margin-bottom: 12px;
 }
 .section-head h2 { font-size: 15px; line-height: 22px; font-weight: 600; }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; color: var(--text-tertiary); font-size: 12px; }
@@ -777,12 +777,12 @@ section { min-width: 0; }
 .secondary-hint { color: var(--text-tertiary); font-size: 12px; }
 
 /* 主图 + 侧栏：8/4 同构两行，侧栏与主图顶对齐 */
-.row-main { display: grid; gap: 24px; }
+.row-main { display: grid; gap: 16px; }
 @media (min-width: 1280px) {
-  .row-main { grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 24px; }
+  .row-main { grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 16px; }
 }
 @media (min-width: 1024px) and (max-width: 1279px) {
-  .row-main { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 24px; }
+  .row-main { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 16px; }
 }
 .chart-foot {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
@@ -826,8 +826,8 @@ a.cost-item:hover { color: var(--brand-strong); }
 .dist-amount { min-width: 80px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* 最近动态 */
-.row-recent { display: grid; gap: 24px; }
-@media (min-width: 1024px) { .row-recent { grid-template-columns: 1fr 1fr; gap: 24px; } }
+.row-recent { display: grid; gap: 16px; }
+@media (min-width: 1024px) { .row-recent { grid-template-columns: 1fr 1fr; gap: 16px; } }
 .recent-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border-subtle); }
 .recent-list li { border-bottom: 1px solid var(--border-subtle); }
 .recent-row {
@@ -849,7 +849,7 @@ a.cost-item:hover { color: var(--brand-strong); }
 .error-banner { font-size: 13px; line-height: 20px; }
 
 /* 骨架屏对齐新布局（Skeleton 组件自带脉冲） */
-.skeleton { display: grid; gap: 24px; }
+.skeleton { display: grid; gap: 16px; }
 .sk-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 @media (prefers-reduced-motion: reduce) {
   .refreshing { transition: none; }
@@ -859,7 +859,7 @@ a.cost-item:hover { color: var(--brand-strong); }
   .dist-amount { min-width: 68px; }
   .metric { padding: 16px 16px 12px 0; }
   .metric-value { font-size: 24px; line-height: 30px; }
-  .dash-body { gap: 32px; }
+  .dash-body { gap: 20px; }
 }
 
 </style>

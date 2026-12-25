@@ -99,7 +99,7 @@ const GENERIC_FIELD_LABELS: Record<string, string> = {
   app_id: 'App ID', mch_id: '商户号', merchant_id: '商户号', mer_id: '商户号',
   api_v3_key: 'API v3 Key', cert_serial_no: '商户证书序列号', private_key: '商户私钥',
   public_key: '支付宝公钥', alipay_public_key: '支付宝公钥', platform_public_key: '平台公钥 / 证书',
-  platform_cert_serial_no: '平台证书序列号', api_base: 'API Base 地址',
+  platform_cert_serial_no: '平台证书序列号',
   notify_url: '支付回调地址', refund_notify_url: '退款回调地址', webhook_tolerance_seconds: '回调容差（秒）',
   return_url: '同步返回地址', sandbox: '沙箱模式',
   gateway: '网关地址', gateway_url: '网关地址', mode: '接入方式', sign_type: '签名方式', charset: '字符编码',
@@ -109,12 +109,60 @@ const META_LABELS: Record<string, string> = {
   created: '新增渠道', status: '是否启用', sort_order: '排序', name: '渠道名称',
   description: '渠道描述', checkout_kind: '结算方式', extra: '扩展参数',
 }
+/* 契约键一律 snake_case：旧 camelCase 键仅入站兼容，表单/JSON 展示与保存 payload 只出 snake_case。
+   另两端旧导出简写键（cert_serial/platform_serial/public_key）只在对应渠道内别名到 canonical 键，
+   通用渠道同名自定义键原样保留。微信 API Base 地址已删配置项（运行时固定官方域名），旧键一律剥离不展示不回写。 */
+const CONFIG_KEY_ALIASES: Record<string, string> = {
+  apiV3Key: 'api_v3_key', appId: 'app_id', certSerialNo: 'cert_serial_no', serialNo: 'cert_serial_no',
+  merchantCertSerialNo: 'cert_serial_no', mchId: 'mch_id', notifyUrl: 'notify_url',
+  platformCertSerialNo: 'platform_cert_serial_no', platformSerialNo: 'platform_cert_serial_no',
+  platformPublicKey: 'platform_public_key', privateKey: 'private_key',
+  merchantPrivateKey: 'private_key', appPrivateKey: 'private_key',
+  publicKey: 'alipay_public_key', alipayPublicKey: 'alipay_public_key',
+  refundNotifyUrl: 'refund_notify_url', webhookToleranceSeconds: 'webhook_tolerance_seconds',
+  gatewayUrl: 'gateway_url', returnUrl: 'return_url',
+}
+const CHANNEL_CONFIG_KEY_ALIASES: Record<string, Record<string, string>> = {
+  wechat: { cert_serial: 'cert_serial_no', platform_serial: 'platform_cert_serial_no' },
+  alipay: { public_key: 'alipay_public_key' },
+}
+const WECHAT_DROPPED_KEYS = new Set(['api_base', 'apiBase', 'api_base_url', 'apiBaseUrl', 'base_url', 'baseUrl'])
+function canonicalConfigKey(field: string, channel?: string): string {
+  const key = String(field ?? '').trim()
+  return (channel ? CHANNEL_CONFIG_KEY_ALIASES[channel]?.[key] : undefined) ?? CONFIG_KEY_ALIASES[key] ?? key
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+}
+function isDroppedConfigKey(channel: string, field: string): boolean {
+  return channel === 'wechat' && WECHAT_DROPPED_KEYS.has(String(field ?? '').trim())
+}
+function normalizeConfigObject(channel: string, raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  const fromSnake = new Set<string>()
+  const useless = (v: unknown) => v === null || v === undefined
+    || (typeof v === 'string' && (v.trim() === '' || v.includes('********')))
+  for (const [rawField, value] of Object.entries(raw ?? {})) {
+    const trimmed = rawField.trim()
+    if (!trimmed || trimmed === 'enabled' || isDroppedConfigKey(channel, trimmed)) continue
+    const field = canonicalConfigKey(trimmed, channel)
+    if (!field || field === 'enabled') continue
+    const exactSnake = trimmed === field
+    if (!(field in out)) { out[field] = value; if (exactSnake) fromSnake.add(field); continue }
+    if (useless(out[field]) && !useless(value)) { out[field] = value; if (exactSnake) fromSnake.add(field) }
+    else if (!useless(out[field]) && !useless(value) && exactSnake && !fromSnake.has(field)) {
+      out[field] = value; fromSnake.add(field)
+    }
+  }
+  return out
+}
 function fieldLabel(channel: string, field: string): string {
+  const key = canonicalConfigKey(field, channel)
   for (const kind of checkoutCatalog.value[channel]?.kinds ?? []) {
-    const hit = kind.template_fields.find((f) => f.field === field)
+    const hit = kind.template_fields.find((f) => f.field === key)
     if (hit) return hit.label
   }
-  return GENERIC_FIELD_LABELS[field] ?? ''
+  return GENERIC_FIELD_LABELS[key] ?? ''
 }
 function changedLabel(channel: string, item: string): string {
   const key = item.replace(/^-/, '')
@@ -128,7 +176,7 @@ function checkoutDefOf(channel: string, kind: string): CheckoutKind | undefined 
 }
 
 function notifyUrl(ch: PaymentChannel): string {
-  const v = ch.config?.notify_url
+  const v = normalizeConfigObject(ch.channel_type, ch.config ?? {}).notify_url
   return typeof v === 'string' ? v : ''
 }
 async function copyText(text: string) {
@@ -299,8 +347,9 @@ function textToValue(text: string): unknown {
 /** 控件类型：后端元数据优先，兜底按神泉口径（私钥/公钥/证书文本域，沙箱开关，其余普通输入，不用密码框） */
 function rowInputType(key: string, meta?: string): KvRow['input_type'] {
   if (meta === 'textarea' || meta === 'switch' || meta === 'input') return meta
-  if (key === 'sandbox') return 'switch'
-  if (['private_key', 'platform_public_key', 'alipay_public_key', 'public_key'].includes(key)) return 'textarea'
+  const field = canonicalConfigKey(key, form.channel_type.trim())
+  if (field === 'sandbox') return 'switch'
+  if (['private_key', 'platform_public_key', 'alipay_public_key'].includes(field)) return 'textarea'
   return 'input'
 }
 function sortKvRows(rows: KvRow[]): KvRow[] {
@@ -339,7 +388,7 @@ function applyTemplate(notify = true) {
   let added = 0
   if (configMode.value === 'json') {
     let parsed: Record<string, unknown> = {}
-    try { parsed = JSON.parse(configJsonText.value || '{}') } catch { parsed = {} }
+    try { parsed = normalizeConfigObject(form.channel_type.trim(), JSON.parse(configJsonText.value || '{}')) } catch { parsed = {} }
     const ordered: Record<string, unknown> = {}
     for (const f of def.template_fields) {
       if (!(f.field in parsed)) added++
@@ -348,6 +397,10 @@ function applyTemplate(notify = true) {
     for (const [k, v] of Object.entries(parsed)) if (!(k in ordered)) ordered[k] = v
     configJsonText.value = JSON.stringify(ordered, null, 2)
   } else {
+    for (const row of kvRows.value) {
+      if (row.key.trim()) row.key = canonicalConfigKey(row.key, form.channel_type.trim())
+    }
+    kvRows.value = kvRows.value.filter((r) => !isDroppedConfigKey(form.channel_type.trim(), r.key))
     const existing = new Set(kvRows.value.map((r) => r.key.trim()).filter(Boolean))
     for (const f of def.template_fields) {
       if (existing.has(f.field)) continue
@@ -428,7 +481,7 @@ function openEdit(ch: PaymentChannel) {
       desc: f.desc,
     })
   }
-  for (const [key, value] of Object.entries(ch.config ?? {})) {
+  for (const [key, value] of Object.entries(normalizeConfigObject(ch.channel_type, ch.config ?? {}))) {
     if (seen.has(key)) continue
     const secret = SECRET_KEY_RE.test(key)
     const label = fieldLabel(ch.channel_type, key)
@@ -456,7 +509,7 @@ function openEdit(ch: PaymentChannel) {
     })
   }
   kvRows.value = rows.length ? sortKvRows(rows) : [blankRow()]
-  configJsonText.value = JSON.stringify(ch.config ?? {}, null, 2)
+  configJsonText.value = JSON.stringify(normalizeConfigObject(ch.channel_type, ch.config ?? {}), null, 2)
   configMode.value = 'kv'
   formOpen.value = true
 }
@@ -466,23 +519,23 @@ function buildConfig(): Record<string, unknown> | null {
     try {
       const parsed = JSON.parse(configJsonText.value || '{}')
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('商户参数必须是 JSON 对象')
-      return parsed
+      return normalizeConfigObject(form.channel_type.trim(), parsed)
     } catch (e: any) {
       toast.error('商户参数 JSON 不合法', String(e?.message ?? ''))
       return null
     }
   }
-  const config: Record<string, unknown> = {}
+  const rawConfig: Record<string, unknown> = {}
   for (const row of kvRows.value) {
     const key = row.key.trim()
-    if (!key) continue
+    if (!key || isDroppedConfigKey(form.channel_type.trim(), key)) continue
     if (row.secret && !row.value.trim()) {
-      if (row.configured) config[key] = '********' // 掩码保留原密钥
+      if (row.configured) rawConfig[key] = '********' // 掩码保留原密钥
       continue
     }
-    config[key] = textToValue(row.value)
+    rawConfig[key] = textToValue(row.value)
   }
-  return config
+  return normalizeConfigObject(form.channel_type.trim(), rawConfig)
 }
 
 function switchConfigMode(mode: 'kv' | 'json') {
@@ -493,7 +546,7 @@ function switchConfigMode(mode: 'kv' | 'json') {
     configJsonText.value = JSON.stringify(config, null, 2)
   } else {
     try {
-      const parsed = JSON.parse(configJsonText.value || '{}')
+      const parsed = normalizeConfigObject(form.channel_type.trim(), JSON.parse(configJsonText.value || '{}'))
       kvRows.value = Object.entries(parsed).map(([key, value]) => {
         const secret = SECRET_KEY_RE.test(key)
         const label = fieldLabel(form.channel_type.trim(), key)
@@ -506,6 +559,7 @@ function switchConfigMode(mode: 'kv' | 'json') {
           required: false,
           known: !!label,
           desc: '',
+          input_type: rowInputType(key), placeholder: '', maxlength: null, rows: null,
         }
       })
       if (!kvRows.value.length) kvRows.value = [blankRow()]
@@ -668,24 +722,26 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
 
     <template v-if="!loading && !error">
       <Card v-if="generalGroup">
-        <CardHeader>
-          <CardTitle>通用配置</CardTitle>
-          <p class="text-[13px] text-muted-foreground">订单超时、退款审核、模拟支付（生产必须关闭模拟支付）；通用项非渠道属性，仍在配置中心维护</p>
-        </CardHeader>
-        <CardContent>
-          <ConfigEditor :items="generalGroup.items" @saved="load" />
+        <CardContent class="p-4">
+          <ConfigEditor
+            batch
+            title="通用配置"
+            desc="订单超时、退款审核与模拟支付（生产必须关闭模拟支付）。"
+            :items="generalGroup.items"
+            @saved="load"
+          />
         </CardContent>
       </Card>
 
       <Card>
-        <CardHeader>
+        <CardHeader class="p-4 pb-2">
           <div class="flex flex-wrap items-center gap-2">
-            <CardTitle>支付渠道</CardTitle>
+            <CardTitle class="text-[14px]">支付渠道</CardTitle>
             <Badge variant="secondary">{{ channels.length }} 个</Badge>
             <span class="text-[12px] text-muted-foreground">拖拽左侧手柄调整顺序，松手即保存；启停即时保存，其余点编辑修改。</span>
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent class="p-4 pt-0">
           <p v-if="!channels.length" class="py-2 text-[13px] text-muted-foreground">暂无支付渠道，点「新增渠道」添加。</p>
           <div v-else class="overflow-x-auto">
             <table class="w-full min-w-[860px] border-collapse text-left">

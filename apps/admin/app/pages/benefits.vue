@@ -184,7 +184,7 @@ async function toggleMatrix(benefit: Row, product: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="权益模板" desc="会员权益定义、版本发布与商品绑定；发布后对后续发放生效">
       <template #actions>
         <Button size="sm" @click="openCreate"><Plus />新建模板</Button>

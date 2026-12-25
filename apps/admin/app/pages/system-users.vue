@@ -239,7 +239,7 @@ async function removeUser(row: Row) {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="系统用户" desc="后台管理员账号（用户名或邮箱登录），与前台用户相互独立">
       <template #actions>
         <Button v-if="canWrite" size="sm" @click="openCreate"><Plus />新建系统用户</Button>

@@ -122,7 +122,7 @@ async function submitEdit() {
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="功能定价" desc="组合型积分定价：一次生成 = 购物车，基础行为 + 技能商品 + 增值项逐行结算；技能默认免费">
       <template #actions>
       </template>
