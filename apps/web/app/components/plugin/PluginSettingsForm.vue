@@ -35,7 +35,6 @@ const emit = defineEmits<{
 }>()
 
 const draft = reactive<Record<string, any>>({})
-const revealed = reactive<Record<string, boolean>>({})
 /** 只有用户碰过的字段才显示错误，避免初始就一片红 */
 const touched = reactive<Record<string, boolean>>({})
 const submitted = ref(false)
@@ -205,30 +204,17 @@ defineExpose({ revealAllErrors, hasError })
         @update:model-value="(v: string | number) => onNumber(s.key, v)"
       />
 
-      <!-- password：遮罩 + 显示切换 -->
-      <div v-else-if="isPasswordSetting(s)" class="relative">
-        <Input
-          :id="`psf-${s.key}`"
-          :type="revealed[s.key] ? 'text' : 'password'"
-          size="sm"
-          class="pr-16"
-          :model-value="asText(draft[s.key])"
-          :placeholder="s.placeholder"
-          :disabled="disabled"
-          autocomplete="off"
-          @update:model-value="(v: string | number) => onText(s.key, v)"
-        />
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="absolute right-1 top-1/2 h-7 -translate-y-1/2 px-2 text-[11px] text-muted-foreground"
-          :disabled="disabled"
-          @click="revealed[s.key] = !revealed[s.key]"
-        >
-          {{ revealed[s.key] ? '隐藏' : '显示' }}
-        </Button>
-      </div>
+      <!-- password：PasswordInput 预设（掩码 + 小眼睛，永不挂麦克风/AI） -->
+      <PasswordInput
+        v-else-if="isPasswordSetting(s)"
+        :id="`psf-${s.key}`"
+        size="sm"
+        :model-value="asText(draft[s.key])"
+        :placeholder="s.placeholder"
+        :disabled="disabled"
+        autocomplete="off"
+        @update:model-value="(v: string) => onText(s.key, v)"
+      />
 
       <!-- path：等宽字体 + 本机绝对路径提示 -->
       <Input

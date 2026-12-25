@@ -201,7 +201,7 @@ async function cancelTask(t: any) {
         <div class="flex flex-wrap items-center gap-2 pt-2">
           <Select v-model="status" class="w-36" :options="STATUS_OPTIONS" />
           <Select v-model="type" class="w-36" :options="TYPE_OPTIONS" />
-          <Input v-model="q" class="max-w-xs" placeholder="任务 ID / 工作台 / 关键词" @keyup.enter="search" />
+          <SearchBox v-model="q" class="max-w-xs flex-1" placeholder="任务 ID / 工作台 / 关键词" @keyup.enter="search" @clear="search" />
           <Button size="sm" variant="outline" @click="search">筛选</Button>
           <span class="ml-auto text-[13px] text-muted-foreground">共 {{ total }} 条</span>
         </div>

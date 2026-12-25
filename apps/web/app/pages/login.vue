@@ -32,11 +32,11 @@
         <form v-if="tab === 'email'" id="login-form" class="login-form" novalidate @submit.prevent="onEmailLogin">
           <div class="field">
             <label for="email">邮箱地址</label>
-            <input id="email" v-model="email" type="email" placeholder="name@studio.example" autocomplete="email" required>
+            <Input id="email" v-model="email" type="email" size="lg" placeholder="name@studio.example" autocomplete="email" required />
           </div>
           <div class="field">
             <label for="pwd">密码</label>
-            <input id="pwd" v-model="password" type="password" placeholder="输入密码（至少 6 位）" autocomplete="current-password" required minlength="6">
+            <PasswordInput id="pwd" v-model="password" size="lg" placeholder="输入密码（至少 6 位）" autocomplete="current-password" required minlength="6" />
           </div>
           <p class="mode-tip">登录即注册：邮箱未注册过会自动为你创建账号与工作台。<NuxtLink class="forgot" to="/forgot-password">忘记密码？</NuxtLink></p>
           <p v-if="err" class="err" role="alert">{{ err }}</p>
@@ -206,9 +206,9 @@ const onWechatLogin = async () => {
 .login-form{display:grid;gap:14px}
 .field{display:grid;gap:8px}
 .field label{font-size:12px;font-weight:600;color:#55545c}
-.field input{height:44px;border-radius:9px;border:1px solid #dedbd3;background:#fff;padding:0 13px;color:var(--ink);font-size:13px;outline:none;transition:.2s}
-.field input::placeholder{color:#a3a19a}
-.field input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,109,246,.12)}
+.field :deep(input){height:44px;border-radius:9px;border:1px solid #dedbd3;background:#fff;padding:0 13px;color:var(--ink);font-size:13px;outline:none;transition:.2s}
+.field :deep(input)::placeholder{color:#a3a19a}
+.field :deep(input):focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,109,246,.12)}
 .mode-tip{font-size:11.5px;color:var(--muted);line-height:1.6;margin-top:-4px}
 .forgot{float:right;color:var(--primary);text-decoration:none;font-weight:600}
 .forgot:hover{text-decoration:underline}

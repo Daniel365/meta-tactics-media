@@ -102,9 +102,10 @@ const searchOptions = SEARCH_TARGETS.map((t) => ({ value: t.path, label: t.label
 /* Input 组件实例：⌘K 时聚焦其根元素（或内部 input） */
 const searchInput = ref<any>(null)
 function focusSearch() {
+  // 全能输入框根节点是 wrapper div，聚焦走组件暴露的 focus()
+  if (typeof searchInput.value?.focus === 'function') { searchInput.value.focus(); return }
   const root = searchInput.value?.$el ?? searchInput.value
-  const el = typeof root?.focus === 'function' ? root : root?.querySelector?.('input')
-  el?.focus()
+  root?.querySelector?.('input')?.focus()
 }
 const mobileSearchOpen = ref(false)
 const searchPlaceholder = computed(
@@ -314,10 +315,9 @@ async function onLogout() {
               v-model="searchTarget" :options="searchOptions"
               class="w-24 text-[13px] text-ink-secondary" aria-label="搜索范围"
             />
-            <Input
+            <SearchBox
               ref="searchInput"
               v-model="searchKeyword"
-              type="search"
               :placeholder="searchPlaceholder"
               class="w-44 text-[13px] lg:w-52"
               aria-label="全局搜索关键词"
@@ -402,9 +402,8 @@ async function onLogout() {
             v-model="searchTarget" :options="searchOptions"
             class="w-24 shrink-0 text-[13px] text-ink-secondary" aria-label="搜索范围"
           />
-          <Input
+          <SearchBox
             v-model="searchKeyword"
-            type="search"
             :placeholder="searchPlaceholder"
             class="min-w-0 flex-1 text-[14px]"
             aria-label="全局搜索关键词"

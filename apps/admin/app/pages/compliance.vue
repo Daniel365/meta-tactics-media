@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw, Search } from 'lucide-vue-next'
+import { Plus, RefreshCw } from 'lucide-vue-next'
 import { fmtDate } from '~/utils/format'
 import type { OptionItem } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -191,10 +191,7 @@ async function remove(row: Row) {
     <Card>
       <CardContent class="grid gap-4 pt-4">
         <div class="flex flex-wrap items-center gap-2">
-          <div class="relative min-w-52 flex-1">
-            <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="q" class="pl-8" placeholder="搜索规则名 / 敏感词 / 建议" @keyup.enter="page = 1; load()" />
-          </div>
+          <SearchBox v-model="q" class="min-w-52 flex-1" placeholder="搜索规则名 / 敏感词 / 建议" @keyup.enter="page = 1; load()" @clear="page = 1; load()" />
           <Select v-model="source" class="w-32" :options="[{ value: '', label: '全部来源' }, ...SOURCE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))]" />
           <Select v-model="category" class="w-36" :options="categoryOptions" />
           <Select v-model="level" class="w-32" :options="[{ value: '', label: '全部动作' }, ...LEVEL_OPTIONS.map((o) => ({ value: o.value, label: o.label }))]" />

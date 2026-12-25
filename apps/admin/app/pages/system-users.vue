@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, RefreshCw, Search } from 'lucide-vue-next'
+import { Plus, RefreshCw } from 'lucide-vue-next'
 import { fmtDate, isTruthy, pick, queryString, shortId, toPaged } from '~/utils/format'
 import type { OptionItem } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -250,10 +250,7 @@ async function removeUser(row: Row) {
     <Card>
       <CardContent class="grid gap-4 p-5">
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
-          <div class="relative min-w-56 flex-1 sm:max-w-xs">
-            <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="q" class="pl-8" placeholder="搜索用户名 / 邮箱 / ID" />
-          </div>
+          <SearchBox v-model="q" class="min-w-56 flex-1 sm:max-w-xs" placeholder="搜索用户名 / 邮箱 / ID" @clear="search" />
           <Select v-model="status" class="w-36" :options="STATUS_FILTER_OPTIONS" />
           <Select v-model="roleCode" class="w-36" :options="roleFilterOptions" />
           <Button type="submit" size="sm">查询</Button>
@@ -331,7 +328,7 @@ async function removeUser(row: Row) {
         </div>
         <div v-if="!editingId" class="grid gap-2">
           <Label required>初始密码</Label>
-          <Input v-model="form.password" type="password" autocomplete="new-password" placeholder="至少 8 位" />
+          <PasswordInput v-model="form.password" autocomplete="new-password" placeholder="至少 8 位" />
         </div>
         <div class="grid gap-4 sm:grid-cols-2">
           <div class="grid gap-2">
@@ -366,11 +363,11 @@ async function removeUser(row: Row) {
       <div class="grid gap-4">
         <div class="grid gap-2">
           <Label required>新密码</Label>
-          <Input v-model="resetPassword" type="password" autocomplete="new-password" placeholder="至少 8 位" />
+          <PasswordInput v-model="resetPassword" autocomplete="new-password" placeholder="至少 8 位" />
         </div>
         <div class="grid gap-2">
           <Label required>确认新密码</Label>
-          <Input v-model="resetConfirm" type="password" autocomplete="new-password" placeholder="再次输入新密码" />
+          <PasswordInput v-model="resetConfirm" autocomplete="new-password" placeholder="再次输入新密码" />
         </div>
         <label class="flex items-center gap-2 text-sm">
           <Switch v-model="resetMustChange" />

@@ -9,10 +9,7 @@
     <!-- 内置供应商目录：分组网格 + 搜索（学 magpie 目录形态，只学不抄） -->
     <div v-if="step === 'catalog'" class="grid gap-4">
       <div class="flex flex-wrap items-center gap-2">
-        <input
-          v-model="search" class="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-3 outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-          placeholder="查找供应商…"
-        />
+        <SearchBox v-model="search" class="min-w-0 flex-1" placeholder="查找供应商…" />
         <Button size="sm" variant="outline" @click="openCustom">＋ 自定义供应商</Button>
       </div>
       <p v-if="loading" class="py-8 text-center text-[13px] text-muted-foreground">正在加载内置供应商目录…</p>

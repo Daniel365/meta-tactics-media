@@ -252,7 +252,7 @@ function togglePreviewId(id: string) {
     <Card>
       <CardHeader>
         <CardTitle>技能列表</CardTitle>
-        <div class="pt-2"><Input v-model="q" class="max-w-sm" placeholder="按名称 / 说明 / 来源搜索" /></div>
+        <div class="pt-2"><SearchBox v-model="q" class="max-w-sm" placeholder="按名称 / 说明 / 来源搜索" /></div>
       </CardHeader>
       <CardContent class="p-0 pb-2">
         <DataState :loading="loading" :error="error" :empty="!loading && !error && !shown.length" empty-text="暂无技能" @retry="load" />

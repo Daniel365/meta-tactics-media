@@ -305,10 +305,7 @@ async function detachBridge(g: any) {
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
-          <input
-            v-model="q" class="h-9 w-52 rounded-md border border-border bg-background px-2.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-            placeholder="按名称 / 模型 ID / 供应商搜索"
-          />
+          <SearchBox v-model="q" class="w-52" placeholder="按名称 / 模型 ID / 供应商搜索" />
           <Button variant="ghost" size="sm" @click="expandAll">展开全部</Button>
           <Button variant="ghost" size="sm" @click="collapseAll">收起全部</Button>
         </div>

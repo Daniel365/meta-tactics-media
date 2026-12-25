@@ -32,7 +32,7 @@
         <form v-else class="login-form" novalidate @submit.prevent="onSubmit">
           <div class="field">
             <label for="email">邮箱地址</label>
-            <input id="email" v-model="email" type="email" placeholder="name@studio.example" autocomplete="email" required>
+            <Input id="email" v-model="email" type="email" size="lg" placeholder="name@studio.example" autocomplete="email" required />
           </div>
           <p v-if="err" class="err" role="alert">{{ err }}</p>
           <button class="primary-btn" type="submit" :disabled="busy || mailConfigured === false">
@@ -127,9 +127,9 @@ const onSubmit = async () => {
 .login-form{display:grid;gap:14px}
 .field{display:grid;gap:8px}
 .field label{font-size:13px;font-weight:600;color:#55545c}
-.field input{height:44px;border-radius:9px;border:1px solid #dedbd3;background:#fff;padding:0 13px;color:var(--ink);font-size:14px;outline:none;transition:.2s}
-.field input::placeholder{color:#a3a19a}
-.field input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,109,246,.12)}
+.field :deep(input){height:44px;border-radius:9px;border:1px solid #dedbd3;background:#fff;padding:0 13px;color:var(--ink);font-size:14px;outline:none;transition:.2s}
+.field :deep(input)::placeholder{color:#a3a19a}
+.field :deep(input):focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,109,246,.12)}
 .err{font-size:13px;color:#c0392b;background:#fdf0ee;border:1px solid #f5d5d0;padding:8px 10px;border-radius:8px;line-height:1.6}
 .notice{font-size:13px;color:#8a5a12;background:#fdf6e7;border:1px solid #f0dfba;padding:10px 12px;border-radius:8px;line-height:1.7;margin-bottom:18px}
 .sent{display:grid;gap:12px;font-size:14px;line-height:1.75;color:#3d3d44;background:#eef7f1;border:1px solid #cfe8d8;padding:16px;border-radius:12px}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RefreshCw, Search } from 'lucide-vue-next'
+import { RefreshCw } from 'lucide-vue-next'
 import { fenToYuan, fmtDate, num, pick, queryString, shortId, toPaged, yuanToFen } from '~/utils/format'
 import {
   ORDER_CHANNEL_OPTIONS, ORDER_FULFILLMENT_OPTIONS, ORDER_SOURCE_OPTIONS,
@@ -171,10 +171,7 @@ async function closeOrder(row: Row) {
     <Card>
       <CardContent class="grid gap-4 p-5">
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
-          <div class="relative min-w-52 flex-1 sm:max-w-xs">
-            <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="q" class="pl-8" placeholder="搜索订单号 / 用户邮箱 / 商品" />
-          </div>
+          <SearchBox v-model="q" class="min-w-52 flex-1 sm:max-w-xs" placeholder="搜索订单号 / 用户邮箱 / 商品" @clear="search" />
           <Select v-model="source" class="w-32" :options="[
             { value: '', label: '全部来源' },
             ...ORDER_SOURCE_OPTIONS.map(({ label, value }) => ({ label, value })),

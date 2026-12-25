@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RefreshCw, Search, ShieldAlert } from 'lucide-vue-next'
+import { RefreshCw, ShieldAlert } from 'lucide-vue-next'
 import { fmtDate, num, pick, queryString, shortId, toPaged } from '~/utils/format'
 import {
   RISK_ALERT_STATUS_OPTIONS,
@@ -275,10 +275,7 @@ async function lift(p: Row) {
     <Card>
       <CardContent class="grid gap-4 p-5">
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
-          <div class="relative min-w-52 flex-1 sm:max-w-xs">
-            <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="q" class="pl-8" placeholder="搜索账号 / IP / 工作台 / 事件 ID" />
-          </div>
+          <SearchBox v-model="q" class="min-w-52 flex-1 sm:max-w-xs" placeholder="搜索账号 / IP / 工作台 / 事件 ID" @clear="search" />
           <Select v-model="status" class="w-36" :options="STATUS_FILTER" />
           <Select v-model="level" class="w-44" :options="LEVEL_FILTER" />
           <Button type="submit" size="sm">查询</Button>

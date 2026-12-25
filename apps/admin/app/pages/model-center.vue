@@ -395,7 +395,7 @@ async function attachGroup() {
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2 pt-2">
-          <Input v-model="q" class="max-w-sm" placeholder="按名称 / key / 供应商搜索" />
+          <SearchBox v-model="q" class="max-w-sm flex-1" placeholder="按名称 / key / 供应商搜索" />
         </div>
       </CardHeader>
       <CardContent class="p-0 pb-2">

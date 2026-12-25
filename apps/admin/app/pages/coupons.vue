@@ -171,7 +171,7 @@ async function disableBatch(row: Row) {
     <Card>
       <CardContent class="grid gap-4 p-5">
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="searchCodes">
-          <Input v-model="q" class="w-52" placeholder="兑换码码值" />
+          <SearchBox v-model="q" class="w-52" placeholder="兑换码码值" @clear="searchCodes" />
           <Select v-model="cStatus" class="w-36" :options="[
             { value: '', label: '全部状态' },
             { value: 'unused', label: '未使用' },

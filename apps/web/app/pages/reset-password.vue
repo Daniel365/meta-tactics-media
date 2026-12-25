@@ -30,11 +30,11 @@
         <form v-else class="login-form" novalidate @submit.prevent="onSubmit">
           <div class="field">
             <label for="new-pwd">新密码</label>
-            <input id="new-pwd" v-model="newPassword" type="password" placeholder="输入新密码（至少 6 位）" autocomplete="new-password" required minlength="6">
+            <PasswordInput id="new-pwd" v-model="newPassword" size="lg" placeholder="输入新密码（至少 6 位）" autocomplete="new-password" required minlength="6" />
           </div>
           <div class="field">
             <label for="confirm-pwd">确认新密码</label>
-            <input id="confirm-pwd" v-model="confirmPassword" type="password" placeholder="再次输入新密码" autocomplete="new-password" required minlength="6">
+            <PasswordInput id="confirm-pwd" v-model="confirmPassword" size="lg" placeholder="再次输入新密码" autocomplete="new-password" required minlength="6" />
           </div>
           <p v-if="err" class="err" role="alert">
             {{ err }}
@@ -116,9 +116,9 @@ const onSubmit = async () => {
 .login-form{display:grid;gap:14px}
 .field{display:grid;gap:8px}
 .field label{font-size:13px;font-weight:600;color:#55545c}
-.field input{height:44px;border-radius:9px;border:1px solid #dedbd3;background:#fff;padding:0 13px;color:var(--ink);font-size:14px;outline:none;transition:.2s}
-.field input::placeholder{color:#a3a19a}
-.field input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,109,246,.12)}
+.field :deep(input){height:44px;border-radius:9px;border:1px solid #dedbd3;background:#fff;padding:0 13px;color:var(--ink);font-size:14px;outline:none;transition:.2s}
+.field :deep(input)::placeholder{color:#a3a19a}
+.field :deep(input):focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,109,246,.12)}
 .err{font-size:13px;color:#c0392b;background:#fdf0ee;border:1px solid #f5d5d0;padding:8px 10px;border-radius:8px;line-height:1.6}
 .err a{color:#c0392b;font-weight:600}
 .notice{font-size:14px;color:#8a5a12;background:#fdf6e7;border:1px solid #f0dfba;padding:12px;border-radius:8px;line-height:1.7}

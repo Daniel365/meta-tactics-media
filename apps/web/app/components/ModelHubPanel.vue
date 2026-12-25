@@ -846,7 +846,7 @@ watch(() => props.workspaceId, (id) => load(id));
         <!-- 凭据与降级：按来源显示 -->
         <div v-if="form.mode === 'byok' || editingGroupModel" class="grid gap-4 border-t border-border pt-4">
           <Label v-if="form.mode === 'byok'" label="API Key">
-            <Input v-model="form.api_key" type="password" placeholder="sk-…（加密存储，只回末四位）" />
+            <PasswordInput v-model="form.api_key" autocomplete="off" placeholder="sk-…（加密存储，只回末四位）" />
           </Label>
           <Label v-else label="桥接失败后">
             <Select v-model="form.fallback">

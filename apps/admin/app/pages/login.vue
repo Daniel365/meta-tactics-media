@@ -15,7 +15,7 @@ const busy = ref(false)
 const error = ref('')
 /** 状态检查完之前不出登录表单：已登录跳目标、未初始化跳 setup，不闪表单（对齐官网 3200） */
 const checked = ref(false)
-const identifierEl = ref<{ $el?: HTMLInputElement } | null>(null)
+const identifierEl = ref<{ focus?: () => void } | null>(null)
 const passwordEl = ref<{ focus?: () => void } | null>(null)
 
 const canSubmit = computed(() => checked.value && !busy.value && !!identifier.value.trim() && !!password.value)
@@ -43,7 +43,7 @@ onMounted(async () => {
   }
   checked.value = true
   await nextTick()
-  identifierEl.value?.$el?.focus()
+  identifierEl.value?.focus?.()
 })
 
 async function submit() {

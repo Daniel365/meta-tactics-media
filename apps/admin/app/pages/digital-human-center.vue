@@ -195,7 +195,7 @@ onBeforeUnmount(stopTrial)
         <div class="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>平台数字人</CardTitle>
           <div class="flex flex-wrap items-center gap-2">
-            <Input v-model="q" class="w-56" placeholder="按名称 / ID / 来源搜索" />
+            <SearchBox v-model="q" class="w-56" placeholder="按名称 / ID / 来源搜索" />
             <Select
               v-model="genderFilter"
               class="w-28"

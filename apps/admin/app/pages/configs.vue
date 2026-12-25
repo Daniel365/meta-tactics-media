@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RefreshCw, Search } from 'lucide-vue-next'
+import { RefreshCw } from 'lucide-vue-next'
 import type { BootstrapEnvItem, ConfigGroup } from '~/types/admin'
 
 /**
@@ -147,10 +147,7 @@ async function resetEnvItem(item: any) {
       <Button variant="outline" size="sm" @click="navigateTo('/system-ops')">去系统运维</Button>
     </div>
 
-    <div class="relative max-w-sm">
-      <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-      <Input v-model="q" class="pl-8" placeholder="按 key / 名称 / env 变量名搜索动态配置" />
-    </div>
+    <SearchBox v-model="q" class="max-w-sm" placeholder="按 key / 名称 / env 变量名搜索动态配置" />
 
     <DataState :loading="loading" :error="error" :empty="!loading && !error && !filtered.length" empty-text="没有匹配的配置项" @retry="load" />
 

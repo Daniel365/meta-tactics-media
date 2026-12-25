@@ -1,22 +1,25 @@
+<!-- 元弈全能输入框 v1.0.0（2026-12-25）可选层动作：麦克风 → AI，内核动作区内 inline 嵌入 -->
 <template>
   <span
-    class="inline-flex items-center gap-0.5"
-    :class="position === 'textarea' ? 'absolute bottom-1.5 right-1.5' : 'absolute right-1 top-1/2 -translate-y-1/2'"
+    class="inline-flex items-center gap-0.5 [&_button]:h-8 [&_button]:w-8"
+    :class="inline ? '' : position === 'textarea' ? 'absolute bottom-1.5 right-1.5' : 'absolute right-1 top-1/2 -translate-y-1/2'"
     @pointerdown.stop
   >
     <!-- 语音输入：独立组件，长按持续识别并实时回填本输入框；松手定稿，上滑取消，绝不自动发送 -->
     <VoiceInput
+      v-if="voice"
       :target-id="targetId"
       :anchor="position"
       test-id="input-voice-btn"
-      insert-mode="at-cursor"
+      :trigger="voiceTrigger"
+      :insert-mode="voiceInsertMode"
     />
 
     <!-- AI 文案优化：有选区优化选区，无选区优化全文；可撤销 -->
     <button
       v-if="supportsAi"
       type="button"
-      class="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-selected hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
+      class="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-selected hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
       :aria-label="`AI 优化文案${busy ? '，处理中' : ''}`"
       :title="`AI 优化文案${busy ? '（处理中）' : ''}`"
       :aria-busy="busy"
@@ -24,7 +27,7 @@
       @click.stop="onPolish"
     >
       <Loader2 v-if="busy" class="h-3.5 w-3.5 animate-spin" />
-      <Sparkles v-else class="h-3.5 w-3.5" />
+      <Sparkles v-else class="h-4 w-4" />
     </button>
   </span>
 
@@ -45,18 +48,24 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue';
 import { Loader2, Sparkles, Undo2 } from 'lucide-vue-next';
-import { getSmartInput, setActiveSmartInput, type PolishMode } from '~/composables/useSmartInputTargets';
+import { getSmartInput, setActiveSmartInput, type PolishMode, type SmartInsertMode } from '~/composables/useSmartInputTargets';
 import { notify, useWorkspace } from '~/composables/useSession';
 
 const props = withDefaults(
   defineProps<{
     targetId: string;
+    /** 是否渲染麦克风（内核按 voice 开关传入；旧调用默认开） */
+    voice?: boolean;
     supportsAi?: boolean;
     aiMode?: PolishMode;
     fieldHint?: string;
     position?: 'input' | 'textarea';
+    /** 嵌入内核动作区时 inline，不再自带绝对定位 */
+    inline?: boolean;
+    voiceTrigger?: 'press-and-hold' | 'tap-toggle';
+    voiceInsertMode?: SmartInsertMode;
   }>(),
-  { supportsAi: true, aiMode: 'polish', position: 'input' },
+  { voice: true, supportsAi: true, aiMode: 'polish', position: 'input', voiceTrigger: 'press-and-hold', voiceInsertMode: 'at-cursor' },
 );
 
 const busy = ref(false);
@@ -77,6 +86,7 @@ async function onPolish() {
   const el = getEl();
   const target = getSmartInput(props.targetId);
   if (!el || !target) return;
+  if (el.dataset.composing === '1') { notify('输入法组合中，请先上屏再润色'); return; }
   const hasSel = typeof el.selectionStart === 'number' && el.selectionStart !== el.selectionEnd;
   const start = hasSel ? el.selectionStart! : 0;
   const end = hasSel ? el.selectionEnd! : el.value.length;

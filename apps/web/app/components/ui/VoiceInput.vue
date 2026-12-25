@@ -147,10 +147,19 @@ function currentValue(): string {
   return String(props.modelValue || props.value || '');
 }
 
-/** 唯一写值入口：targetId 模式走 DOM + input 事件（同步 Vue v-model），否则走 emit。 */
+let pendingWrite: string | null = null;
+/** 唯一写值入口：targetId 模式走 DOM + input 事件（同步 Vue v-model），否则走 emit。
+ *  组合输入（拼音未上屏）期间不写，等 compositionend 后补写最后一版，避免插入错位。 */
 function writeValue(next: string) {
   const el = getEl();
   if (el) {
+    if (el.dataset.composing === '1') {
+      pendingWrite = next;
+      el.addEventListener('compositionend', () => {
+        if (pendingWrite !== null) { const v = pendingWrite; pendingWrite = null; writeValue(v); }
+      }, { once: true });
+      return;
+    }
     if (el.value !== next) {
       el.value = next;
       el.dispatchEvent(new Event('input', { bubbles: true }));

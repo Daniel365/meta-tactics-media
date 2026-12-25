@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RefreshCw, Search } from 'lucide-vue-next'
+import { RefreshCw } from 'lucide-vue-next'
 import { fmtDate, num, pick, queryString, shortId, toPaged } from '~/utils/format'
 import { LEDGER_KIND_OPTIONS, optionLabel } from '~/utils/options'
 import type { Row } from '~/types/admin'
@@ -93,10 +93,7 @@ function deltaClass(row: Row): string {
     <Card>
       <CardContent class="grid gap-4 p-5">
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
-          <div class="relative min-w-52 flex-1 sm:max-w-xs">
-            <Search class="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="q" class="pl-8" placeholder="搜索说明 / 关联单号 / 用户邮箱" />
-          </div>
+          <SearchBox v-model="q" class="min-w-52 flex-1 sm:max-w-xs" placeholder="搜索说明 / 关联单号 / 用户邮箱" @clear="search" />
           <Input v-model="userId" class="w-52" placeholder="用户 ID（精确）" />
           <Select v-model="kind" class="w-48" :options="kindFilterOptions" />
           <Button type="submit" size="sm">查询</Button>
