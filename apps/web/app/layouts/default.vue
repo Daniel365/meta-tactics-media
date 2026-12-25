@@ -83,11 +83,14 @@
       </template>
     </Dialog>
 
-    <div class="pointer-events-none fixed bottom-4 left-1/2 z-[95] grid -translate-x-1/2 justify-items-center gap-2 sm:bottom-6">
-      <TransitionGroup enter-active-class="transition duration-150" enter-from-class="translate-y-1 opacity-0" leave-active-class="transition duration-150" leave-to-class="opacity-0">
-        <div v-for="t in toasts" :key="t.id" class="rounded-lg bg-foreground px-3.5 py-2 text-[12.5px] font-medium text-background shadow-xl">{{ t.text }}</div>
-      </TransitionGroup>
-    </div>
+    <!-- 全局提示：顶部居中，Teleport 到 body 且层级高于 Dialog(z-[120])/抽屉(z-[121])/媒体预览(z-[130])，弹窗内报错也能看见 -->
+    <Teleport to="body">
+      <div class="pointer-events-none fixed left-1/2 top-4 z-[200] grid w-[min(92vw,560px)] -translate-x-1/2 justify-items-center gap-2 sm:top-6">
+        <TransitionGroup enter-active-class="transition duration-150" enter-from-class="-translate-y-1 opacity-0" leave-active-class="transition duration-150" leave-to-class="opacity-0">
+          <div v-for="t in toasts" :key="t.id" class="max-w-full rounded-lg bg-foreground px-3.5 py-2 text-center text-[12.5px] font-medium leading-relaxed text-background shadow-xl">{{ t.text }}</div>
+        </TransitionGroup>
+      </div>
+    </Teleport>
   </div>
 </template>
 

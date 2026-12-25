@@ -4,7 +4,7 @@ import { CircleCheck, CircleX, Info, TriangleAlert } from 'lucide-vue-next'
 import 'vue-sonner/style.css'
 
 /**
- * vue-sonner 封装（shadcn Sonner）：右下角、关 richColors，
+ * vue-sonner 封装（shadcn Sonner）：顶部居中、关 richColors，层级高于弹窗/抽屉，
  * 底色/边框/圆角走玻璃令牌变量，图标色走状态令牌，字阶对齐 14px。
  */
 const props = withDefaults(
@@ -18,7 +18,7 @@ const props = withDefaults(
     class?: string
   }>(),
   {
-    position: 'bottom-right',
+    position: 'top-center',
     richColors: false,
     closeButton: true,
     duration: 4000,
@@ -64,6 +64,7 @@ const props = withDefaults(
 /* sonner 内部排版对齐后台字体与玻璃浮层（其余走 --normal-* 变量） */
 [data-sonner-toaster] {
   font-family: var(--font-stack);
+  z-index: 200 !important;
 }
 [data-sonner-toast] {
   backdrop-filter: blur(20px) saturate(1.35);
