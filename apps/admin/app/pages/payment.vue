@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleCheck, CircleX, Copy, RefreshCw, Stethoscope } from 'lucide-vue-next'
+import { CircleCheck, CircleX, Copy, FileJson, RefreshCw, Stethoscope } from 'lucide-vue-next'
 import type { ConfigGroup, ConfigItem } from '~/types/admin'
 
 /**
@@ -78,6 +78,86 @@ async function selfCheck(channel: string, label: string) {
   }
 }
 
+/* JSON 导入 / 导出（统一 JsonConfigEditor；后端白名单校验，密钥掩码保留） */
+interface PayJsonDiffEntry {
+  key: string
+  label: string
+  secret: boolean
+  action: 'update' | 'keep' | 'unchanged'
+  current: unknown
+  next: unknown
+}
+const jsonOpen = ref(false)
+const jsonText = ref('')
+const jsonLoading = ref(false)
+const previewing = ref(false)
+const importing = ref(false)
+const diffEntries = ref<PayJsonDiffEntry[] | null>(null)
+const previewedText = ref('')
+const importReason = ref('JSON 导入支付配置')
+
+async function loadExport() {
+  jsonLoading.value = true
+  try {
+    const res = await api.get('/payment/config-json')
+    jsonText.value = JSON.stringify(res?.data ?? {}, null, 2)
+    diffEntries.value = null
+    previewedText.value = ''
+  } finally {
+    jsonLoading.value = false
+  }
+}
+async function openJson() {
+  jsonOpen.value = true
+  await loadExport()
+}
+function parseJsonText(): unknown | null {
+  try {
+    return JSON.parse(jsonText.value)
+  } catch (e: any) {
+    toast.error('JSON 不合法，请先在编辑器里点「校验」定位', String(e?.message ?? ''))
+    return null
+  }
+}
+async function previewImport() {
+  const data = parseJsonText()
+  if (data === null) return
+  previewing.value = true
+  try {
+    const res = await api.post('/payment/config-json/preview', { data })
+    diffEntries.value = res?.entries ?? []
+    previewedText.value = jsonText.value
+    const s = res?.summary ?? {}
+    toast.success(`预览完成：将更新 ${s.update ?? 0} 项，保留密钥 ${s.keep ?? 0} 项，无变化 ${s.unchanged ?? 0} 项`)
+  } finally {
+    previewing.value = false
+  }
+}
+async function confirmImport() {
+  if (!diffEntries.value || jsonText.value !== previewedText.value) {
+    toast.error('内容已变更，请先重新预览 diff 再确认导入')
+    return
+  }
+  if (!importReason.value.trim()) {
+    toast.error('导入原因必填（将记入审计）')
+    return
+  }
+  const data = parseJsonText()
+  if (data === null) return
+  importing.value = true
+  try {
+    const res = await api.post('/payment/config-json/import', { data, reason: importReason.value.trim() })
+    toast.success(`导入完成，已更新 ${(res?.applied ?? []).length} 项`, (res?.applied ?? []).join('、') || '无变更')
+    jsonOpen.value = false
+    await load()
+  } finally {
+    importing.value = false
+  }
+}
+const diffActionLabel = (a: PayJsonDiffEntry['action'], secret: boolean) =>
+  a === 'update' ? (secret ? '将更新密钥' : '将更新') : a === 'keep' ? '保留原密钥' : '无变化'
+const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（空）' : v) : JSON.stringify(v))
+
 async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text)
@@ -92,6 +172,7 @@ async function copyText(text: string) {
   <div class="grid gap-5">
     <PageHeader title="支付配置" desc="仅支付渠道：微信 / 支付宝商户参数、沙箱、回调与自检。敏感项加密落库、只写不回显；改配置必填原因">
       <template #actions>
+        <Button variant="outline" size="sm" @click="openJson"><FileJson />JSON 导入/导出</Button>
         <Button variant="outline" size="sm" @click="navigateTo('/configs')">其他系统配置</Button>
         <Button variant="outline" size="sm" :disabled="loading" @click="load"><RefreshCw />刷新</Button>
       </template>
@@ -162,5 +243,54 @@ async function copyText(text: string) {
         </CardContent>
       </Card>
     </template>
+
+    <!-- JSON 导入 / 导出 -->
+    <Dialog
+      v-model:open="jsonOpen"
+      title="支付配置 JSON 导入/导出"
+      desc="导出密钥一律掩码占位（********），绝不明文；导入时掩码或留空保留原密钥。后端白名单校验，未知键拒绝；先预览 diff 再确认落库。"
+      class="max-w-4xl"
+    >
+      <div class="grid gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" :disabled="jsonLoading" @click="loadExport">
+            <RefreshCw />{{ jsonLoading ? '载入中…' : '重新载入当前配置（导出）' }}
+          </Button>
+          <span class="text-[12.5px] text-muted-foreground">也可粘贴 JSON 或在编辑器里导入 .json 文件；导出下载在编辑器工具栏。</span>
+        </div>
+        <JsonConfigEditor v-model="jsonText" filename="metadream-payment-config.json" />
+        <div class="grid gap-1.5">
+          <Label required>导入原因</Label>
+          <Input v-model="importReason" placeholder="将记入审计日志" />
+        </div>
+        <div v-if="diffEntries" class="grid max-h-56 gap-1 overflow-auto rounded-xl border bg-muted/25 p-3 text-[13px]">
+          <p class="font-medium">导入预览 diff（{{ diffEntries.length }} 项）</p>
+          <div v-for="e in diffEntries" :key="e.key" class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <Badge :variant="e.action === 'update' ? 'warning' : e.action === 'keep' ? 'secondary' : 'outline'">
+              {{ diffActionLabel(e.action, e.secret) }}
+            </Badge>
+            <span>{{ e.label }}</span>
+            <span class="font-mono text-[11px] text-muted-foreground">{{ e.key }}</span>
+            <span v-if="!e.secret && e.action === 'update'" class="break-all text-muted-foreground">
+              {{ diffValueText(e.current) }} → {{ diffValueText(e.next) }}
+            </span>
+            <span v-else-if="e.secret" class="text-muted-foreground">{{ diffValueText(e.current) }}</span>
+          </div>
+          <p v-if="jsonText !== previewedText" class="text-destructive">内容已变更，预览已失效，请重新预览。</p>
+        </div>
+      </div>
+      <template #footer>
+        <Button variant="outline" @click="jsonOpen = false">关闭</Button>
+        <Button variant="outline" :disabled="previewing || jsonLoading" @click="previewImport">
+          {{ previewing ? '预览中…' : '预览 diff' }}
+        </Button>
+        <Button
+          :disabled="importing || !diffEntries || jsonText !== previewedText"
+          @click="confirmImport"
+        >
+          {{ importing ? '导入中…' : '确认导入' }}
+        </Button>
+      </template>
+    </Dialog>
   </div>
 </template>
