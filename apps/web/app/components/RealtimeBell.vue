@@ -4,6 +4,8 @@
       type="button"
       class="relative grid h-9 w-9 place-items-center rounded-lg border border-border bg-background text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground"
       :aria-label="`通知（${realtime.statusLabel}，${realtime.unread} 条未读）`"
+      :aria-expanded="open"
+      aria-haspopup="dialog"
       :title="`实时连接：${realtime.statusLabel}${realtime.connected ? '' : '，数据可能延迟'}`"
       @click="toggle"
     >
@@ -20,46 +22,69 @@
         class="absolute -right-1 -top-1 grid min-w-[16px] place-items-center rounded-full bg-destructive px-1 font-mono text-[10px] leading-4 text-white"
       >{{ realtime.unread > 99 ? '99+' : realtime.unread }}</span>
     </button>
-    <div
-      v-if="open"
-      class="absolute right-0 top-full z-50 mt-2 w-[320px] rounded-xl border border-border bg-background p-2 shadow-xl"
-    >
-      <div class="flex items-center justify-between px-2 py-1">
-        <b class="text-[12.5px]">通知</b>
-        <span class="text-[11px] text-muted-foreground">{{ realtime.statusLabel }}</span>
-      </div>
-      <div v-if="error" class="px-2 py-4 text-center text-[12px] text-destructive">
-        <p>{{ error }}</p>
-        <button type="button" class="mt-1 text-primary hover:underline" @click="load">重试</button>
-      </div>
-      <p v-else-if="!items.length" class="px-2 py-4 text-center text-[12px] text-muted-foreground">暂无通知</p>
-      <ul v-else class="max-h-[320px] overflow-auto">
-        <li
-          v-for="n in items"
-          :key="n.id"
-          class="rounded-lg px-2 py-1.5 text-[12px]"
-          :class="n.read_at ? 'text-muted-foreground' : 'bg-secondary/60'"
-        >
-          <p class="font-medium text-foreground">{{ n.title }}</p>
-          <p v-if="n.body" class="text-muted-foreground">{{ n.body }}</p>
-          <p class="font-mono text-[10px] text-muted-foreground">{{ String(n.created_at ?? '').replace('T', ' ').slice(0, 16) }}</p>
-        </li>
-      </ul>
-      <button
-        v-if="realtime.unread"
-        type="button"
-        class="mt-1 w-full rounded-lg px-2 py-1.5 text-[12px] text-primary hover:bg-secondary"
-        @click="markAllRead"
-      >全部标为已读</button>
-    </div>
+
+    <!-- 通知右侧侧边栏（抽屉）：遮罩点击 / Esc / 关闭钮关闭 -->
+    <Teleport to="body">
+      <Transition name="bell-drawer">
+        <div v-if="open" class="fixed inset-0 z-[90]">
+          <div class="bell-drawer-overlay absolute inset-0 bg-black/40 backdrop-blur-[2px]" aria-hidden="true" @click="close" />
+          <aside
+            class="bell-drawer-panel absolute right-0 top-0 flex h-full w-[380px] max-w-[92vw] flex-col border-l border-border bg-background shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-label="通知"
+          >
+            <header class="flex items-center gap-2 border-b border-border px-4 py-3">
+              <b class="text-[14px]">通知</b>
+              <span v-if="realtime.unread" class="rounded-full bg-destructive px-1.5 font-mono text-[10px] leading-4 text-white">{{ realtime.unread > 99 ? '99+' : realtime.unread }}</span>
+              <span class="text-[11px] text-muted-foreground">{{ realtime.statusLabel }}</span>
+              <button
+                type="button"
+                class="ml-auto grid h-8 w-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                aria-label="关闭通知"
+                @click="close"
+              >
+                <X class="h-4 w-4" />
+              </button>
+            </header>
+            <div class="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+              <div v-if="error" class="px-2 py-8 text-center text-[12px] text-destructive">
+                <p>{{ error }}</p>
+                <button type="button" class="mt-1 text-primary hover:underline" @click="load">重试</button>
+              </div>
+              <p v-else-if="!items.length" class="px-2 py-8 text-center text-[12px] text-muted-foreground">暂无通知</p>
+              <ul v-else class="space-y-1">
+                <li
+                  v-for="n in items"
+                  :key="n.id"
+                  class="rounded-lg px-3 py-2 text-[12px]"
+                  :class="n.read_at ? 'text-muted-foreground' : 'bg-secondary/60'"
+                >
+                  <p class="font-medium text-foreground">{{ n.title }}</p>
+                  <p v-if="n.body" class="mt-0.5 leading-relaxed text-muted-foreground">{{ n.body }}</p>
+                  <p class="mt-1 font-mono text-[10px] text-muted-foreground">{{ String(n.created_at ?? '').replace('T', ' ').slice(0, 16) }}</p>
+                </li>
+              </ul>
+            </div>
+            <footer v-if="realtime.unread" class="border-t border-border px-4 py-3">
+              <button
+                type="button"
+                class="w-full rounded-lg px-2 py-1.5 text-[12px] text-primary hover:bg-secondary"
+                @click="markAllRead"
+              >全部标为已读</button>
+            </footer>
+          </aside>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { Bell } from 'lucide-vue-next';
+import { Bell, X } from 'lucide-vue-next';
 import { useRealtimeStore } from '~/stores/realtime';
 
-/** 顶栏通知铃：状态点仅在有未读（绿）或连接异常（黄=重连中/红=断开）时显示，已连接且全部已读时无点；未读数 + 落库通知列表 */
+/** 顶栏通知铃：点击打开右侧侧边栏；状态点仅在有未读（绿）或连接异常（黄=重连中/红=断开）时显示 */
 const realtime = useRealtimeStore();
 const api = useApi();
 const open = ref(false);
@@ -81,6 +106,15 @@ async function toggle() {
   open.value = !open.value;
   if (open.value) await load();
 }
+function close() {
+  open.value = false;
+}
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && open.value) close();
+}
+watch(open, (v) => {
+  if (import.meta.client) document.body.style.overflow = v ? 'hidden' : '';
+});
 async function markAllRead() {
   try {
     const data = await api.post<any>('/notifications/read', {});
@@ -96,6 +130,31 @@ onMounted(() => {
   void load();
   offNew = realtime.on('notification:new', () => { void load(); });
   offResync = realtime.onResync(() => { void load(); });
+  window.addEventListener('keydown', onKeydown);
 });
-onBeforeUnmount(() => { offNew?.(); offResync?.(); });
+onBeforeUnmount(() => {
+  offNew?.();
+  offResync?.();
+  window.removeEventListener('keydown', onKeydown);
+  if (import.meta.client) document.body.style.overflow = '';
+});
 </script>
+
+<style scoped>
+.bell-drawer-enter-active .bell-drawer-overlay,
+.bell-drawer-leave-active .bell-drawer-overlay {
+  transition: opacity 0.2s ease;
+}
+.bell-drawer-enter-from .bell-drawer-overlay,
+.bell-drawer-leave-to .bell-drawer-overlay {
+  opacity: 0;
+}
+.bell-drawer-enter-active .bell-drawer-panel,
+.bell-drawer-leave-active .bell-drawer-panel {
+  transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+.bell-drawer-enter-from .bell-drawer-panel,
+.bell-drawer-leave-to .bell-drawer-panel {
+  transform: translateX(100%);
+}
+</style>

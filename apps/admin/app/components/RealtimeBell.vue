@@ -3,6 +3,8 @@
     <Button
       variant="ghost" size="icon" class="relative size-9 text-ink-secondary"
       :aria-label="`通知（${realtime.statusLabel}，${realtime.unread} 条未读）`"
+      :aria-expanded="open"
+      aria-haspopup="dialog"
       :title="`实时连接：${realtime.statusLabel}${realtime.connected ? '' : '，数据可能延迟'}`"
       @click="toggle"
     >
@@ -19,42 +21,59 @@
         class="absolute -right-0.5 -top-0.5 grid min-w-4 place-items-center rounded-full bg-destructive px-1 font-mono text-[10px] leading-4 text-white"
       >{{ realtime.unread > 99 ? '99+' : realtime.unread }}</span>
     </Button>
-    <div
-      v-if="open"
-      class="absolute right-0 top-full z-50 mt-2 w-80 rounded-xl border border-border bg-background p-2 shadow-xl"
-    >
-      <div class="flex items-center justify-between px-2 py-1">
-        <b class="text-[13px]">通知</b>
-        <span class="text-[12px] text-muted-foreground">
-          {{ realtime.statusLabel }}
-        </span>
-      </div>
-      <div v-if="error" class="px-2 py-4 text-center text-[12px] text-destructive">
-        <p>{{ error }}</p>
-        <button type="button" class="mt-1 text-primary hover:underline" @click="load">重试</button>
-      </div>
-      <p v-else-if="!items.length" class="px-2 py-4 text-center text-[12px] text-muted-foreground">暂无通知</p>
-      <ul v-else class="max-h-80 overflow-auto">
-        <li
-          v-for="n in items" :key="n.id"
-          class="rounded-lg px-2 py-1.5 text-[12px]"
-          :class="n.read_at ? 'text-muted-foreground' : 'bg-secondary/60'"
-        >
-          <p class="font-medium text-foreground">{{ n.title }}</p>
-          <p v-if="n.body" class="text-muted-foreground">{{ n.body }}</p>
-          <p class="font-mono text-[10px] text-muted-foreground">{{ String(n.created_at ?? '').replace('T', ' ').slice(0, 16) }}</p>
-        </li>
-      </ul>
-      <Button v-if="realtime.unread" variant="ghost" size="sm" class="mt-1 w-full" @click="markAllRead">全部标为已读</Button>
-    </div>
+
+    <!-- 通知右侧侧边栏（抽屉）：遮罩点击 / Esc / 关闭钮关闭 -->
+    <Teleport to="body">
+      <Transition name="bell-drawer">
+        <div v-if="open" class="fixed inset-0 z-[90]">
+          <div class="bell-drawer-overlay absolute inset-0 bg-black/40 backdrop-blur-[2px]" aria-hidden="true" @click="close" />
+          <aside
+            class="bell-drawer-panel absolute right-0 top-0 flex h-full w-[380px] max-w-[92vw] flex-col border-l border-border bg-background shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-label="通知"
+          >
+            <header class="flex items-center gap-2 border-b border-border px-4 py-3">
+              <b class="text-[14px]">通知</b>
+              <span v-if="realtime.unread" class="rounded-full bg-destructive px-1.5 font-mono text-[10px] leading-4 text-white">{{ realtime.unread > 99 ? '99+' : realtime.unread }}</span>
+              <span class="text-[12px] text-muted-foreground">{{ realtime.statusLabel }}</span>
+              <Button variant="ghost" size="icon" class="ml-auto size-8" aria-label="关闭通知" @click="close">
+                <X class="size-4" />
+              </Button>
+            </header>
+            <div class="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+              <div v-if="error" class="px-2 py-8 text-center text-[12px] text-destructive">
+                <p>{{ error }}</p>
+                <button type="button" class="mt-1 text-primary hover:underline" @click="load">重试</button>
+              </div>
+              <p v-else-if="!items.length" class="px-2 py-8 text-center text-[12px] text-muted-foreground">暂无通知</p>
+              <ul v-else class="space-y-1">
+                <li
+                  v-for="n in items" :key="n.id"
+                  class="rounded-lg px-3 py-2 text-[12px]"
+                  :class="n.read_at ? 'text-muted-foreground' : 'bg-secondary/60'"
+                >
+                  <p class="font-medium text-foreground">{{ n.title }}</p>
+                  <p v-if="n.body" class="mt-0.5 leading-relaxed text-muted-foreground">{{ n.body }}</p>
+                  <p class="mt-1 font-mono text-[10px] text-muted-foreground">{{ String(n.created_at ?? '').replace('T', ' ').slice(0, 16) }}</p>
+                </li>
+              </ul>
+            </div>
+            <footer v-if="realtime.unread" class="border-t border-border px-4 py-3">
+              <Button variant="ghost" size="sm" class="w-full" @click="markAllRead">全部标为已读</Button>
+            </footer>
+          </aside>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { Bell } from 'lucide-vue-next'
+import { Bell, X } from 'lucide-vue-next'
 import { useRealtimeStore } from '~/stores/realtime'
 
-/** 管理端顶栏通知铃：连接状态点 + 未读数 + 落库通知列表 */
+/** 管理端顶栏通知铃：点击打开右侧侧边栏；连接状态点 + 未读数 + 落库通知列表 */
 const realtime = useRealtimeStore()
 const api = useAdminApi()
 const open = ref(false)
@@ -75,6 +94,15 @@ async function toggle() {
   open.value = !open.value
   if (open.value) await load()
 }
+function close() {
+  open.value = false
+}
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && open.value) close()
+}
+watch(open, (v) => {
+  if (import.meta.client) document.body.style.overflow = v ? 'hidden' : ''
+})
 async function markAllRead() {
   try {
     const data = await api.post('/realtime/notifications/read', {}, { silent: true })
@@ -88,6 +116,30 @@ let offNew: (() => void) | null = null
 onMounted(() => {
   void load()
   offNew = realtime.on('notification:new', () => { if (open.value) void load() })
+  window.addEventListener('keydown', onKeydown)
 })
-onBeforeUnmount(() => { offNew?.() })
+onBeforeUnmount(() => {
+  offNew?.()
+  window.removeEventListener('keydown', onKeydown)
+  if (import.meta.client) document.body.style.overflow = ''
+})
 </script>
+
+<style scoped>
+.bell-drawer-enter-active .bell-drawer-overlay,
+.bell-drawer-leave-active .bell-drawer-overlay {
+  transition: opacity 0.2s ease;
+}
+.bell-drawer-enter-from .bell-drawer-overlay,
+.bell-drawer-leave-to .bell-drawer-overlay {
+  opacity: 0;
+}
+.bell-drawer-enter-active .bell-drawer-panel,
+.bell-drawer-leave-active .bell-drawer-panel {
+  transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+.bell-drawer-enter-from .bell-drawer-panel,
+.bell-drawer-leave-to .bell-drawer-panel {
+  transform: translateX(100%);
+}
+</style>
