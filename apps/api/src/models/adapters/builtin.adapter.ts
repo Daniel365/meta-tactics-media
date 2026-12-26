@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { ConfigService } from '../../system/config.service';
 import { runtimeConfigNumber, runtimeConfigString } from '../../config-center/runtime-config';
 import type { ChatRequest, ChatResult, ModelAdapter } from './adapter.interface';
-import { openAiChat } from './adapter.interface';
+import { describeChatError, openAiChat } from './adapter.interface';
 import type { DiscoveredModel, LlmModelRow, ProbeResult } from '../models.entity';
 
 /**
@@ -114,7 +114,7 @@ export class BuiltinAdapter implements ModelAdapter {
     const base = m.endpoint || e.base;
     const key = e.key;
     const model = m.model_id || e.model;
-    if (!base || !key) return { text: '', modelId: model };
+    if (!base || !key) return { text: '', modelId: model, error: '内置通道未配置模型地址或密钥' };
 
     try {
       const text = await openAiChat({
@@ -129,7 +129,7 @@ export class BuiltinAdapter implements ModelAdapter {
       return { text, modelId: model };
     } catch (err) {
       this.logger.warn(`builtin 调用失败：${(err as Error).message}`);
-      return { text: '', modelId: model };
+      return { text: '', modelId: model, error: describeChatError(err, req.timeoutMs) };
     }
   }
 

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { ChatRequest, ChatResult, ModelAdapter } from './adapter.interface';
-import { openAiChat } from './adapter.interface';
+import { describeChatError, openAiChat } from './adapter.interface';
 import type { DiscoveredModel, LlmModelRow, ProbeResult } from '../models.entity';
 import { SecretsService } from '../secrets.service';
 
@@ -90,7 +90,7 @@ export class ByokAdapter implements ModelAdapter {
     const { base, key, model, protocol, maxTokens } = this.creds(m);
     if (!base || !key || !model) {
       this.logger.warn(`byok 模型 ${m.key} 凭据不完整（base/key/model 有空项）`);
-      return { text: '', modelId: model };
+      return { text: '', modelId: model, error: '自备模型凭据不完整（地址/密钥/模型有空项）' };
     }
     const timeoutMs = req.timeoutMs ?? 60_000;
     try {
@@ -175,7 +175,7 @@ export class ByokAdapter implements ModelAdapter {
       return { text, modelId: model };
     } catch (err) {
       this.logger.warn(`byok 调用失败（${m.key}）：${(err as Error).message}`);
-      return { text: '', modelId: model };
+      return { text: '', modelId: model, error: describeChatError(err, timeoutMs) };
     }
   }
 

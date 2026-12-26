@@ -102,7 +102,22 @@ export class AiService {
     workspaceId = '',
     /** 用户显式选的模型 key（副驾输入区的下拉）；空 = 走 routeKey 的继承链 */
     modelKey = '',
+    opts: { timeoutMs?: number } = {},
   ): Promise<string> {
+    const out = await this.chatWithMeta(prompt, system, routeKey, picked, workspaceId, modelKey, opts);
+    return out.text;
+  }
+
+  /** 同 chat，但把失败原因/实际模型带回来，长生成任务据此明示与重试 */
+  async chatWithMeta(
+    prompt: string,
+    system = '你是一位中文口播稿编导，输出自然、口语化、有节奏感的中文。',
+    routeKey: TextRouteKey = 'writing',
+    picked: string[] = [],
+    workspaceId = '',
+    modelKey = '',
+    opts: { timeoutMs?: number } = {},
+  ): Promise<{ text: string; modelId: string; error?: string }> {
     // 技能注入由路由键的能力声明决定，不再靠 isSkillSurface() 静默兜底
     if (ROUTE_KEY_SPEC[routeKey]?.skillInjected !== false) {
       system += this.skillSystem(routeKey as SkillSurface, picked, workspaceId);
@@ -114,8 +129,15 @@ export class AiService {
       prompt,
       temperature: 0.8,
       ...(modelKey ? { modelKey } : {}),
+      ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
     });
-    return out.text;
+    return {
+      text: out.text,
+      modelId: out.modelId,
+      ...((out as any).error || out.degradedReason
+        ? { error: String((out as any).error ?? out.degradedReason) }
+        : {}),
+    };
   }
 
   /**
@@ -501,20 +523,43 @@ export class AiService {
         return null;
       }
     };
-    const ask = () => this.chat(
+    // 长母稿整份 JSON 一次生成：单独给 180 秒（通用 60 秒必撞超时），空返回/解析失败自动重试一次
+    const ask = () => this.chatWithMeta(
       prompt,
       `你是${platform}图卡笔记主笔，擅长把长内容拆成一眼看懂的图卡。只输出 JSON。`,
       'repurpose',
       opts.skillIds ?? [],
       opts.workspaceId ?? '',
       opts.textModel ?? '',
+      { timeoutMs: 180_000 },
     );
-    const first = await ask();
-    if (!String(first ?? '').trim()) {
-      throw new Error('文本模型未配置或未返回结果，未生成图卡文案（积分将自动退回）。请先在模型中心配置文本模型');
+    let lastError = '';
+    let parsed: ReturnType<typeof parse> = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const out = await ask();
+      if (!String(out.text ?? '').trim()) {
+        lastError = out.error ?? '文本模型未返回结果';
+        continue;
+      }
+      const candidate = parse(out.text);
+      if (!candidate) {
+        lastError = '文本模型返回的图卡文案无法解析';
+        continue;
+      }
+      parsed = candidate;
+      // 模型漏了发布文案时再给一次机会；两次都漏则下方用图卡内容兜底合成，不让发布文案缺席
+      if (parsed.caption.trim().length >= 20) break;
     }
-    const parsed = parse(first) ?? parse(await ask());
-    if (!parsed) throw new Error('文本模型返回的图卡文案无法解析，未生成（积分将自动退回），请重试');
+    if (!parsed) {
+      throw new Error(`图卡文案生成失败：${lastError || '文本模型未返回结果'}。未生成、积分将自动退回，可重试或在模型中心换更快的文本模型`);
+    }
+    if (parsed.caption.trim().length < 20) {
+      parsed.caption = parsed.cards
+        .map((c) => [c.heading, c.text].filter(Boolean).join('：'))
+        .filter(Boolean)
+        .join('\n\n')
+        .slice(0, 1000);
+    }
     return parsed;
   }
 
@@ -531,8 +576,7 @@ export class AiService {
     } = {},
   ): Promise<string> {
     const platform = opts.platformLabel || '公众号';
-    const live = await this.chat(
-      [
+    const prompt = [
         `把下面这份母稿洗稿改编成${platform}富文本长文，类型：${opts.articleType || 'auto'}。`,
         '洗稿口径：基于母稿再创作——换结构、换表达、补自己的观点与案例，保留事实、数字与结论；不是同义词替换。',
         '输出 Markdown：第一行一级标题，正文分 3~5 个二级小标题，每节 2~3 段，可用引用与编号列表，结尾给可执行清单。开头 80 字内给出结论。',
@@ -541,17 +585,23 @@ export class AiService {
         `母稿标题：${title}`,
         '',
         `母稿正文：\n${String(body ?? '').slice(0, 16000)}`,
-      ].filter(Boolean).join('\n'),
-      `你是中文${platform}主笔，擅长结构化长文与洗稿再创作。`,
-      'repurpose',
-      opts.skillIds ?? [],
-      opts.workspaceId ?? '',
-      opts.textModel ?? '',
-    );
-    if (!String(live ?? '').trim()) {
-      throw new Error('文本模型未配置或未返回结果，未生成长文（积分将自动退回）。请先在模型中心配置文本模型');
+    ].filter(Boolean).join('\n');
+    // 长文洗稿同为长生成：180 秒超时，空返回自动重试一次，失败明示真实原因
+    let lastError = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const out = await this.chatWithMeta(
+        prompt,
+        `你是中文${platform}主笔，擅长结构化长文与洗稿再创作。`,
+        'repurpose',
+        opts.skillIds ?? [],
+        opts.workspaceId ?? '',
+        opts.textModel ?? '',
+        { timeoutMs: 180_000 },
+      );
+      if (String(out.text ?? '').trim()) return out.text.trim();
+      lastError = out.error ?? '文本模型未返回结果';
     }
-    return live.trim();
+    throw new Error(`长文生成失败：${lastError}。未生成、积分将自动退回，可重试或在模型中心换更快的文本模型`);
   }
 
   async xhsCards(title: string, body: string, count: number) {

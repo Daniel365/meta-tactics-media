@@ -270,14 +270,28 @@ export class RepurposeService {
     };
   }
 
+  /** 发布文案兜底：旧产物没有 caption 概念、或模型漏写时，用图卡大字+正文合成，发布文案不缺席 */
+  private captionFromCards(cards: any[]): string {
+    return (Array.isArray(cards) ? cards : [])
+      .map((c: any) => [str(c?.heading ?? '', 200), str(c?.text ?? '', 2000)].filter(Boolean).join('：'))
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 1000);
+  }
+
   private payloadOf(r: any, form: RepurposeForm): any {
+    let p: any = null;
     if (r.payload_json) {
       try {
-        const p = typeof r.payload_json === 'string' ? JSON.parse(r.payload_json) : r.payload_json;
-        if (p && typeof p === 'object') return p;
+        const parsed = typeof r.payload_json === 'string' ? JSON.parse(r.payload_json) : r.payload_json;
+        if (parsed && typeof parsed === 'object') p = parsed;
       } catch { /* 落回旧产物组装 */ }
     }
-    return this.legacyPayload(r, form);
+    if (!p) p = this.legacyPayload(r, form);
+    if (form === 'card_note' && !String(p.caption ?? '').trim() && Array.isArray(p.cards) && p.cards.length) {
+      p = { ...p, caption: this.captionFromCards(p.cards) };
+    }
+    return p;
   }
 
   private normalizeRow(r: any) {

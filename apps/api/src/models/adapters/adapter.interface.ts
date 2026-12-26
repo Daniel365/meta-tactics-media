@@ -12,6 +12,17 @@ export interface ChatResult {
   text: string;
   /** 实际用到的模型 id，便于日志归因 */
   modelId: string;
+  /** 调用失败的真实原因（超时/HTTP/网络）；text 为空时上层据此明示，不再误报「未配置」 */
+  error?: string;
+}
+
+/** adapter 共用：把 fetch 异常翻成人话，超时单独点名 */
+export function describeChatError(err: unknown, timeoutMs?: number): string {
+  const e = err as Error;
+  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+    return `调用超时（${Math.round((timeoutMs ?? 60_000) / 1000)} 秒内未返回，母稿较长或模型较慢）`;
+  }
+  return String(e?.message ?? err ?? '未知错误').slice(0, 200);
 }
 
 /**

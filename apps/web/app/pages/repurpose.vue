@@ -7,7 +7,7 @@
     >
       <template #actions>
         <Button size="sm" variant="outline" @click="navigateTo('/records')">生成记录 →</Button>
-        <Button size="sm" variant="primary" :disabled="!resultId" data-inline-publish @click="publishOpen = true">
+        <Button size="sm" variant="primary" :disabled="!resultId || outputStatus === 'failed' || outputStatus === 'generating'" data-inline-publish @click="publishOpen = true">
           <Send class="h-3.5 w-3.5" />一键发布
         </Button>
       </template>
@@ -26,7 +26,12 @@
       <div class="flex flex-wrap items-center gap-2">
         <span class="text-[12px] text-muted">平台</span>
         <Segmented v-model="platform" :options="platformOptions" aria-label="平台" />
-        <span v-if="busy" class="text-[12px] text-muted">正在处理…</span>
+        <span
+          v-for="t in runningTasks"
+          :key="t.key"
+          class="rounded-full border border-accent/40 bg-selected/40 px-2.5 py-1 text-[12px] text-accent"
+          data-running-task
+        >{{ t.label }}生成中…</span>
         <span v-if="saveState" class="ml-auto text-[12px] text-muted">{{ saveState }}</span>
       </div>
     </div>
@@ -113,19 +118,25 @@
           </p>
 
           <PriceCart :cart="cart" :hint="form === 'card_note' ? '文案段与出图段分开扣费，未确认出图不扣出图费' : '配图按实际生图张数结算，本地排版图免费'" />
-          <Button variant="primary" :disabled="busy || !!imageModel" :title="imageModel ? '生图通道尚未接通，请先改回本地排版渲染' : ''" class="w-fit" @click="generate">
-            {{ busy ? '生成中…' : form === 'card_note' ? '生成图卡文案初稿' : '生成富文本长文' }}
+          <Button variant="primary" :disabled="currentBusy || !!imageModel" :title="imageModel ? '生图通道尚未接通，请先改回本地排版渲染' : currentBusy ? '该平台正在生成，可切换形态/平台再开一个任务' : ''" class="w-fit" @click="generate">
+            {{ currentBusy ? `${adapter.label}生成中…` : form === 'card_note' ? '生成图卡文案初稿' : '生成富文本长文' }}
           </Button>
+          <p v-if="runningTasks.length" class="text-[12px] text-muted">已有 {{ runningTasks.length }} 个任务在后台生成，可切换形态/平台继续新建；同平台生成中不重复开启，避免重复扣费。</p>
           <p v-if="!payload" class="text-[12px] text-muted">生成后在右侧逐卡 / 逐块编辑，手机预览实时同步；历史产物去「生成记录」。</p>
         </div>
       </Panel>
 
       <!-- 右栏：编辑区 + 手机预览 -->
       <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,380px)]">
+        <div v-if="outputStatus === 'failed'" class="rounded-[12px] border border-danger/50 bg-danger/10 px-4 py-3 text-[13px] leading-relaxed lg:col-span-2" role="alert">
+          <p class="font-semibold">这次生成失败，发布文案和图卡都没有生成出来（不是你使用方式的问题）</p>
+          <p v-if="outputError" class="mt-1 text-muted">{{ outputError }}</p>
+          <p class="mt-1 text-muted">积分已自动退回。左侧重新点「生成」即可重试；母稿较长时建议换更快的文本模型。</p>
+        </div>
         <Panel v-if="payload" :title="`${formLabel}编辑`">
           <template #actions>
             <Button size="sm" variant="outline" :disabled="saving" @click="savePayload(true)">{{ saving ? '保存中…' : '保存编辑' }}</Button>
-            <Button size="sm" variant="primary" :disabled="!resultId" @click="publishOpen = true"><Send class="h-3.5 w-3.5" />一键发布</Button>
+            <Button size="sm" variant="primary" :disabled="!resultId || outputStatus === 'failed' || outputStatus === 'generating'" @click="publishOpen = true"><Send class="h-3.5 w-3.5" />一键发布</Button>
           </template>
           <div class="grid gap-3">
             <!-- 约束检查条：超限标红 -->
@@ -336,9 +347,31 @@ watch([form, platform, articleType, skillIds, textModel, imageModel, style, layo
 /* ---------- 产物 payload：新结构直读，旧产物兼容打开 ---------- */
 const resultId = ref('');
 const payload = ref<Record<string, any> | null>(null);
+const outputStatus = ref('');
+const outputError = ref('');
 const refundCredits = ref(0);
 const publishOpen = ref(false);
-const busy = ref(false);
+/**
+ * 并发任务：按「形态+平台」独立跟踪，后台生成不锁页面。
+ * 小红书图卡跑着时可切公众号长文再开一个；仅同 key 生成中防重复开启（防重复扣费）。
+ * 后端 jobs 本就并发执行、产物按平台独立落库，前端不再用全局 busy 串行化。
+ */
+interface RunningTask { key: string; form: FormKey; platform: string; label: string; job_id?: string; output_id?: string }
+const runningTasks = ref<RunningTask[]>([]);
+const submittingKeys = ref<string[]>([]);
+const taskKey = (f: FormKey, p: string) => `${f}:${p}`;
+const currentBusy = computed(() => {
+  const key = taskKey(form.value, platform.value);
+  return submittingKeys.value.includes(key) || runningTasks.value.some((t) => t.key === key);
+});
+const platformLabelOf = (p: string) => adapters.value.find((a) => a.key === p)?.label ?? p;
+const taskLabelOf = (f: FormKey, p: string) => `${platformLabelOf(p)}${f === 'card_note' ? '图卡笔记' : '富文本长文'}`;
+const addRunningTask = (t: RunningTask) => {
+  if (!runningTasks.value.some((x) => x.key === t.key)) runningTasks.value = [...runningTasks.value, t];
+};
+const removeRunningTask = (key: string) => {
+  runningTasks.value = runningTasks.value.filter((t) => t.key !== key);
+};
 const rendering = ref(false);
 const saving = ref(false);
 const saveState = ref('');
@@ -403,6 +436,8 @@ const adoptOutput = (output: any) => {
   if (!output) return;
   const n = normalizePayload(output);
   resultId.value = output.id ?? output.output_id ?? resultId.value;
+  outputStatus.value = String(output.status ?? 'ready');
+  outputError.value = String(output.error ?? '');
   form.value = n.form;
   if (platformAdapters.value.some((a) => a.key === n.platform)) platform.value = n.platform;
   payload.value = n.payload;
@@ -532,7 +567,71 @@ const renderCards = async () => {
   }
 };
 
-/* ---------- 生成：POST /repurpose → 轮询 job → 展示 payload 编辑 ---------- */
+/* ---------- 生成：POST /repurpose → 后台跟踪 job，不锁页面 ---------- */
+/**
+ * 任务完成时是否直接展示：仅当用户仍停在该形态/平台且没有未保存编辑时才 adopt，
+ * 否则只通知、去生成记录查看——后台任务绝不抢当前编辑、不把用户切走。
+ */
+const adoptIfCurrent = (task: RunningTask, output: any) => {
+  if (form.value === task.form && platform.value === task.platform && saveState.value !== '有未保存修改') {
+    adoptOutput(output);
+    return true;
+  }
+  return false;
+};
+
+let pageAlive = true;
+onBeforeUnmount(() => { pageAlive = false; });
+
+/** 跟踪一个后台任务到终态（新任务走 socket job 事件；刷新恢复的任务无 job_id，轮询产物状态） */
+const watchTask = async (wsId: string, task: RunningTask) => {
+  try {
+    if (task.job_id) {
+      await pollJob(wsId, task.job_id, {
+        // 后端长生成 180 秒超时 + 重试一次，前端等待放宽到约 7 分钟，避免先报超时
+        interval: 1000, maxAttempts: 420,
+        onSuccess: async (job: any) => {
+          const outId = job.result?.output_id ?? job.result?.id ?? task.output_id;
+          const output = outId ? await api.get(`/workspaces/${wsId}/repurpose/${outId}`) : job.result?.repurpose ?? job.result;
+          notify(adoptIfCurrent(task, output)
+            ? `${task.label}已生成 · 消耗 ${job.credits ?? 0} 积分`
+            : `${task.label}已生成，可在生成记录里查看`);
+        },
+        onFailure: (job: any) => notify(`${task.label}生成失败，积分已退回${job?.error ? `：${job.error}` : ''}`),
+        onTimeout: () => notify(`${task.label}生成超时，可在生成记录里查看`),
+      });
+    } else if (task.output_id) {
+      for (let i = 0; i < 200 && pageAlive; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const output: any = await api.get(`/workspaces/${wsId}/repurpose/${task.output_id}`).catch(() => null);
+        if (!output || output.status === 'generating') continue;
+        if (output.status === 'failed') notify(`${task.label}生成失败，积分已退回${output.error ? `：${output.error}` : ''}`);
+        else notify(adoptIfCurrent(task, output) ? `${task.label}已生成` : `${task.label}已生成，可在生成记录里查看`);
+        break;
+      }
+    }
+  } finally {
+    removeRunningTask(task.key);
+  }
+};
+
+/** 刷新/重进页面后恢复运行中任务的跟踪（产物 status=generating 即真源） */
+const restoreRunningTasks = async (wsId: string) => {
+  try {
+    const rows: any = await api.get(`/workspaces/${wsId}/repurpose?status=generating&limit=20`);
+    const list = Array.isArray(rows) ? rows : rows?.items ?? [];
+    for (const r of list) {
+      const f: FormKey = r.form === 'rich_article' ? 'rich_article' : 'card_note';
+      const p = String(r.platform ?? r.format ?? '');
+      if (!p) continue;
+      const task: RunningTask = { key: taskKey(f, p), form: f, platform: p, label: taskLabelOf(f, p), output_id: r.id };
+      if (runningTasks.value.some((t) => t.key === task.key)) continue;
+      addRunningTask(task);
+      void watchTask(wsId, task);
+    }
+  } catch { /* 恢复失败不挡页面，记录页仍可见状态 */ }
+};
+
 const generate = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
@@ -541,7 +640,15 @@ const generate = async () => {
     if (!pickedSource.value) { notify('先选择一篇解析保存的文章'); return; }
     if (!sourceAuthorized.value) { notify('请先确认有权使用这篇解析文章'); return; }
   } else if (!pickedContent.value) { notify('先选择一篇已确认的稿件'); return; }
-  busy.value = true;
+  // 提交瞬间快照形态/平台：之后切换平台新建任务互不影响
+  const taskForm = form.value;
+  const taskPlatform = platform.value;
+  const key = taskKey(taskForm, taskPlatform);
+  if (submittingKeys.value.includes(key) || runningTasks.value.some((t) => t.key === key)) {
+    notify(`${taskLabelOf(taskForm, taskPlatform)}正在生成中，可切换形态/平台再开一个任务`);
+    return;
+  }
+  submittingKeys.value = [...submittingKeys.value, key];
   try {
     const body = {
       ...quotePayload(),
@@ -551,29 +658,27 @@ const generate = async () => {
         : { content_id: pickedContent.value }),
       requirements: requirements.value,
       ratio: constraints.value.card_ratio ?? constraints.value.cover_ratio,
-      images: form.value === 'rich_article' ? 6 : 0,
+      images: taskForm === 'rich_article' ? 6 : 0,
     };
     // 后端契约：POST /workspaces/:id/repurpose（无 /start 子路由）
     const res: any = await api.post(`/workspaces/${id}/repurpose`, body);
+    const task: RunningTask = {
+      key, form: taskForm, platform: taskPlatform,
+      label: taskLabelOf(taskForm, taskPlatform),
+      job_id: res?.job_id, output_id: res?.output_id ?? res?.id,
+    };
     if (res?.job_id) {
-      await pollJob(id, res.job_id, {
-        interval: 500, maxAttempts: 90,
-        onSuccess: async (job: any) => {
-          const outId = job.result?.output_id ?? job.result?.id;
-          adoptOutput(outId ? await api.get(`/workspaces/${id}/repurpose/${outId}`) : job.result?.repurpose ?? job.result);
-          notify(`已生成 · 消耗 ${job.credits ?? 0} 积分`);
-        },
-        onFailure: (job: any) => notify(job?.error ?? '生成失败，积分已退回'),
-        onTimeout: () => notify('生成超时，可在生成记录里查看'),
-      });
+      addRunningTask(task);
+      notify(`${task.label}已开始生成，可切换形态/平台继续新建`);
+      void watchTask(id, task); // 后台跟踪，不 await——页面立刻可开下一个任务
     } else {
-      adoptOutput(res?.output ?? res);
-      notify('已生成');
+      const output = res?.output ?? res;
+      notify(adoptIfCurrent(task, output) ? `${task.label}已生成` : `${task.label}已生成，可在生成记录里查看`);
     }
   } catch (e: any) {
     notify(e.message ?? '生成失败');
   } finally {
-    busy.value = false;
+    submittingKeys.value = submittingKeys.value.filter((k) => k !== key);
   }
 };
 
@@ -622,6 +727,7 @@ const load = async () => {
     loadWorkspaceSettings(id).catch(() => {}),
   ]);
   await loadOutput(id);
+  void restoreRunningTasks(id);
   syncCart();
   await cart.refresh();
 };
