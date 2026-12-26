@@ -564,8 +564,12 @@ export class SourcesService {
       body.author ?? '本人导入',
       body.url ?? '',
       body.kind ?? 'work',
-      body.fans ?? 0,
-      body.likes ?? 0,
+      // 粉丝 0/缺失是「未取得」不是真零（与 realMetrics 口径一致），写 null 不写 0；
+      // 点赞缺失同样写 null，显式传入的 0 是真零互动，保留。
+      Number(body.fans) > 0 ? Number(body.fans) : null,
+      body.likes === null || body.likes === undefined || body.likes === '' || !Number.isFinite(Number(body.likes)) || Number(body.likes) < 0
+        ? null
+        : Number(body.likes),
       body.published_at ?? now(),
       body.fulltext ?? '',
       body.saved ? 1 : 0,
@@ -933,7 +937,7 @@ export class SourcesService {
         author,
         url: canonical,
         kind: 'work',
-        likes: typeof c.metrics?.likes === 'number' ? c.metrics.likes : 0,
+        likes: typeof c.metrics?.likes === 'number' ? c.metrics.likes : null,
         published_at: preview.published_at ?? now(),
         fulltext,
         saved: 1,
@@ -1001,7 +1005,7 @@ export class SourcesService {
     const input = String(rawUrl || '').trim();
     if (!input) throw new NotFoundException('链接为空');
     const platform = this.detectPlatform(input);
-    let meta: any = { title: `导入作品 ${input.slice(-8)}`, author: '本人导入', cover_url: '', fans: 0, likes: 0, published_at: now(), fulltext: '', aweme_id: '' };
+    let meta: any = { title: `导入作品 ${input.slice(-8)}`, author: '本人导入', cover_url: '', fans: null, likes: null, published_at: now(), fulltext: '', aweme_id: '' };
     try {
       const url = await this.resolveShortUrl(input);
       if (platform === 'douyin') {
@@ -1013,8 +1017,8 @@ export class SourcesService {
               title: v.title || meta.title,
               author: v.author?.nickname || meta.author,
               cover_url: v.cover_url || '',
-              likes: v.stats?.likes ?? 0,
-              fans: v.author?.follower_count ?? 0,
+              likes: v.stats?.likes ?? null,
+              fans: v.author?.follower_count ?? null,
               published_at: v.fetched_at ?? now(),
               fulltext: '',
               aweme_id: v.aweme_id || '',
@@ -1037,8 +1041,8 @@ export class SourcesService {
               title: d.title,
               author: d.owner?.name || '本人导入',
               cover_url: d.pic || '',
-              likes: d.stat?.like ?? 0,
-              fans: 0,
+              likes: d.stat?.like ?? null,
+              fans: null,
               published_at: d.pubdate ? new Date(d.pubdate * 1000).toISOString() : now(),
               fulltext: d.desc || '',
               aweme_id: '',
@@ -1427,30 +1431,37 @@ export class SourcesService {
       .sort((a, b) => {
         // 有封面的优先（前端展示需要），其余仍按热度排，不因为缺封面被整条丢弃
         const cover = (x: any) => (x.cover_url ? 1 : 0);
-        return cover(b) - cover(a) || (b.likes ?? 0) - (a.likes ?? 0);
+        return cover(b) - cover(a) || (b.metrics?.likes ?? 0) - (a.metrics?.likes ?? 0);
       })
       .slice(0, 4);
+    // reason 只报事实：来源（采集/手工导入）+ 真实指标。本地兜底池里可能全是
+    // 零互动或手工导入素材，写死「真实热榜·互动居前列」就是失真。
+    const reasonOf = (r: any) => {
+      const m = r.metrics ?? this.realMetrics(r);
+      const plat = platformLabel(r.platform as any) || '其他来源';
+      const origin = r.saved ? `手工导入/解析保存 · ${plat}` : `${plat}采集素材`;
+      const likes = m.likes as number | null;
+      if (likes === null) return `${origin}，点赞未取得，暂无互动数据支撑热度判断，可作选题参考。`;
+      if (likes === 0) return `${origin}，点赞 0，暂无互动热度，可作选题参考。`;
+      const fans = m.fans as number | null;
+      const fansPart = fans !== null ? `，作者粉丝 ${fmt(fans)}` : '，粉丝数未取得';
+      const lowFansPart = r.low_fans ? '，属低粉高赞线索' : '';
+      return `${origin} · 点赞 ${fmt(likes)}${fansPart}${lowFansPart}，可与你的口播风格结合。`;
+    };
     return {
       date: new Date().toISOString().slice(0, 10),
       track,
       adapter: this.gateway.configured ? 'genesis_gateway' : 'seed_fixture',
-      topics: rows.map((r: any, i: number) => ({
+      topics: rows.map((r: any) => ({
         id: r.id,
         title: `${track}：${r.title}`,
-        reason:
-          i === 0
-            ? `真实热榜 · 点赞 ${fmt(r.likes)}，互动居今日采集前列，可与你的口播风格结合。`
-            : i === 1
-              ? `真实榜单低粉线索 · 粉丝 ${fmt(r.fans)} / 点赞 ${fmt(r.likes)}，选题本身能拉动新观众。`
-              : i === 2
-                ? `来自抖音 @${r.author} 的新作品，适合做同类答疑式口播。`
-                : '同赛道近期高热作品，适合做续集承接。',
+        reason: reasonOf(r),
         source_id: r.id,
         cover_url: r.cover_url,
         url: r.url,
         author: r.author,
-        likes: r.likes,
-        fans: r.fans,
+        likes: r.metrics?.likes ?? null,
+        fans: r.metrics?.fans ?? null,
       })),
     };
   }

@@ -45,11 +45,15 @@ export interface TrackedTask {
   label: string;
   job_id?: string;
   output_id?: string;
+  /** 母稿：已确认稿件走 content_id，解析保存文章走 source_id，二选一，不混填 */
   content_id?: string;
+  source_id?: string;
   form?: string;
   platform?: string;
   href?: string;
   started_at: number;
+  /** 登记表内部唯一 id（业务 key + 产物/母稿）：同形态平台多母稿并发不互相覆盖 */
+  track_id?: string;
 }
 
 export interface CompletedEntry {
@@ -60,6 +64,7 @@ export interface CompletedEntry {
   job_id?: string;
   output_id?: string;
   content_id?: string;
+  source_id?: string;
   form?: string;
   platform?: string;
   /** 完成时刻拉到的产物快照；页面回填时优先按 output_id 重拉最新版（含后续编辑） */
@@ -67,6 +72,10 @@ export interface CompletedEntry {
   job?: any;
   revision: number;
   completed_at: number;
+  /** 缓存表内部唯一 id：同 key 多母稿完成产物并存，页面按母稿挑，不静默丢 */
+  entry_id: string;
+  /** 已被页面回填/显式打开消费的时间；消费后不再覆盖正在看的产物 */
+  consumed_at?: number;
 }
 
 export interface WaitJobOptions<T = any> {
@@ -127,7 +136,7 @@ export const usePipelinesStore = defineStore('pipelines', {
     finishedTasks: (s) => s.tasks.filter((t) => !isTaskRunning(t.status)).slice(0, 20),
     runningCount(): number { return this.runningTasks.length; },
     trackedList: (s) => Object.values(s.tracked),
-    isTracked: (s) => (key: string) => Boolean(s.tracked[key]) || s.submitting.includes(key),
+    isTracked: (s) => (key: string) => Object.values(s.tracked).some((t) => t.key === key) || s.submitting.includes(key),
   },
   actions: {
     /* ---------- 生命周期：app.vue 单例启停（照 realtime 范式） ---------- */
@@ -376,13 +385,18 @@ export const usePipelinesStore = defineStore('pipelines', {
     beginSubmit(key: string) { if (!this.submitting.includes(key)) this.submitting = [...this.submitting, key]; },
     endSubmit(key: string) { this.submitting = this.submitting.filter((k) => k !== key); },
     track(task: TrackedTask) {
-      if (this.tracked[task.key]) return;
-      this.tracked = { ...this.tracked, [task.key]: task };
-      void this.watchTracked(task);
+      // 同业务 key（形态+平台）可有多母稿并发：登记表按 track_id 区分，
+      // 只对同一产物/同一任务去重，绝不因 key 已存在就静默丢掉新任务。
+      const trackId = task.track_id
+        ?? `${task.key}#${task.output_id || (task.job_id ? `job:${task.job_id}` : `${task.content_id || task.source_id || ''}:${task.started_at}`)}`;
+      if (this.tracked[trackId]) return;
+      const entry = { ...task, track_id: trackId };
+      this.tracked = { ...this.tracked, [trackId]: entry };
+      void this.watchTracked(entry);
     },
-    untrack(key: string) {
+    untrack(trackId: string) {
       const next = { ...this.tracked };
-      delete next[key];
+      delete next[trackId];
       this.tracked = next;
     },
     async watchTracked(task: TrackedTask) {
@@ -414,21 +428,40 @@ export const usePipelinesStore = defineStore('pipelines', {
           }
         }
       } finally {
-        if (gen === this.generation) this.untrack(task.key);
+        if (gen === this.generation) this.untrack(task.track_id ?? task.key);
         this.scheduleRefresh();
       }
     },
     completeTracked(task: TrackedTask, output: any, job: any) {
       this.revision += 1;
+      const outputId = output?.id ?? task.output_id;
+      const entryId = `${task.key}#${outputId || `rev:${this.revision}`}`;
       this.completed = {
         ...this.completed,
-        [task.key]: {
+        [entryId]: {
           key: task.key, workspace_id: task.workspace_id, kind: task.kind, label: task.label,
-          job_id: task.job_id, output_id: output?.id ?? task.output_id,
-          content_id: task.content_id, form: task.form, platform: task.platform,
+          job_id: task.job_id, output_id: outputId,
+          // 母稿归属优先取任务登记，产物行字段兜底；空串按无母稿处理，不冒充命中
+          content_id: task.content_id || output?.content_id || undefined,
+          source_id: task.source_id || output?.source_id || undefined,
+          form: task.form, platform: task.platform,
           output, job, revision: this.revision, completed_at: Date.now(),
+          entry_id: entryId,
         },
       };
+    },
+    /** 页面回填/显式打开后标记消费：缓存只进不出会让旧产物覆盖正在看的产物 */
+    consumeCompleted(entryIds: string[]) {
+      if (!entryIds.length) return;
+      const next = { ...this.completed };
+      let changed = false;
+      for (const id of entryIds) {
+        if (next[id] && !next[id].consumed_at) {
+          next[id] = { ...next[id], consumed_at: Date.now() };
+          changed = true;
+        }
+      }
+      if (changed) this.completed = next;
     },
     /** 同步完成的任务也进缓存，页面回填路径统一 */
     completeSync(task: TrackedTask, output: any) { this.completeTracked(task, output, null); },
@@ -447,7 +480,12 @@ export const usePipelinesStore = defineStore('pipelines', {
           this.track({
             key, workspace_id: ws, kind: 'deep_article',
             label: `${platform === 'wechat' ? '公众号' : platform === 'xiaohongshu' ? '小红书' : platform}${form === 'card_note' ? '图卡笔记' : '富文本长文'}`,
-            output_id: r.id, content_id: r.content_id ?? r.payload?.content_id,
+            output_id: r.id,
+            // source_id 母稿的 content_id 是空串：两个都登记（空串转 undefined），
+            // 回填守卫才能按解析文章母稿核对，不再对任何母稿放行。
+            // 同 key 多条 generating 靠 track_id（带 output_id）并存，全部恢复。
+            content_id: r.content_id || r.payload?.content_id || undefined,
+            source_id: r.source_id || r.payload?.source_id || undefined,
             form, platform, started_at: Date.now(),
           });
         }

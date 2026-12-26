@@ -387,6 +387,9 @@ const taskLabelOf = (f: FormKey, p: string) => `${platformLabelOf(p)}${f === 'ca
 const rendering = ref(false);
 const saving = ref(false);
 const saveState = ref('');
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** 编辑序号：保存返回时若已有更新的编辑，不许旧保存把状态改回「已保存」 */
+let editSeq = 0;
 
 const normalizePayload = (output: any) => {
   const raw = output?.payload ?? output?.data ?? output ?? {};
@@ -446,6 +449,9 @@ const normalizePayload = (output: any) => {
 
 const adoptOutput = (output: any) => {
   if (!output) return;
+  // 换产物即作废上一产物的防抖保存：定时器读的是当前 resultId/payload，
+  // 不取消会把新产物当编辑再存一遍，甚至覆盖服务端更新的版本。
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   const n = normalizePayload(output);
   resultId.value = output.id ?? output.output_id ?? resultId.value;
   outputStatus.value = String(output.status ?? 'ready');
@@ -480,27 +486,31 @@ const constraintChecks = computed(() => {
 });
 
 /* ---------- 编辑保存：POST :rid/update，防抖自动保存 + 手动保存 ---------- */
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const savePayload = async (manual = false, extra: Record<string, any> = {}) => {
   const id = workspace.value?.id;
   if (!id || !resultId.value || !payload.value) return null;
+  // 同步快照：await 期间切页/换产物/继续编辑都不许串到这次保存里
+  const targetId = resultId.value;
+  const seqAtStart = editSeq;
+  const body = {
+    form: form.value,
+    platform: platform.value,
+    title: payload.value.title,
+    style: style.value,
+    layout: layout.value,
+    palette: palette.value,
+    payload: JSON.parse(JSON.stringify(payload.value)),
+    ...extra,
+  };
   saving.value = true;
   try {
-    const res = await api.post(`/workspaces/${id}/repurpose/${resultId.value}/update`, {
-      form: form.value,
-      platform: platform.value,
-      title: payload.value.title,
-      style: style.value,
-      layout: layout.value,
-      palette: palette.value,
-      payload: payload.value,
-      ...extra,
-    });
-    saveState.value = '已保存';
+    const res = await api.post(`/workspaces/${id}/repurpose/${targetId}/update`, body);
+    // 保存期间又有新编辑：状态仍是未保存，等防抖那次落库，不假报已保存
+    if (editSeq === seqAtStart && resultId.value === targetId) saveState.value = '已保存';
     if (manual) notify('编辑已保存');
     return res;
   } catch (e: any) {
-    saveState.value = '保存失败';
+    if (resultId.value === targetId) saveState.value = '保存失败';
     if (manual) notify(e.message ?? '保存失败');
     return null;
   } finally {
@@ -508,11 +518,20 @@ const savePayload = async (manual = false, extra: Record<string, any> = {}) => {
   }
 };
 const onPayloadChange = () => {
+  editSeq += 1;
   saveState.value = '有未保存修改';
   if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { void savePayload(); }, 800);
+  saveTimer = setTimeout(() => { saveTimer = null; void savePayload(); }, 800);
 };
-onBeforeUnmount(() => { if (saveTimer) clearTimeout(saveTimer); });
+/** 有未落库编辑（防抖中/保存失败）时立即保存；返回是否已干净 */
+const flushPendingSave = async (): Promise<boolean> => {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  if (saveState.value !== '有未保存修改' && saveState.value !== '保存失败') return true;
+  await savePayload();
+  return saveState.value !== '有未保存修改' && saveState.value !== '保存失败';
+};
+// 防抖 800ms 内切页：卸载前 flush，不清定时器丢编辑（保存请求已同步快照发出）
+onBeforeUnmount(() => { void flushPendingSave(); });
 
 /**
  * 富文本逐图洗图：统一走后端 POST /:rid/blocks/:index/image
@@ -585,22 +604,58 @@ const renderCards = async () => {
  * 生成中切页、完成时不在本页、切到别的平台——都先缓存，回来/切回时这里回填；
  * 回填前按 output_id 重拉最新版（含完成后的编辑），不拿完成时刻快照覆盖。
  */
-let adoptingRevision = 0;
+/** per-key 已回填 revision：图卡/长文各记各的，单标量会让先回填的形态吞掉另一形态 */
+const adoptedRevisionByKey = new Map<string, number>();
+const adoptingEntryIds = new Set<string>();
+/** 未保存/保存失败/保存中都不抢编辑：失败的编辑同样是用户资产 */
+const editGuardBlocks = () =>
+  saving.value || rendering.value || saveState.value === '有未保存修改' || saveState.value === '保存失败';
+/** 缓存条目是否属于当前选中的母稿；无母稿归属的条目不自动回填（记录页仍可打开） */
+const entryMatchesMother = (entry: any) => {
+  if (entry.source_id) return motherMode.value === 'source' && entry.source_id === pickedSource.value;
+  if (entry.content_id) return motherMode.value === 'content' && entry.content_id === pickedContent.value;
+  return false;
+};
 const tryAdoptCompleted = async () => {
   const wsId = workspace.value?.id;
-  if (!wsId || saveState.value === '有未保存修改') return;
-  const entry = pipelinesStore.completed[taskKey(form.value, platform.value)];
-  if (!entry || entry.workspace_id !== wsId || entry.revision <= adoptingRevision) return;
-  const motherId = motherMode.value === 'source' ? pickedSource.value : pickedContent.value;
-  if (entry.content_id && motherId && entry.content_id !== motherId) return;
-  adoptingRevision = entry.revision;
-  const output = entry.output_id
-    ? await api.get(`/workspaces/${wsId}/repurpose/${entry.output_id}`).catch(() => entry.output)
-    : entry.output;
-  if (output) adoptOutput(output);
+  if (!wsId || editGuardBlocks()) return;
+  const key = taskKey(form.value, platform.value);
+  const entry = Object.values(pipelinesStore.completed)
+    .filter((e) => e.key === key && e.workspace_id === wsId && entryMatchesMother(e))
+    .sort((a, b) => b.revision - a.revision)[0];
+  if (!entry || entry.revision <= (adoptedRevisionByKey.get(key) ?? 0)) return;
+  // 已消费的缓存只许填空页面（重挂载恢复），不许覆盖正在看的产物
+  if (entry.consumed_at && resultId.value) return;
+  if (adoptingEntryIds.has(entry.entry_id)) return;
+  // await 前快照选择，await 后复检：期间切形态/平台/母稿或开始编辑都放弃本次回填，
+  // 且不标记消费、不推进 revision，切回来还能回填。
+  const snapshot = {
+    form: form.value, platform: platform.value,
+    motherMode: motherMode.value, pickedContent: pickedContent.value, pickedSource: pickedSource.value,
+  };
+  adoptingEntryIds.add(entry.entry_id);
+  try {
+    const output = entry.output_id
+      ? await api.get(`/workspaces/${wsId}/repurpose/${entry.output_id}`).catch(() => entry.output)
+      : entry.output;
+    if (!output) return;
+    if (workspace.value?.id !== wsId || editGuardBlocks()) return;
+    if (form.value !== snapshot.form || platform.value !== snapshot.platform
+      || motherMode.value !== snapshot.motherMode
+      || pickedContent.value !== snapshot.pickedContent
+      || pickedSource.value !== snapshot.pickedSource) return;
+    const current = pipelinesStore.completed[entry.entry_id];
+    if (!current || (current.consumed_at && resultId.value && resultId.value !== entry.output_id)) return;
+    adoptOutput(output);
+    adoptedRevisionByKey.set(key, entry.revision);
+    pipelinesStore.consumeCompleted([entry.entry_id]);
+  } finally {
+    adoptingEntryIds.delete(entry.entry_id);
+  }
 };
 watch(
-  () => [pipelinesStore.revision, form.value, platform.value, saveState.value],
+  () => [pipelinesStore.revision, form.value, platform.value, saveState.value, saving.value, rendering.value,
+    motherMode.value, pickedContent.value, pickedSource.value],
   () => { void tryAdoptCompleted(); },
 );
 
@@ -639,7 +694,8 @@ const generate = async () => {
       form: taskForm, platform: taskPlatform,
       label: taskLabelOf(taskForm, taskPlatform),
       job_id: res?.job_id, output_id: res?.output_id ?? res?.id,
-      content_id: motherMode.value === 'source' ? pickedSource.value : pickedContent.value,
+      content_id: motherMode.value === 'content' ? pickedContent.value : undefined,
+      source_id: motherMode.value === 'source' ? pickedSource.value : undefined,
       started_at: Date.now(),
     };
     if (res?.job_id) {
@@ -686,23 +742,54 @@ const loadArticleSources = async (id: string) => {
     pickedSource.value = articleSources.value[0].id;
   }
 };
-const loadOutput = async (id: string) => {
-  const outId = String(route.query.output ?? '');
+/** 显式打开产物后消费相关缓存：同产物、或同形态平台且母稿命中的旧缓存都不许再覆盖它 */
+const consumeCacheForOpened = (output: any) => {
+  const openedId = String(output?.id ?? output?.output_id ?? '');
+  const n = normalizePayload(output);
+  const key = taskKey(n.form, n.platform);
+  const ids = Object.values(pipelinesStore.completed)
+    .filter((e) => (openedId && e.output_id === openedId)
+      || (e.key === key && (entryMatchesMother(e)
+        || (output?.source_id && e.source_id === output.source_id)
+        || (output?.content_id && e.content_id === output.content_id))))
+    .map((e) => e.entry_id);
+  pipelinesStore.consumeCompleted(ids);
+};
+const loadOutput = async (id: string, explicitOutputId?: string) => {
+  const outId = explicitOutputId ?? String(route.query.output ?? '');
   const contentId = String(route.query.content ?? '');
   try {
     if (outId) {
-      adoptOutput(await api.get(`/workspaces/${id}/repurpose/${outId}`));
+      const output = await api.get(`/workspaces/${id}/repurpose/${outId}`);
+      adoptOutput(output);
+      consumeCacheForOpened(output);
       return;
     }
     if (!contentId) return;
     // 只带 content 进来（流水线/刷新）时恢复该母稿最新产物，数据在库里别装消失
     const rows = await api.get<any[]>(`/workspaces/${id}/repurpose?content_id=${encodeURIComponent(contentId)}&limit=20`);
     const latest = (Array.isArray(rows) ? rows : []).find((r) => r.status === 'ready') ?? rows?.[0];
-    if (latest?.id) adoptOutput(await api.get(`/workspaces/${id}/repurpose/${latest.id}`));
+    if (latest?.id) {
+      const output = await api.get(`/workspaces/${id}/repurpose/${latest.id}`);
+      adoptOutput(output);
+      consumeCacheForOpened(output);
+    }
   } catch (e: any) {
     notify(e.message ?? '产物加载失败');
   }
 };
+// 已在本页时从进度中心点「查看」另一产物：只变 query 不重挂载，必须 watch 加载
+watch(() => route.query.output, async (value, previous) => {
+  const outId = String(value ?? '');
+  if (!outId || outId === String(previous ?? '') || outId === resultId.value) return;
+  const id = workspace.value?.id;
+  if (!id) return;
+  if (!(await flushPendingSave())) {
+    notify('当前编辑保存失败，未切换产物；请先处理保存问题');
+    return;
+  }
+  await loadOutput(id, outId);
+});
 const load = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
