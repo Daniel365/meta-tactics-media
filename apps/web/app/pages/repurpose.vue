@@ -26,12 +26,6 @@
       <div class="flex flex-wrap items-center gap-2">
         <span class="text-[12px] text-muted">平台</span>
         <Segmented v-model="platform" :options="platformOptions" aria-label="平台" />
-        <span
-          v-for="t in runningTasks"
-          :key="t.key"
-          class="rounded-full border border-accent/40 bg-selected/40 px-2.5 py-1 text-[12px] text-accent"
-          data-running-task
-        >{{ t.label }}生成中…</span>
         <span v-if="saveState" class="ml-auto text-[12px] text-muted">{{ saveState }}</span>
       </div>
     </div>
@@ -200,10 +194,18 @@ const workspace = useWorkspace();
 const modelsApi = useModels();
 
 /* ---------- 第一层形态 + 第二层平台适配器 ---------- */
-const formOptions = [
-  { key: 'card_note', label: '图卡笔记' },
-  { key: 'rich_article', label: '富文本长文' },
-];
+/** 并发任务按「形态+平台」跟踪；loading 只显示在形态/平台原按钮与生成按钮上，不另加状态按钮。 */
+interface RunningTask { key: string; form: FormKey; platform: string; label: string; job_id?: string; output_id?: string }
+const runningTasks = ref<RunningTask[]>([]);
+const submittingKeys = ref<string[]>([]);
+const taskKey = (f: FormKey, p: string) => `${f}:${p}`;
+const isTaskRunning = (f: FormKey, p?: string) =>
+  runningTasks.value.some((t) => t.form === f && (!p || t.platform === p))
+  || submittingKeys.value.some((k) => (p ? k === taskKey(f, p) : k.startsWith(`${f}:`)));
+const formOptions = computed(() => [
+  { key: 'card_note', label: '图卡笔记', loading: isTaskRunning('card_note') },
+  { key: 'rich_article', label: '富文本长文', loading: isTaskRunning('rich_article') },
+]);
 const form = ref<FormKey>(route.query.form === 'rich_article' ? 'rich_article' : 'card_note');
 const formLabel = computed(() => (form.value === 'card_note' ? '图卡笔记' : '富文本长文'));
 
@@ -215,7 +217,7 @@ const DEFAULT_ADAPTERS = [
 const adapters = ref<any[]>([...DEFAULT_ADAPTERS]);
 const platform = ref(String(route.query.platform ?? 'xiaohongshu'));
 const platformAdapters = computed(() => adapters.value.filter((a) => (a.forms ?? []).includes(form.value)));
-const platformOptions = computed(() => platformAdapters.value.map((a) => ({ key: a.key, label: a.label })));
+const platformOptions = computed(() => platformAdapters.value.map((a) => ({ key: a.key, label: a.label, loading: isTaskRunning(form.value, a.key) })));
 const adapter = computed(() => platformAdapters.value.find((a) => a.key === platform.value) ?? platformAdapters.value[0] ?? DEFAULT_ADAPTERS[0]);
 const constraints = computed<Record<string, any>>(() => adapter.value?.constraints ?? {});
 
@@ -366,10 +368,6 @@ const publishOpen = ref(false);
  * 小红书图卡跑着时可切公众号长文再开一个；仅同 key 生成中防重复开启（防重复扣费）。
  * 后端 jobs 本就并发执行、产物按平台独立落库，前端不再用全局 busy 串行化。
  */
-interface RunningTask { key: string; form: FormKey; platform: string; label: string; job_id?: string; output_id?: string }
-const runningTasks = ref<RunningTask[]>([]);
-const submittingKeys = ref<string[]>([]);
-const taskKey = (f: FormKey, p: string) => `${f}:${p}`;
 const currentBusy = computed(() => {
   const key = taskKey(form.value, platform.value);
   return submittingKeys.value.includes(key) || runningTasks.value.some((t) => t.key === key);
