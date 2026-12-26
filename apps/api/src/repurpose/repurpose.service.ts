@@ -611,6 +611,7 @@ export class RepurposeService {
       payload_json: JSON.stringify(emptyPayload), created_at: now(),
     });
 
+    let jobId = '';
     const job = this.jobs.enqueue({
       workspaceId,
       type: 'deep_article',
@@ -661,6 +662,16 @@ export class RepurposeService {
               blocks,
             };
           }
+          // 执行期间被取消：cancel 已退分，产物不能再落 ready（否则退分后白拿产物）；记录页以 failed+已取消明示
+          if (jobId) {
+            const j = this.db.get('SELECT status FROM jobs WHERE id = ?', jobId) as any;
+            if (j?.status === 'cancelled') {
+              this.content.updateRepurpose(outId, workspaceId, {
+                status: 'failed', error: '已取消，积分已退回', updated_at: now(),
+              });
+              return { output_id: outId, form, platform, cancelled: true };
+            }
+          }
           this.savePayload(outId, workspaceId, form, payload, { status: 'ready', error: '' });
           return { output_id: outId, form, platform };
         } catch (e: any) {
@@ -674,6 +685,7 @@ export class RepurposeService {
         }
       },
     });
+    jobId = job.id;
     return {
       job_id: job.id,
       output_id: outId,

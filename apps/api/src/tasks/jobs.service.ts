@@ -108,7 +108,7 @@ export class JobsService implements OnModuleInit {
       id,
       credits: params.credits,
       // 与成片接口统一的积分形状；credits 数字字段保留兼容旧消费方
-      credits_detail: { cost: params.credits, balanceAfter: this.billing.balance().credits, refunded: false },
+      credits_detail: { cost: params.credits, balanceAfter: this.billing.balanceForWorkspace(params.workspaceId).credits, refunded: false },
       stage: 'queued',
       stageLabel: '排队中',
       status: 'queued',
@@ -237,7 +237,7 @@ export class JobsService implements OnModuleInit {
   private creditsDetail(job: any) {
     return {
       cost: Number(job.credits || 0),
-      balanceAfter: this.billing.balance().credits,
+      balanceAfter: this.billing.balanceForWorkspace(job.workspace_id).credits,
       refunded: !!job.refunded,
     };
   }

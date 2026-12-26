@@ -1305,7 +1305,7 @@ export class BillingService implements OnModuleInit {
     if (!reference) return false;
     try {
       return !!this.db.get(
-        "SELECT id FROM ledger WHERE reference=? AND delta<0 AND (?='' OR kind=?) AND (?='' OR user_id=?) LIMIT 1",
+        "SELECT id FROM ledger WHERE reference=? AND delta<=0 AND (?='' OR kind=?) AND (?='' OR user_id=?) LIMIT 1",
         reference, kind, kind, userId, userId,
       );
     } catch { return false; }
