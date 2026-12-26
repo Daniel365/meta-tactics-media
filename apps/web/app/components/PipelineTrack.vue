@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Loader2 } from 'lucide-vue-next';
 import { STATE_COLOR, STATE_ICON, STAGE_LABEL } from '~/types/pipeline';
 import type { PipelineData, StageKey, ThreadItem } from '~/types/pipeline';
 
@@ -146,7 +147,14 @@ function toggleSkip(item: ThreadItem, key: StageKey) {
       </span>
     </div>
 
-    <div v-if="loading && !data" class="text-sm text-muted">加载中…</div>
+    <div v-if="loading && !data" class="grid gap-3" aria-busy="true">
+      <div v-for="i in 3" :key="i" class="rounded-xl border border-border bg-card p-4">
+        <div class="h-4 w-1/3 animate-pulse rounded bg-selected" />
+        <div class="mt-3 flex flex-wrap gap-1.5"><span v-for="j in 6" :key="j" class="h-7 w-16 animate-pulse rounded-lg bg-selected/70" /></div>
+        <div class="mt-3 h-3 w-2/3 animate-pulse rounded bg-selected/60" />
+      </div>
+      <p class="flex items-center gap-2 text-xs text-muted"><Loader2 class="h-3.5 w-3.5 animate-spin" />全环节进度加载中…</p>
+    </div>
     <div v-else-if="!items.length" class="border border-dashed border-border rounded-lg p-8 text-center text-sm text-muted">
       {{ view === 'trash' ? '回收区是空的' : view === 'done' ? '还没有已完成的内容线，全流程走完的会出现在这里' : '还没有进行中的内容线，去「选题」建一条，或点右上「新建」写个标题立项' }}
     </div>
@@ -203,7 +211,8 @@ function toggleSkip(item: ThreadItem, key: StageKey) {
             @click="go({ ...item, nextHref: cellOf(item, key).href || item.nextHref })"
             @dblclick="key === 'repurpose' && toggleSkip(item, key)"
           >
-            <span :class="STATE_COLOR[cellOf(item, key).state]">{{ STATE_ICON[cellOf(item, key).state] }}</span>
+            <Loader2 v-if="cellOf(item, key).state === 'running'" class="h-3.5 w-3.5 animate-spin text-blue-600" />
+            <span v-else :class="STATE_COLOR[cellOf(item, key).state]">{{ STATE_ICON[cellOf(item, key).state] }}</span>
             <span>{{ STAGE_LABEL[key] }}</span>
           </button>
           <span v-if="idx < visibleStages(data).length - 1" class="text-muted text-xs" aria-hidden="true">›</span>

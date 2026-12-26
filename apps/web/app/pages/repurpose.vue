@@ -118,7 +118,8 @@
           </p>
 
           <PriceCart :cart="cart" :hint="form === 'card_note' ? '文案段与出图段分开扣费，未确认出图不扣出图费' : '配图按实际生图张数结算，本地排版图免费'" />
-          <Button variant="primary" :disabled="currentBusy || !!imageModel" :title="imageModel ? '生图通道尚未接通，请先改回本地排版渲染' : currentBusy ? '该平台正在生成，可切换形态/平台再开一个任务' : ''" class="w-fit" @click="generate">
+          <Button variant="primary" :disabled="currentBusy || !!imageModel" :aria-busy="currentBusy" :title="imageModel ? '生图通道尚未接通，请先改回本地排版渲染' : currentBusy ? '该平台正在生成，可切换形态/平台再开一个任务' : ''" class="w-fit min-w-[176px]" @click="generate">
+            <Loader2 v-if="currentBusy" class="h-4 w-4 animate-spin" />
             {{ currentBusy ? `${adapter.label}生成中…` : form === 'card_note' ? '生成图卡文案初稿' : '生成富文本长文' }}
           </Button>
           <p v-if="runningTasks.length" class="text-[12px] text-muted">已有 {{ runningTasks.length }} 个任务在后台生成，可切换形态/平台继续新建；同平台生成中不重复开启，避免重复扣费。</p>
@@ -159,10 +160,19 @@
             <BlockEditor v-else :payload="payload" @change="onPayloadChange" @image-action="onImageAction" />
           </div>
         </Panel>
+        <Panel v-else-if="currentBusy" title="生成中">
+          <div class="grid gap-3" aria-busy="true">
+            <div class="h-5 w-2/3 animate-pulse rounded bg-selected" />
+            <div class="h-4 w-full animate-pulse rounded bg-selected/70" />
+            <div class="h-4 w-5/6 animate-pulse rounded bg-selected/70" />
+            <div class="h-40 w-full animate-pulse rounded-xl bg-selected/50" />
+            <p class="flex items-center gap-2 text-[12px] text-muted"><Loader2 class="h-3.5 w-3.5 animate-spin" />{{ adapter.label }}正在后台生成，可切换形态/平台继续新建，完成后自动回填这里。</p>
+          </div>
+        </Panel>
         <Empty v-else mark="吃" title="还没有生成多端内容" description="左侧选母稿与形态生成，图卡逐卡编辑、长文逐块编辑，右侧手机预览按平台真实呈现。" />
 
         <Panel title="手机预览">
-          <PhonePreview :form="form" :platform="platform" :payload="payload" :title="payload?.title ?? ''" :constraints="constraints" />
+          <PhonePreview :form="form" :platform="platform" :payload="payload" :title="payload?.title ?? ''" :constraints="constraints" :loading="currentBusy || outputStatus === 'generating'" />
         </Panel>
       </div>
     </div>
@@ -172,7 +182,7 @@
 </template>
 
 <script setup lang="ts">
-import { Send } from 'lucide-vue-next';
+import { Loader2, Send } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { ARTICLE_TYPES, normalizeArticleType } from '~/constants/catalog';
 import StyleGrid from '~/components/repurpose/StyleGrid.vue';

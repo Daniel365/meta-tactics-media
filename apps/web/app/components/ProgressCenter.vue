@@ -158,6 +158,7 @@ interface UnifiedTask {
   createdAt?: string;
   updatedAt?: string;
   threadId?: string;
+  outputId?: string;
   stage?: StageKey;
   cancellable: boolean;
 }
@@ -181,7 +182,7 @@ const kindMap: Record<string, { icon: any; color: string; label: string }> = {
   render: { icon: Film, color: 'text-violet-400', label: '成片渲染' },
   writing: { icon: FileText, color: 'text-amber-400', label: '成稿' },
   writing_variants: { icon: FileText, color: 'text-amber-400', label: '成稿 · 三版' },
-  deep_article: { icon: FileText, color: 'text-amber-400', label: '长文' },
+  deep_article: { icon: FileText, color: 'text-amber-400', label: '一稿多吃' },
   transcription: { icon: Mic, color: 'text-sky-400', label: '口播转写' },
   knowledge_analysis: { icon: FileText, color: 'text-amber-400', label: '成稿分析' },
   collection: { icon: Activity, color: 'text-emerald-400', label: '素材采集' },
@@ -274,7 +275,7 @@ const barColor = (status: string, type: string) => {
 };
 
 /** 任务 → 线程映射（§5.5.4）：成片用 source_id / content_id，成稿用 payload.contentId，封面用 payload.contentId */
-const resolveThreadOfTask = (task: UnifiedTask): { threadId?: string; stage?: StageKey } => {
+const resolveThreadOfTask = (task: UnifiedTask): { threadId?: string; outputId?: string; stage?: StageKey } => {
   if (task.source === 'production') {
     const job = prodJobs.value.find((p) => String(p.id) === String(task.id));
     const raw = job?.content_id ?? (String(job?.source_id ?? '').startsWith('content:') ? String(job.source_id).slice(8) : job?.source_id);
@@ -283,10 +284,13 @@ const resolveThreadOfTask = (task: UnifiedTask): { threadId?: string; stage?: St
   if (task.source === 'job') {
     const job = jobs.value.find((j) => String(j.id) === String(task.id));
     const t = String(job?.type ?? '');
+    // deep_article 是一稿多吃任务，不是成稿：查看必须跳一稿多吃栏目并带产物 id
     const stage: StageKey | undefined = t === 'cover' ? 'cover'
-      : ['writing', 'writing_variants', 'deep_article'].includes(t) ? 'writing' : undefined;
+      : t === 'deep_article' ? 'repurpose'
+      : ['writing', 'writing_variants'].includes(t) ? 'writing' : undefined;
     const raw = job?.payload?.contentId ?? job?.payload?.content_id ?? job?.result?.contentId ?? job?.source_id;
-    return { threadId: raw ? String(raw) : undefined, stage };
+    const outputId = job?.payload?.outputId ?? job?.payload?.output_id;
+    return { threadId: raw ? String(raw) : undefined, outputId: outputId ? String(outputId) : undefined, stage };
   }
   return {};
 };
@@ -368,6 +372,7 @@ const toggle = () => { open.value ? close() : (open.value = true, pending.value 
 const goNext = () => { const href = focus.value?.nextHref; open.value = false; if (href) navigateTo(href); };
 const doSkip = async () => { if (focus.value) { await pipeline.skip(focus.value.threadId, 'repurpose'); await refreshAll(); } };
 const taskHref = (task: UnifiedTask) => {
+  if (task.stage === 'repurpose' && task.outputId) return `/repurpose?output=${encodeURIComponent(task.outputId)}${task.threadId ? `&content=${encodeURIComponent(task.threadId)}` : ''}&from=progress`;
   if (task.threadId && task.stage) return `${STAGE_HREF[task.stage]}?content=${task.threadId}&from=progress`;
   // 没有 contentId 的孤儿 job（如按主题原创）：至少回到对应创作环节，不让整条变成死路
   return task.stage ? STAGE_HREF[task.stage] : '';

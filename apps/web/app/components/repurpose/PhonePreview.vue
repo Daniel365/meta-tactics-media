@@ -1,5 +1,5 @@
 <template>
-  <div class="grid content-start justify-items-center gap-3 text-[14px]">
+  <div class="relative grid content-start justify-items-center gap-3 text-[14px]">
     <!-- 双模式切换：形态决定模式组，平台只影响称呼与约束 -->
     <div class="flex flex-wrap items-center justify-center gap-1.5" role="group" :aria-label="`${platformLabelText}预览模式`">
       <button
@@ -16,7 +16,7 @@
     </div>
 
     <!-- 手机壳 -->
-    <div class="w-[375px] max-w-full overflow-hidden rounded-[38px] border-[7px] border-[#1b1824] bg-white text-[#1f1f23] shadow-lg">
+    <div class="relative w-full max-w-[375px] overflow-hidden rounded-[38px] border-[7px] border-[#1b1824] bg-white text-[#1f1f23] shadow-lg">
       <!-- 状态栏 + 灵动岛 -->
       <div class="relative flex items-center justify-between px-6 pb-1 pt-2.5 text-[11px] font-semibold">
         <span>9:41</span>
@@ -27,7 +27,7 @@
       </div>
 
       <!-- ============ 图卡笔记 · 信息流 ============ -->
-      <div v-if="form === 'card_note' && mode === 'feed'" class="h-[600px] overflow-y-auto bg-[#f7f7f8] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div v-if="form === 'card_note' && mode === 'feed'" class="h-[min(600px,72vh)] overflow-y-auto bg-[#f7f7f8] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div class="sticky top-0 z-10 flex items-center justify-between bg-white/95 px-4 py-2.5 backdrop-blur">
           <span class="flex gap-4 text-[13px] text-neutral-500">
             <span>关注</span>
@@ -84,7 +84,7 @@
       </div>
 
       <!-- ============ 图卡笔记 · 详情 ============ -->
-      <div v-else-if="form === 'card_note'" class="flex h-[600px] flex-col bg-white">
+      <div v-else-if="form === 'card_note'" class="flex h-[min(600px,72vh)] flex-col bg-white">
         <div class="flex items-center gap-2.5 px-3.5 py-2.5">
           <ChevronLeft class="h-5 w-5 text-neutral-700" />
           <span class="grid h-8 w-8 place-items-center rounded-full bg-[#ff2442]/10 text-[12px] font-bold text-[#ff2442]">{{ authorInitial }}</span>
@@ -163,7 +163,7 @@
       </div>
 
       <!-- ============ 富文本长文 · 文章页 ============ -->
-      <div v-else-if="mode === 'article'" class="h-[600px] overflow-y-auto bg-white [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div v-else-if="mode === 'article'" class="h-[min(600px,72vh)] overflow-y-auto bg-white [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div v-if="isEmpty" class="grid place-items-center gap-2 px-8 py-24 text-center">
           <span class="grid h-11 w-11 place-items-center rounded-2xl bg-neutral-100 text-[15px] font-bold text-neutral-400">文</span>
           <p class="text-[13px] font-semibold text-neutral-700">还没有长文内容</p>
@@ -186,7 +186,8 @@
               <span v-if="payload?.digest" class="w-full leading-relaxed text-neutral-500">{{ payload.digest }}</span>
             </div>
 
-            <template v-for="(block, i) in blocks" :key="i">
+            <div v-if="payload?.html" class="rich-preview text-[14.5px] leading-[1.85] text-neutral-800" v-html="payload.html" />
+            <template v-else v-for="(block, i) in blocks" :key="i">
               <h4 v-if="block.type === 'heading'" :class="block.level === 3 ? 'mt-1 text-[15px] font-bold text-neutral-900' : 'mt-2 border-l-[3px] border-emerald-600 pl-2.5 text-[16.5px] font-bold text-neutral-900'">{{ block.text }}</h4>
               <p v-else-if="block.type === 'paragraph'" class="whitespace-pre-wrap text-[14.5px] leading-[1.85] text-neutral-800">{{ block.text }}</p>
               <blockquote v-else-if="block.type === 'quote'" class="rounded-r-lg border-l-[3px] border-neutral-300 bg-neutral-50 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-neutral-600">{{ block.text }}</blockquote>
@@ -220,7 +221,7 @@
       </div>
 
       <!-- ============ 富文本长文 · 分享卡 ============ -->
-      <div v-else class="h-[600px] overflow-y-auto bg-[#ededed] px-4 py-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div v-else class="h-[min(600px,72vh)] overflow-y-auto bg-[#ededed] px-4 py-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <p class="mb-3 text-center text-[11px] text-neutral-400">转发到聊天 / 朋友圈时的样子</p>
         <div v-if="isEmpty" class="grid place-items-center gap-2 rounded-xl bg-white px-6 py-16 text-center shadow-sm">
           <span class="grid h-11 w-11 place-items-center rounded-2xl bg-neutral-100 text-[15px] font-bold text-neutral-400">文</span>
@@ -248,6 +249,14 @@
       </div>
     </div>
 
+    <div v-if="loading" class="pointer-events-none absolute inset-x-0 top-24 z-20 mx-auto grid w-[min(330px,88%)] gap-3 rounded-2xl bg-white/85 p-4 shadow-lg backdrop-blur" aria-busy="true">
+      <div class="h-5 w-2/3 animate-pulse rounded bg-neutral-200" />
+      <div class="h-4 w-full animate-pulse rounded bg-neutral-200/80" />
+      <div class="h-4 w-5/6 animate-pulse rounded bg-neutral-200/80" />
+      <div class="h-32 w-full animate-pulse rounded-xl bg-neutral-200/70" />
+      <p class="flex items-center justify-center gap-2 text-[12px] font-medium text-neutral-500"><Loader2 class="h-3.5 w-3.5 animate-spin" />生成中，预览稍后自动更新</p>
+    </div>
+
     <!-- 约束检查条：超限标红，只提示不拦截（约束真源在后端/适配器配置） -->
     <div v-if="!isEmpty" class="flex max-w-[375px] flex-wrap justify-center gap-x-3 gap-y-1 text-center text-[11.5px] text-muted">
       <span v-for="c in checks" :key="c.label" :class="c.over ? 'font-semibold text-destructive' : ''">{{ c.label }} {{ c.value }}{{ c.over ? ' · 超限' : '' }}</span>
@@ -269,6 +278,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Heart,
+  Loader2,
   Image as ImageIcon,
   MessageCircle,
   PenLine,
@@ -305,7 +315,8 @@ export interface PhonePreviewPayload {
   tags?: string[];
   cards?: PhonePreviewCard[];
   digest?: string;
-  cover?: { image_url?: string } | null;
+  cover?: { image_url?: string; prompt?: string } | null;
+  html?: string;
   blocks?: PhonePreviewBlock[];
 }
 
@@ -317,8 +328,9 @@ const props = withDefaults(
     title?: string;
     /** 平台适配器约束（adapters 下发）；缺省用小红书/公众号默认值 */
     constraints?: { title_max?: number | null; caption_max?: number | null; digest_max?: number | null; card_max?: number | null; tags_max?: number | null };
+    loading?: boolean;
   }>(),
-  { platform: '', payload: null, title: '', constraints: undefined },
+  { platform: '', payload: null, title: '', constraints: undefined, loading: false },
 );
 
 const mode = ref<'feed' | 'detail' | 'article' | 'share'>(props.form === 'card_note' ? 'feed' : 'article');
@@ -437,3 +449,13 @@ const checks = computed(() => {
   ];
 });
 </script>
+
+<style scoped>
+.rich-preview :deep(h2) { margin: 14px 0 6px; border-left: 3px solid #059669; padding-left: 10px; font-size: 16.5px; font-weight: 700; color: #171717; }
+.rich-preview :deep(h3) { margin: 12px 0 4px; font-size: 15px; font-weight: 700; color: #171717; }
+.rich-preview :deep(p) { margin: 0 0 10px; white-space: pre-wrap; }
+.rich-preview :deep(blockquote) { margin: 0 0 10px; border-left: 3px solid #d4d4d4; background: #fafafa; padding: 10px 14px; color: #525252; }
+.rich-preview :deep(ul), .rich-preview :deep(ol) { margin: 0 0 10px; padding-left: 20px; }
+.rich-preview :deep(img) { max-width: 100%; border-radius: 8px; }
+.rich-preview :deep(a) { color: #576b95; }
+</style>
