@@ -686,6 +686,13 @@ const generate = async () => {
 const loadContents = async (id: string) => {
   try { contents.value = await api.get(`/workspaces/${id}/contents`); } catch { contents.value = []; }
   const fromWriting = String(route.query.content ?? '');
+  if (fromWriting && !contents.value.some((c) => c.id === fromWriting)) {
+    // 流水线带过来的母稿不在列表时拉详情补齐，别让下拉空白装没数据
+    try {
+      const row = await api.get(`/workspaces/${id}/contents/${fromWriting}`);
+      if (row?.id) contents.value = [row, ...contents.value];
+    } catch { notify('流水线母稿在当前工作台未找到，请确认工作台或返回成稿重新进入'); }
+  }
   if (fromWriting && contents.value.some((c) => c.id === fromWriting)) pickedContent.value = fromWriting;
   else if (!pickedContent.value && contents.value.length) pickedContent.value = contents.value[0].id;
 };
@@ -706,9 +713,17 @@ const loadArticleSources = async (id: string) => {
 };
 const loadOutput = async (id: string) => {
   const outId = String(route.query.output ?? '');
-  if (!outId) return;
+  const contentId = String(route.query.content ?? '');
   try {
-    adoptOutput(await api.get(`/workspaces/${id}/repurpose/${outId}`));
+    if (outId) {
+      adoptOutput(await api.get(`/workspaces/${id}/repurpose/${outId}`));
+      return;
+    }
+    if (!contentId) return;
+    // 只带 content 进来（流水线/刷新）时恢复该母稿最新产物，数据在库里别装消失
+    const rows = await api.get<any[]>(`/workspaces/${id}/repurpose?content_id=${encodeURIComponent(contentId)}&limit=20`);
+    const latest = (Array.isArray(rows) ? rows : []).find((r) => r.status === 'ready') ?? rows?.[0];
+    if (latest?.id) adoptOutput(await api.get(`/workspaces/${id}/repurpose/${latest.id}`));
   } catch (e: any) {
     notify(e.message ?? '产物加载失败');
   }

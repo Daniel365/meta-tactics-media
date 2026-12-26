@@ -368,7 +368,7 @@ export class RepurposeService {
     };
   }
 
-  list(workspaceId: string, query: { form?: string; platform?: string; status?: string; format?: string; limit?: string | number; offset?: string | number } = {}) {
+  list(workspaceId: string, query: { form?: string; platform?: string; status?: string; format?: string; limit?: string | number; offset?: string | number; content_id?: string; source_id?: string } = {}) {
     const all = this.content.listRepurpose(workspaceId, 200).map((r) => this.normalizeRow(r));
     const rawPlatform = String(query.platform ?? query.format ?? '').trim();
     const platform = rawPlatform ? canonicalPlatform(rawPlatform) : '';
@@ -379,7 +379,12 @@ export class RepurposeService {
     const status = statusAlias[rawStatus] ?? rawStatus;
     const limit = clampInt(query.limit, 1, 100, 50);
     const offset = clampInt(query.offset, 0, 100000, 0);
+    const contentId = String(query.content_id ?? '').trim();
+    const sourceId = String(query.source_id ?? '').trim();
     return all
+      // 按母稿回开产物：content_id 命中，或首个产物 id 与内容线 id 相同（解析文章首发）
+      .filter((r) => !contentId || r.content_id === contentId || r.id === contentId)
+      .filter((r) => !sourceId || r.source_id === sourceId)
       .filter((r) => !form || r.form === form)
       .filter((r) => !platform || r.platform === platform)
       .filter((r) => !status || r.status === status)
@@ -583,6 +588,13 @@ export class RepurposeService {
     } else {
       content = this.content.getContent(workspaceId, contentId);
       if (!content) throw new NotFoundException('母稿不存在');
+      // 流水线内容线可能只有标题、正文在解析源里：空 body 回源取全文，别拿标题硬生成
+      if (!String(content.body ?? '').trim() && content.source_id) {
+        const src = this.db.get('SELECT * FROM sources WHERE id = ? AND workspace_id = ?', content.source_id, workspaceId) as any;
+        const fulltext = String(src?.fulltext ?? '').trim();
+        if (fulltext) content = { ...content, body: fulltext };
+      }
+      if (!String(content.body ?? '').trim()) throw new BadRequestException('母稿还没有正文，先在成稿页补正文或重新解析保存，未生成、未扣费');
     }
     const { form, platform } = resolveFormPlatform(body);
     this.assertPlatformAllowed(workspaceId, platform, form);

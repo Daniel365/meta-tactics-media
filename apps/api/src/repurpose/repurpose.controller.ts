@@ -14,7 +14,9 @@ export class RepurposeController {
     @Query('format') format?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
-  ) { return this.svc.list(id, { form, platform, status, format, limit, offset }); }
+    @Query('content_id') content_id?: string,
+    @Query('source_id') source_id?: string,
+  ) { return this.svc.list(id, { form, platform, status, format, limit, offset, content_id, source_id }); }
 
   // 注意路由顺序：adapters / quote 必须在 :rid 之前，否则被 :rid 吞掉
   @Get('adapters')
