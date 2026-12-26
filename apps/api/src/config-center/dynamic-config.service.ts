@@ -6,6 +6,7 @@ import {
   CONFIG_COMPONENT_LABELS,
   CONFIG_SCHEMAS,
   CONFIG_SCHEMA_MAP,
+  canonicalConfigSchemaKey,
   type ConfigSchemaItem,
 } from './config-schemas';
 import { registerRuntimeConfigProvider } from './runtime-config';
@@ -88,7 +89,9 @@ interface ConfigRow {
 /**
  * 动态配置中心服务（新体系，与旧 api/system/config.service.ts 并存）。
  *
- * - 键为点分命名空间，schema 注册表见 config-schemas.ts；
+ * - 键为点分命名空间（支付通用项为全下划线 canonical，旧 payment.* 双读兼容），
+ *   schema 注册表见 config-schemas.ts；读取优先级 canonical DB > 旧 DB > env > 默认，
+ *   写入/展示/导出只出 canonical，写 canonical 时清掉旧键行防复活；
  * - 值存 system_configs，变更历史存 system_config_versions；
  * - 敏感项 AES-256-GCM 加密落库（主密钥 CONFIG_MASTER_KEY），
  *   缺主密钥时开发期明文存并 warn 一次，生产必须配主密钥；
@@ -167,9 +170,28 @@ export class DynamicConfigService implements OnModuleInit {
   /* ------------------------------ 读取 ------------------------------ */
 
   private schemaOf(key: string): ConfigSchemaItem {
-    const schema = CONFIG_SCHEMA_MAP.get(key);
+    const schema = CONFIG_SCHEMA_MAP.get(canonicalConfigSchemaKey(key));
     if (!schema) throw new BadRequestException(`未知配置项：${key}`);
     return schema;
+  }
+
+  /** 入站键归一到 canonical（旧 payment.* 通用键 → 全下划线 canonical） */
+  canonicalKey(key: string): string {
+    return this.schemaOf(key).key;
+  }
+
+  /** canonical 键在 DB 是否已有非空行（首次回填判定用；旧键行不算） */
+  hasStoredValue(key: string): boolean {
+    const schema = this.schemaOf(key);
+    if (!this.dbReady) return false;
+    this.ensureTables();
+    const row = this.db.get<ConfigRow>('SELECT * FROM system_configs WHERE key = ?', schema.key);
+    return !!row && (row.value ?? '') !== '';
+  }
+
+  /** 生产环境模拟支付护栏：NODE_ENV=production 时 mock 有效值恒关 */
+  private mockForcedOff(schema: ConfigSchemaItem): boolean {
+    return schema.key === 'payment_mock_enabled' && process.env.NODE_ENV === 'production';
   }
 
   /** 按 schema 类型解析落库字符串；解析失败回落默认值，不让坏数据打挂读取方 */
@@ -183,7 +205,12 @@ export class DynamicConfigService implements OnModuleInit {
       }
       case 'number': {
         const n = Number(raw);
-        return Number.isFinite(n) ? n : schema.defaultValue;
+        if (!Number.isFinite(n)) return schema.defaultValue;
+        // 带范围的数值项（订单超时 5–1440）：存量越界读时钳制为整数，不让坏值生效
+        if (schema.min !== undefined || schema.max !== undefined) {
+          return Math.min(schema.max ?? n, Math.max(schema.min ?? n, Math.round(n)));
+        }
+        return n;
       }
       case 'json': {
         try {
@@ -215,6 +242,8 @@ export class DynamicConfigService implements OnModuleInit {
    * 无 env 映射 / 未设置 / 解析失败返回 undefined，调用方再落默认值。
    */
   private envValue(schema: ConfigSchemaItem): unknown {
+    // 生产忽略 env PAYMENT_MOCK 回落：模拟支付在生产恒关
+    if (this.mockForcedOff(schema)) return undefined;
     if (!schema.env) return undefined;
     const raw = process.env[schema.env];
     if (raw === undefined || raw === '') return undefined;
@@ -224,24 +253,60 @@ export class DynamicConfigService implements OnModuleInit {
   }
 
   /**
-   * 读一项生效值，优先级：DB（后台配置中心）> env 回落（schema.env）> 默认值。
-   * DB 行存在但为空串视为未配置（后台清空即回落 env）；db 未就绪（构造期）
-   * 走 env > 默认值，不抛错。
+   * 解析一项的生效值：canonical DB > 旧键 DB（legacyKey 双读）> env 回落 > 默认值。
+   * DB 行存在但为空串视为未配置（后台清空即回落）；生产模拟支付有效值恒关，
+   * rawValue 保留原始配置值供健康检查告警。rows 可传预读全表（listForAdmin 用）。
+   */
+  private resolveValue(
+    schema: ConfigSchemaItem,
+    rows?: Map<string, ConfigRow>,
+  ): { value: unknown; rawValue: unknown; source: 'db' | 'env' | 'default'; row?: ConfigRow; warning: string | null } {
+    let row: ConfigRow | undefined;
+    let plain: string | null = null;
+    if (this.dbReady) {
+      this.ensureTables();
+      const pick = (k: string) => rows ? rows.get(k)
+        : this.db.get<ConfigRow>('SELECT * FROM system_configs WHERE key = ?', k);
+      row = pick(schema.key);
+      if (!row || (row.value ?? '') === '') {
+        const legacyRow = schema.legacyKey ? pick(schema.legacyKey) : undefined;
+        if (legacyRow && (legacyRow.value ?? '') !== '') row = legacyRow;
+        else row = row && (row.value ?? '') !== '' ? row : undefined;
+      }
+      if (row) plain = this.rowPlainText(schema, row);
+    }
+    const fromEnv = plain === null ? this.envValue(schema) : undefined;
+    const rawValue = plain !== null
+      ? this.parseStored(schema, plain)
+      : (fromEnv ?? schema.defaultValue);
+    const source = plain !== null ? ('db' as const) : fromEnv !== undefined ? ('env' as const) : ('default' as const);
+    // 生产护栏：DB/env 里模拟支付为开也强制关，并给出告警文案（健康检查/后台展示）
+    let warning: string | null = null;
+    let value = rawValue;
+    if (this.mockForcedOff(schema)) {
+      const envRaw = process.env.PAYMENT_MOCK;
+      const envOn = envRaw !== undefined && ['true', '1', 'on', 'yes'].includes(envRaw.trim().toLowerCase());
+      if (rawValue === true || envOn) {
+        warning = '生产环境模拟支付已强制关闭：配置/环境变量中的开启已被忽略，请在后台关闭模拟支付并移除环境变量回落';
+      }
+      value = false;
+    }
+    return { value, rawValue, source, row, warning };
+  }
+
+  /**
+   * 读一项生效值（旧键入参自动归一 canonical），优先级见 resolveValue。
+   * db 未就绪（构造期）走 env > 默认值，不抛错。
    */
   get(key: string): any {
     const schema = this.schemaOf(key);
-    if (!this.dbReady) return this.envValue(schema) ?? schema.defaultValue;
-    if (this.cache.has(key)) return this.cache.get(key);
-    this.ensureTables();
-    const row = this.db.get<ConfigRow>('SELECT * FROM system_configs WHERE key = ?', key);
-    let value: unknown;
-    if (row && (row.value ?? '') !== '') {
-      const plain = this.rowPlainText(schema, row);
-      value = plain === null ? (this.envValue(schema) ?? schema.defaultValue) : this.parseStored(schema, plain);
-    } else {
-      value = this.envValue(schema) ?? schema.defaultValue;
+    if (!this.dbReady) {
+      const value = this.envValue(schema) ?? schema.defaultValue;
+      return this.mockForcedOff(schema) ? false : value;
     }
-    this.cache.set(key, value);
+    if (this.cache.has(schema.key)) return this.cache.get(schema.key);
+    const { value } = this.resolveValue(schema);
+    this.cache.set(schema.key, value);
     return value;
   }
 
@@ -269,7 +334,19 @@ export class DynamicConfigService implements OnModuleInit {
    * 类型不对抛 BadRequest，返回与 set() 落库一致的解析值。
    */
   parseValue(key: string, value: unknown): unknown {
-    return this.serializeInput(this.schemaOf(key), value).parsed;
+    const schema = this.schemaOf(key);
+    const parsed = this.serializeInput(schema, value).parsed;
+    this.assertMockSaveAllowed(schema, parsed);
+    return parsed;
+  }
+
+  /** 生产保存模拟支付=开直接拒绝并明示（不静默改值，避免误以为已开启） */
+  private assertMockSaveAllowed(schema: ConfigSchemaItem, parsed: unknown) {
+    if (this.mockForcedOff(schema) && parsed === true) {
+      throw new BadRequestException(
+        '生产环境禁止开启模拟支付（仅开发联调）：已拒绝保存，模拟支付保持关闭',
+      );
+    }
   }
 
   /**
@@ -278,17 +355,7 @@ export class DynamicConfigService implements OnModuleInit {
    */
   snapshot(key: string) {
     const schema = this.schemaOf(key);
-    let row: ConfigRow | undefined;
-    if (this.dbReady) {
-      this.ensureTables();
-      row = this.db.get<ConfigRow>('SELECT * FROM system_configs WHERE key = ?', key);
-    }
-    const plain = row && (row.value ?? '') !== '' ? this.rowPlainText(schema, row) : null;
-    const fromEnv = plain === null ? this.envValue(schema) : undefined;
-    const effective = plain !== null
-      ? this.parseStored(schema, plain)
-      : (fromEnv ?? schema.defaultValue);
-    const source = plain !== null ? ('db' as const) : fromEnv !== undefined ? ('env' as const) : ('default' as const);
+    const { value, source, row, warning } = this.resolveValue(schema);
     return {
       key: schema.key,
       component: schema.component,
@@ -297,7 +364,10 @@ export class DynamicConfigService implements OnModuleInit {
       type: schema.type,
       secret: !!schema.secret,
       restartRequired: !!schema.restartRequired,
-      value: schema.secret ? maskValue(String(effective ?? '')) : effective,
+      min: schema.min ?? null,
+      max: schema.max ?? null,
+      warning,
+      value: schema.secret ? maskValue(String(value ?? '')) : value,
       defaultValue: schema.secret ? maskValue(String(schema.defaultValue ?? '')) : schema.defaultValue,
       configured: source !== 'default',
       source,
@@ -325,6 +395,13 @@ export class DynamicConfigService implements OnModuleInit {
         const n = typeof value === 'number' ? value : Number(value);
         if (value === '' || value === null || value === undefined || !Number.isFinite(n)) {
           throw new BadRequestException(`${schema.label}（${schema.key}）必须是数字`);
+        }
+        if (schema.min !== undefined || schema.max !== undefined) {
+          if (!Number.isInteger(n) || n < (schema.min ?? n) || n > (schema.max ?? n)) {
+            throw new BadRequestException(
+              `${schema.label}须为 ${schema.min ?? ''}–${schema.max ?? ''} 的整数`,
+            );
+          }
         }
         return { plain: String(n), parsed: n };
       }
@@ -359,12 +436,15 @@ export class DynamicConfigService implements OnModuleInit {
   set(key: string, value: unknown, updatedBy = 'system', reason = '') {
     const schema = this.schemaOf(key);
     const { plain, parsed } = this.serializeInput(schema, value);
+    this.assertMockSaveAllowed(schema, parsed);
     if (!this.dbReady) throw new Error('数据库尚未就绪，稍后再试');
     this.ensureTables();
 
-    const oldRow = this.db.get<ConfigRow>('SELECT * FROM system_configs WHERE key = ?', key);
+    // 写入只写 canonical：旧键入参也落 canonical，并清掉旧键行防清空后复活
+    const canonical = schema.key;
+    const oldRow = this.db.get<ConfigRow>('SELECT * FROM system_configs WHERE key = ?', canonical);
+    const oldValue = this.resolveValue(schema).rawValue;
     const oldPlain = oldRow ? this.rowPlainText(schema, oldRow) : null;
-    const oldValue = oldPlain === null ? schema.defaultValue : this.parseStored(schema, oldPlain);
     const version = (oldRow?.version ?? 0) + 1;
 
     let stored = plain;
@@ -390,12 +470,15 @@ export class DynamicConfigService implements OnModuleInit {
            value=excluded.value, encrypted=excluded.encrypted, type=excluded.type,
            component=excluded.component, description=excluded.description,
            version=excluded.version, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
-        key, stored, encrypted, schema.type, schema.component, schema.desc, version, updatedBy, ts,
+        canonical, stored, encrypted, schema.type, schema.component, schema.desc, version, updatedBy, ts,
       );
+      if (schema.legacyKey) {
+        this.db.run('DELETE FROM system_configs WHERE key = ?', schema.legacyKey);
+      }
       this.db.run(
         `INSERT INTO system_config_versions (id,config_key,version,old_value,new_value,encrypted,reason,updated_by,created_at)
          VALUES (?,?,?,?,?,?,?,?,?)`,
-        randomUUID(), key, version,
+        randomUUID(), canonical, version,
         // 敏感项版本表只存掩码；encrypted 标记的是版本表文本本身是否加密（掩码/明文均为 0）
         schema.secret ? maskValue(oldPlain ?? '') : (oldPlain ?? ''),
         schema.secret ? maskValue(plain) : plain,
@@ -403,10 +486,11 @@ export class DynamicConfigService implements OnModuleInit {
       );
     });
 
-    this.cache.delete(key);
-    this.emit({ key, value: parsed, oldValue, updatedBy, version });
+    this.cache.delete(canonical);
+    if (schema.legacyKey) this.cache.delete(schema.legacyKey);
+    this.emit({ key: canonical, value: parsed, oldValue, updatedBy, version });
     return {
-      key,
+      key: canonical,
       value: schema.secret ? maskValue(plain) : parsed,
       version,
       source: 'db' as const,
@@ -436,13 +520,7 @@ export class DynamicConfigService implements OnModuleInit {
           items: [],
         });
       }
-      const row = rows.get(schema.key);
-      const plain = row && (row.value ?? '') !== '' ? this.rowPlainText(schema, row) : null;
-      const fromEnv = plain === null ? this.envValue(schema) : undefined;
-      const effective = plain !== null
-        ? this.parseStored(schema, plain)
-        : (fromEnv ?? schema.defaultValue);
-      const source = plain !== null ? ('db' as const) : fromEnv !== undefined ? ('env' as const) : ('default' as const);
+      const { value: effective, source, row, warning } = this.resolveValue(schema, rows);
       groups.get(schema.component)!.items.push({
         key: schema.key,
         component: schema.component,
@@ -459,6 +537,9 @@ export class DynamicConfigService implements OnModuleInit {
         /** env 回落变量名（来源为 env 时后台明示，保存后 DB 覆盖） */
         env_name: schema.env ?? null,
         restart_required: !!schema.restartRequired,
+        min: schema.min ?? null,
+        max: schema.max ?? null,
+        warning,
         encrypted: row ? row.encrypted === 1 : false,
         version: row?.version ?? 0,
         updated_by: row?.updated_by ?? null,
@@ -480,12 +561,13 @@ export class DynamicConfigService implements OnModuleInit {
   /** 某项的变更历史（新→旧）。敏感项落库即掩码，这里再兜底脱敏一次 */
   versions(key: string) {
     const schema = this.schemaOf(key);
-    if (!this.dbReady) return { key, versions: [] };
+    if (!this.dbReady) return { key: schema.key, versions: [] };
     this.ensureTables();
+    // canonical + 旧键历史合并展示（旧键历史只读，写入只产生 canonical 版本）
     const rows = this.db.all(
       `SELECT id,config_key,version,old_value,new_value,encrypted,reason,updated_by,created_at
-       FROM system_config_versions WHERE config_key = ? ORDER BY version DESC`,
-      key,
+       FROM system_config_versions WHERE config_key IN (?, ?) ORDER BY created_at DESC, version DESC`,
+      schema.key, schema.legacyKey ?? schema.key,
     );
     const present = (v: unknown) => {
       const text = String(v ?? '');
@@ -493,7 +575,7 @@ export class DynamicConfigService implements OnModuleInit {
       return maskValue(text);
     };
     return {
-      key,
+      key: schema.key,
       versions: rows.map((row: any) => ({
         ...row,
         old_value: present(row.old_value),
@@ -510,7 +592,7 @@ export class DynamicConfigService implements OnModuleInit {
     const schema = this.schemaOf(key);
     if (schema.secret) {
       throw new BadRequestException(
-        `敏感配置 ${key} 的版本历史只保存掩码，无法回滚明文，请在后台重新填写`,
+        `敏感配置「${schema.label}」的版本历史只保存掩码，无法回滚明文，请在后台重新填写`,
       );
     }
     const target = Number(version);
@@ -520,12 +602,13 @@ export class DynamicConfigService implements OnModuleInit {
     if (!this.dbReady) throw new Error('数据库尚未就绪，稍后再试');
     this.ensureTables();
     const row = this.db.get(
-      'SELECT new_value FROM system_config_versions WHERE config_key = ? AND version = ?',
-      key, target,
+      `SELECT new_value FROM system_config_versions
+       WHERE config_key IN (?, ?) AND version = ? ORDER BY created_at DESC LIMIT 1`,
+      schema.key, schema.legacyKey ?? schema.key, target,
     ) as { new_value: string } | undefined;
-    if (!row) throw new BadRequestException(`配置 ${key} 不存在版本 ${target}`);
+    if (!row) throw new BadRequestException(`配置 ${schema.label} 不存在版本 ${target}`);
     const value = this.parseStored(schema, row.new_value ?? '');
-    return this.set(key, value, updatedBy, `rollback to v${target}`);
+    return this.set(schema.key, value, updatedBy, `rollback to v${target}`);
   }
 
   /* --------------------------- 变更订阅 --------------------------- */

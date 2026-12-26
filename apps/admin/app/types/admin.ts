@@ -54,6 +54,9 @@ export interface ConfigItem {
   /** env 回落变量名（来源为 env 时明示） */
   env_name?: string | null
   restart_required?: boolean
+  min?: number | null
+  max?: number | null
+  warning?: string | null
   encrypted?: boolean
   version?: number
   updated_by?: string | null

@@ -74,6 +74,11 @@ const error = ref('')
 const channels = ref<PaymentChannel[]>([])
 const checkoutCatalog = ref<Record<string, { label: string; kinds: CheckoutKind[] }>>({})
 const generalGroup = ref<ConfigGroup | undefined>(undefined)
+/* 通用卡顶部状态摘要：后端下发 canonical 项生效值（模拟为生产护栏后有效值） */
+const generalValue = (key: string) => generalGroup.value?.items.find((i) => i.key === key)?.value
+const realPaymentOn = computed(() => generalValue('payment_enabled') === true)
+const mockPaymentOn = computed(() => generalValue('payment_mock_enabled') === true)
+const generalSummary = computed(() => `真实：${realPaymentOn.value ? '开' : '关'} · 模拟：${mockPaymentOn.value ? '开' : '关'}`)
 
 async function load() {
   loading.value = true
@@ -263,6 +268,7 @@ function filledLabels(ch: PaymentChannel): string[] {
   return ch.fields.filter((f) => f.configured).map((f) => f.label)
 }
 function usableNote(ch: PaymentChannel): string {
+  if (!realPaymentOn.value) return '当前不可下单：真实支付已关闭'
   if (!ch.adapter_supported) return '当前不可下单：无适配器，仅维护配置'
   if (!ch.checkout_supported) return '当前不可下单：结算方式暂未接通'
   if (ch.status !== 1) return '当前不可下单：渠道未启用'
@@ -709,7 +715,7 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <PageHeader title="支付配置" desc="维护支付渠道与结算方式；商户参数加密保存、密钥只写不回显；未接通的结算方式不可下单">
       <template #actions>
         <Button size="sm" @click="openCreate"><Plus />新增渠道</Button>
@@ -723,10 +729,15 @@ const diffValueText = (v: unknown) => (typeof v === 'string' ? (v === '' ? '（�
     <template v-if="!loading && !error">
       <Card v-if="generalGroup">
         <CardContent class="p-4">
+          <div class="flex flex-wrap items-center gap-2 pb-1">
+            <Badge :variant="realPaymentOn ? 'success' : 'secondary'">{{ generalSummary }}</Badge>
+            <span v-if="!realPaymentOn" class="text-[12px] text-muted-foreground">真实渠道不可新下单，已支付履约与退款不受影响</span>
+            <span v-if="mockPaymentOn" class="text-[12px] text-muted-foreground">收银台展示模拟支付（开发模拟），不产生真实扣款</span>
+          </div>
           <ConfigEditor
             batch
             title="通用配置"
-            desc="订单超时、退款审核与模拟支付（生产必须关闭模拟支付）。"
+            desc="真实支付总开关、模拟支付（仅开发联调）、订单超时与退款审核。"
             :items="generalGroup.items"
             @saved="load"
           />

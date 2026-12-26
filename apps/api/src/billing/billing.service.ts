@@ -51,7 +51,8 @@ export type OrderStatus =
  * - 订单是支付事实源：建单快照商品与邀请人，支付成功履约事务内
  *   加积分/开通会员/计佣，重复回调与查单补单幂等。
  * - 渠道下单走支付组件适配器；无商户参数时渠道不可用，
- *   仅开发模式开关 payment.mock_enabled 打开时保留模拟支付。
+ *   模拟支付（payment_mock_enabled，仅开发联调、生产恒关）不要求真实总开关，
+ *   mock 履约不计邀请分佣；真实新单须 payment_enabled 总开关开启。
  */
 @Injectable()
 export class BillingService implements OnModuleInit {
@@ -151,18 +152,40 @@ export class BillingService implements OnModuleInit {
     return owner;
   }
 
+  /** 模拟支付有效值：开关开且非生产（生产忽略 DB/env PAYMENT_MOCK 开启） */
   mockPaymentEnabled(): boolean {
+    if (process.env.NODE_ENV === 'production') return false;
     try {
-      // DB（配置中心）> env PAYMENT_MOCK 回落 > 默认关
-      return this.config?.getBool('payment.mock_enabled') ?? process.env.PAYMENT_MOCK === '1';
+      // canonical DB > 旧 DB > env PAYMENT_MOCK 回落 > 默认关（配置中心双读）
+      return this.config?.getBool('payment_mock_enabled') ?? process.env.PAYMENT_MOCK === '1';
     } catch {
       return false;
     }
   }
 
+  /** 真实支付总开关：关时真实渠道不可新下单，履约/退款执行不受影响 */
+  realPaymentEnabled(): boolean {
+    try {
+      return this.payment?.realPaymentEnabled()
+        ?? this.config?.getBool('payment_enabled')
+        ?? false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 退款需审核：开时用户申请进待审，关时直执行（管理员直退不受限制） */
+  refundRequiresReview(): boolean {
+    try {
+      return this.config?.getBool('payment_refund_requires_review') ?? true;
+    } catch {
+      return true;
+    }
+  }
+
   private orderTimeoutMinutes(): number {
-    const n = this.config?.getNumber('payment.order_timeout_minutes') ?? 30;
-    return Number.isFinite(n) && n > 0 ? n : 30;
+    const n = this.config?.getNumber('payment_order_timeout_minutes') ?? 30;
+    return Number.isFinite(n) ? Math.min(1440, Math.max(5, Math.round(n))) : 30;
   }
 
   /* ---------------- 快照 / 报价 ---------------- */
@@ -199,7 +222,7 @@ export class BillingService implements OnModuleInit {
         credit_perks: p.kind === 'credits' ? creditPerks : [],
       }));
     const ledger = this.ledger(userId, undefined, workspaceId).slice(0, 50);
-    const channels = this.payment?.availableChannels() ?? (this.mockPaymentEnabled() ? [{ channel: 'mock', label: '开发模拟支付（开发模式）' }] : []);
+    const channels = this.payment?.availableChannels() ?? (this.mockPaymentEnabled() ? [{ channel: 'mock', label: '模拟支付（开发模拟）' }] : []);
     const today = new Date().toISOString().slice(0, 10);
     const benefits = this.benefitState(userId);
     const dynamicPrices: Record<string, number> = { ...PRICES };
@@ -234,6 +257,7 @@ export class BillingService implements OnModuleInit {
       pending: [] as any[],
       trial: null,
       payment_channels: channels,
+      payment_enabled: this.realPaymentEnabled(),
       mock_payment: this.mockPaymentEnabled(),
       payment_ready: channels.length > 0,
     };
@@ -540,7 +564,7 @@ export class BillingService implements OnModuleInit {
           source: existing.source, amount: existing.amount_fen, credits: existing.credits,
           status: existing.status, expires_at: existing.expires_at,
           payment_channels: this.payment?.availableChannels() ?? [],
-          mock_payment: this.mockPaymentEnabled(), idempotent_replay: true,
+          payment_enabled: this.realPaymentEnabled(), mock_payment: this.mockPaymentEnabled(), idempotent_replay: true,
         };
       }
     }
@@ -591,6 +615,7 @@ export class BillingService implements OnModuleInit {
       status: 'pending' as OrderStatus,
       expires_at: expiresAt,
       payment_channels: this.payment?.availableChannels() ?? [],
+      payment_enabled: this.realPaymentEnabled(),
       mock_payment: this.mockPaymentEnabled(),
     };
   }
@@ -614,6 +639,12 @@ export class BillingService implements OnModuleInit {
       paid_at: o.paid_at,
       closed_at: o.closed_at ?? null,
       expires_at: o.expires_at ?? null,
+      refund_request: (() => {
+        const pending = o.status === 'refunding' ? this.pendingRefundRequest(o.id) : null;
+        return pending
+          ? { id: pending.id, amount_fen: pending.amount_fen, status: 'pending', requested_at: pending.requested_at }
+          : null;
+      })(),
     };
   }
 
@@ -670,7 +701,8 @@ export class BillingService implements OnModuleInit {
 
   /**
    * 收银台下单：选渠道 → 适配器下单返回二维码/跳转参数。
-   * mock 渠道仅开发模式开关开启时可用，明确标注不产生真实扣款。
+   * mock 渠道仅模拟支付有效时可用（开发模拟，不产生真实扣款、不计分佣）；
+   * 真实渠道须总开关开启等 gate 全过（见 PaymentService.realChannelBlockReason）。
    */
   async payOrder(
     userId: string,
@@ -686,7 +718,14 @@ export class BillingService implements OnModuleInit {
     const snapshot = this.parseSnapshot(order);
 
     if (channel === 'mock') {
-      if (!this.mockPaymentEnabled()) throw new BadRequestException('模拟支付未开启（开发模式开关 payment.mock_enabled）');
+      // mock 不要求真实总开关；生产恒关
+      if (!this.mockPaymentEnabled()) {
+        throw new BadRequestException(
+          process.env.NODE_ENV === 'production'
+            ? '生产环境禁止模拟支付（仅开发联调）'
+            : '模拟支付未开启（仅开发联调，请联系管理员开启）',
+        );
+      }
       this.db.run('UPDATE orders SET channel=? WHERE id=?', 'mock', order.id);
       const fresh = this.ownedOrder(userId, id);
       this.fulfillPaidOrder(fresh, fresh.payable_fen ?? fresh.amount_fen, 'mock', `mock_${fresh.order_no ?? fresh.id}`);
@@ -694,12 +733,10 @@ export class BillingService implements OnModuleInit {
     }
 
     if (!this.payment) throw new BadRequestException('支付组件未就绪');
-    const adapter = this.payment.adapterFor(channel as 'wechat' | 'alipay');
-    if (!adapter.isConfigured()) throw new BadRequestException('该支付渠道尚未配置商户参数');
+    // 真实新单 gate：总开关 + 渠道启用 + 必填齐全 + 结算接通，关闭时明示不假下单
+    const block = this.payment.realChannelBlockReason(channel);
+    if (block) throw new BadRequestException(block);
     const checkout = this.payment.checkoutInfo(channel);
-    if (!checkout.checkout_supported) {
-      throw new BadRequestException(`该渠道结算方式「${checkout.checkout_label}」暂未接通，不可下单`);
-    }
     this.db.run('UPDATE orders SET channel=? WHERE id=?', channel, order.id);
     // 按后台配置的结算方式分发（扫码二维码/跳转收银台），不信任前端形态。
     // 渠道错误（如微信 NO_AUTH 产品未开通）透传人话并回 502，不再裸抛 500。
@@ -803,47 +840,69 @@ export class BillingService implements OnModuleInit {
         order.workspace_id ?? '',
         kind === 'membership' ? 'membership' : 'topup',
         order.order_no ?? order.sku,
-        `${label} 到账 ${order.credits} 积分`,
+        channel === 'mock' ? `开发模拟：${label} 到账 ${order.credits} 积分` : `${label} 到账 ${order.credits} 积分`,
         order.credits,
         next,
         ts,
       );
-      // 邀请计佣（同事务，accrue 内部按订单幂等）
-      try {
-        this.referral?.accrue(userId, order.id, paidFen);
-      } catch (e) {
-        this.logger.error(`referral accrue failed order=${order.id}: ${(e as Error).message}`);
-        throw e;
+      // 邀请计佣（同事务，accrue 内部按订单幂等）；mock 开发模拟履约不计分佣并留审计日志
+      if (channel === 'mock') {
+        this.logger.warn(
+          `[payment] mock 开发模拟履约 order=${order.order_no ?? order.id} user=${userId}，已排除邀请分佣`,
+        );
+      } else {
+        try {
+          this.referral?.accrue(userId, order.id, paidFen);
+        } catch (e) {
+          this.logger.error(`referral accrue failed order=${order.id}: ${(e as Error).message}`);
+          throw e;
+        }
       }
     });
-    this.events?.emit('order.fulfilled', { orderId: order.id, orderNo: order.order_no, userId });
+    this.events?.emit('order.fulfilled', { orderId: order.id, orderNo: order.order_no, userId, channel, mock: channel === 'mock' });
     return { ok: true, credits: this.balance(userId).credits };
   }
 
-  /**
-   * 退款：渠道原路退回（mock 直接成功）→ 订单状态/退款金额 →
-   * 积分按比例回收（不扣成负数）→ 会员天数按比例缩短 → 佣金冲回。
-   * amountFen 缺省全额退剩余可退金额。
-   */
-  async refundOrder(userId: string, id: string, body: { amount_fen?: number; reason?: string } = {}) {
-    const order = this.ownedOrder(userId, id);
-    return this.refundOrderInternal(order, body);
+  /* ---------------- 退款（含审核待审队列） ---------------- */
+
+  /** 退款申请表（惰性建表）：用户申请待审/管理员审核执行或驳回，refund_no 预生成保渠道幂等 */
+  private ensureRefundRequestTable() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS payment_refund_requests (
+        id TEXT PRIMARY KEY,
+        order_id TEXT NOT NULL,
+        order_no TEXT,
+        user_id TEXT NOT NULL,
+        amount_fen INTEGER NOT NULL,
+        reason TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        prev_order_status TEXT,
+        refund_no TEXT,
+        requested_at TEXT,
+        reviewed_by TEXT,
+        reviewed_at TEXT,
+        review_reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_refund_requests_order
+        ON payment_refund_requests(order_id, status);
+      CREATE INDEX IF NOT EXISTS idx_refund_requests_status
+        ON payment_refund_requests(status, requested_at);
+    `);
   }
 
-  /**
-   * 管理员退款（后台 orders:refund 权限 + 审计在调用方）：与用户退款
-   * 同一套渠道退款/积分回收/会员缩短/佣金冲回逻辑，只绕过订单归属校验。
-   */
-  async adminRefundOrder(id: string, body: { amount_fen?: number; reason?: string } = {}) {
-    const order = this.db.get('SELECT * FROM orders WHERE id = ? OR order_no = ?', id, id);
-    if (!order) throw new NotFoundException('订单不存在');
-    return this.refundOrderInternal(order, body);
-  }
-
-  private async refundOrderInternal(order: any, body: { amount_fen?: number; reason?: string } = {}) {
-    if (!['paid', 'partial_refunded'].includes(order.status)) {
-      throw new BadRequestException(`订单状态为 ${order.status}，不能退款`);
+  private pendingRefundRequest(orderId: string): any | null {
+    try {
+      this.ensureRefundRequestTable();
+      return this.db.get(
+        "SELECT * FROM payment_refund_requests WHERE order_id=? AND status='pending' ORDER BY requested_at DESC LIMIT 1",
+        orderId,
+      ) ?? null;
+    } catch {
+      return null;
     }
+  }
+
+  private refundAmountFen(order: any, body: { amount_fen?: number }): number {
     const paidFen = order.paid_fen ?? order.amount_fen;
     const alreadyRefunded = order.refund_fen ?? 0;
     const refundFen = Math.min(
@@ -851,7 +910,139 @@ export class BillingService implements OnModuleInit {
       paidFen - alreadyRefunded,
     );
     if (refundFen <= 0) throw new BadRequestException('无可退金额');
+    return refundFen;
+  }
+
+  /**
+   * 用户退款：退款需审核开时进待审（订单置 refunding、不直退，重复申请返回
+   * 同一待审单幂等）；关时直接执行。真实总开关不挡退款执行。
+   */
+  async refundOrder(userId: string, id: string, body: { amount_fen?: number; reason?: string } = {}) {
+    const order = this.ownedOrder(userId, id);
+    if (!this.refundRequiresReview()) {
+      return this.refundOrderInternal(order, body);
+    }
+    const existing = this.pendingRefundRequest(order.id);
+    if (existing) {
+      return {
+        ok: true, status: 'pending_review', refund_request_id: existing.id,
+        refund_fen: existing.amount_fen, order_no: order.order_no ?? order.id,
+        message: '退款申请已提交，等待管理员审核',
+      };
+    }
+    if (!['paid', 'partial_refunded'].includes(order.status)) {
+      throw new BadRequestException(`订单状态为 ${order.status}，不能退款`);
+    }
+    const refundFen = this.refundAmountFen(order, body);
+    const requestId = uid();
     const refundNo = `RF${order.order_no ?? order.id}${randomBytes(2).toString('hex').toUpperCase()}`;
+    this.db.tx(() => {
+      this.ensureRefundRequestTable();
+      this.db.run(
+        `INSERT INTO payment_refund_requests
+           (id,order_id,order_no,user_id,amount_fen,reason,status,prev_order_status,refund_no,requested_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        requestId, order.id, order.order_no ?? order.id, userId, refundFen,
+        String(body?.reason ?? ''), 'pending', order.status, refundNo, now(),
+      );
+      this.db.run("UPDATE orders SET status='refunding' WHERE id=? AND status IN ('paid','partial_refunded')", order.id);
+    });
+    this.events?.emit('order.refund_requested', {
+      orderId: order.id, orderNo: order.order_no, refundRequestId: requestId, refundFen, userId,
+    });
+    return {
+      ok: true, status: 'pending_review', refund_request_id: requestId,
+      refund_fen: refundFen, order_no: order.order_no ?? order.id,
+      message: '退款申请已提交，等待管理员审核',
+    };
+  }
+
+  /**
+   * 管理员退款（后台 orders:refund 权限 + 审计在调用方）：有待审申请时按
+   * 申请金额审核执行（金额不一致拒绝，先驳回再直退）；无待审时管理员直退，
+   * 不受退款需审核开关限制。与用户退款同一套渠道退款/回收逻辑，绕过归属校验。
+   */
+  async adminRefundOrder(
+    id: string,
+    body: { amount_fen?: number; reason?: string } = {},
+    reviewedBy = '',
+  ) {
+    const order = this.db.get('SELECT * FROM orders WHERE id = ? OR order_no = ?', id, id);
+    if (!order) throw new NotFoundException('订单不存在');
+    const pending = this.pendingRefundRequest(order.id);
+    if (!pending) {
+      const result = await this.refundOrderInternal(order, body);
+      return { ...result, refund_request_id: null, direct: true };
+    }
+    if (body?.amount_fen !== undefined && body?.amount_fen !== null
+      && Math.floor(Number(body.amount_fen)) !== pending.amount_fen) {
+      throw new BadRequestException(
+        `该订单有待审退款申请 ${pending.amount_fen} 分，审核执行须按申请金额；如需改金额请先驳回申请再直退`,
+      );
+    }
+    const result = await this.refundOrderInternal(
+      order,
+      { amount_fen: pending.amount_fen, reason: body?.reason || pending.reason || '' },
+      { allowRefunding: true, refundNo: pending.refund_no },
+    );
+    this.db.run(
+      `UPDATE payment_refund_requests
+       SET status='executed', reviewed_by=?, reviewed_at=?, review_reason=?
+       WHERE id=? AND status='pending'`,
+      reviewedBy, now(), String(body?.reason ?? ''), pending.id,
+    );
+    return { ...result, refund_request_id: pending.id, direct: false };
+  }
+
+  /** 管理员驳回待审退款：申请置 rejected，订单恢复申请前状态（审计在调用方） */
+  adminRejectRefund(id: string, body: { reason?: string } = {}, reviewedBy = '') {
+    const order = this.db.get('SELECT * FROM orders WHERE id = ? OR order_no = ?', id, id);
+    if (!order) throw new NotFoundException('订单不存在');
+    const pending = this.pendingRefundRequest(order.id);
+    if (!pending) throw new BadRequestException('该订单没有待审退款申请');
+    const restore = ['paid', 'partial_refunded'].includes(pending.prev_order_status)
+      ? pending.prev_order_status
+      : (order.refund_fen ?? 0) > 0 ? 'partial_refunded' : 'paid';
+    this.db.tx(() => {
+      this.db.run(
+        `UPDATE payment_refund_requests
+         SET status='rejected', reviewed_by=?, reviewed_at=?, review_reason=?
+         WHERE id=? AND status='pending'`,
+        reviewedBy, now(), String(body?.reason ?? ''), pending.id,
+      );
+      this.db.run("UPDATE orders SET status=? WHERE id=? AND status='refunding'", restore, order.id);
+    });
+    this.events?.emit('order.refund_rejected', {
+      orderId: order.id, orderNo: order.order_no, refundRequestId: pending.id,
+    });
+    return {
+      ok: true, status: restore, refund_request_id: pending.id,
+      refund_fen: pending.amount_fen, order_no: order.order_no ?? order.id,
+    };
+  }
+
+  /**
+   * 退款执行：渠道原路退回（mock 直接成功）→ 订单状态/退款金额 →
+   * 积分按比例回收（不扣成负数）→ 会员天数按比例缩短 → 佣金冲回。
+   * amountFen 缺省全额退剩余可退金额；待审执行传 allowRefunding + 预生成
+   * refundNo，渠道重试同号幂等。真实总开关/mock 开关均不挡已支付订单退款执行。
+   */
+  private async refundOrderInternal(
+    order: any,
+    body: { amount_fen?: number; reason?: string } = {},
+    opts: { allowRefunding?: boolean; refundNo?: string } = {},
+  ) {
+    const allowed = opts.allowRefunding
+      ? ['paid', 'partial_refunded', 'refunding']
+      : ['paid', 'partial_refunded'];
+    if (!allowed.includes(order.status)) {
+      throw new BadRequestException(`订单状态为 ${order.status}，不能退款`);
+    }
+    const paidFen = order.paid_fen ?? order.amount_fen;
+    const alreadyRefunded = order.refund_fen ?? 0;
+    const refundFen = this.refundAmountFen(order, body);
+    const refundNo = opts.refundNo
+      || `RF${order.order_no ?? order.id}${randomBytes(2).toString('hex').toUpperCase()}`;
     if (order.channel && order.channel !== 'mock') {
       if (!this.payment) throw new BadRequestException('支付组件未就绪');
       await this.payment.adapterFor(order.channel as 'wechat' | 'alipay').refund({
@@ -861,15 +1052,20 @@ export class BillingService implements OnModuleInit {
         totalFen: paidFen,
         reason: body?.reason,
       });
-    } else if (!this.mockPaymentEnabled()) {
-      throw new BadRequestException('模拟订单退款需开启开发模式开关');
+    } else {
+      // mock 订单无真实资金，退款执行不要求 mock 开关开启（关开关后仍可清账）
+      this.logger.warn(
+        `[payment] mock 开发模拟订单退款执行 order=${order.order_no ?? order.id} refund_no=${refundNo}`,
+      );
     }
     const snapshot = this.parseSnapshot(order);
     const totalRefunded = alreadyRefunded + refundFen;
     const full = totalRefunded >= paidFen;
     this.db.tx(() => {
       const fresh = this.db.get('SELECT * FROM orders WHERE id = ?', order.id);
-      if (!['paid', 'partial_refunded'].includes(fresh.status)) return;
+      if (!allowed.includes(fresh.status)) return;
+      // 防重复执行：已退金额已被其他路径推进时不再重复回收
+      if ((fresh.refund_fen ?? 0) !== alreadyRefunded) return;
       this.db.run(
         'UPDATE orders SET status=?, refund_fen=? WHERE id=?',
         full ? 'refunded' : 'partial_refunded',

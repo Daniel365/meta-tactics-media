@@ -127,8 +127,8 @@ export class AdminController {
     const result = /^payment\.(wechat|alipay)\./.test(key)
       ? this.paymentChannels.setByConfigKey(key, body.value, admin.username)
       : this.config.set(key, body.value, admin.username, body.reason ?? '');
-    // result.value 对敏感项已是掩码，可安全进审计
-    this.adminService.audit(admin.id, 'config:update', key, {
+    // result.value 对敏感项已是掩码，可安全进审计；旧键入参已归一 canonical 落库
+    this.adminService.audit(admin.id, 'config:update', result.key ?? key, {
       reason: body.reason ?? '',
       value: result.value,
       version: result.version,
@@ -170,6 +170,7 @@ export class AdminController {
       ok: true,
       app_code: PAYMENT_APP_CODE,
       channels: this.paymentChannels.listForAdmin(),
+      general: this.paymentChannels.generalSettings(),
       checkout_catalog: checkoutCatalogForAdmin(),
     };
   }

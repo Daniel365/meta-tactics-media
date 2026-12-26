@@ -37,20 +37,64 @@ function fakeStorage() {
 
 function fakeConfig(values: Record<string, unknown>) {
   const store = { ...values };
-  const get = (key: string) => (key in store ? store[key] : CONFIG_SCHEMA_MAP.get(key)?.defaultValue);
+  // 模拟配置中心双读：canonical DB > 旧 DB > 默认；写入只写 canonical 并清旧键
+  const schemaOf = (key: string) => CONFIG_SCHEMA_MAP.get(key)
+    ?? [...CONFIG_SCHEMA_MAP.values()].find((x) => x.legacyKey === key);
+  const get = (key: string) => {
+    const schema = schemaOf(key);
+    if (!schema) return store[key];
+    if (schema.key in store) return store[schema.key];
+    if (schema.legacyKey && schema.legacyKey in store) return store[schema.legacyKey];
+    return schema.defaultValue;
+  };
   return {
     store,
     get,
     getString: (key: string) => String(get(key) ?? ''),
     getBool: (key: string) => get(key) === true,
+    getNumber: (key: string) => Number(get(key) ?? 0),
+    hasStoredValue: (key: string) => {
+      const schema = schemaOf(key);
+      return !!schema && schema.key in store && store[schema.key] !== '';
+    },
     parseValue: (key: string, value: unknown) => {
-      const schema = CONFIG_SCHEMA_MAP.get(key)!;
+      const schema = schemaOf(key)!;
+      if (schema.key === 'payment_mock_enabled' && process.env.NODE_ENV === 'production'
+        && (value === true || value === 'true' || value === 1)) {
+        throw new Error('生产环境禁止开启模拟支付');
+      }
       if (schema.type === 'boolean') return value === true || value === 'true' || value === 1;
-      if (schema.type === 'number') return Number(value);
+      if (schema.type === 'number') {
+        const n = Number(value);
+        if ((schema.min !== undefined || schema.max !== undefined)
+          && (!Number.isInteger(n) || n < (schema.min ?? n) || n > (schema.max ?? n))) {
+          throw new Error(`${schema.label}须为 ${schema.min}–${schema.max} 的整数`);
+        }
+        return n;
+      }
       return String(value ?? '');
     },
-    snapshot: (key: string) => ({ configured: !!String(get(key) ?? ''), value: get(key) }),
-    set: (key: string, value: unknown) => { store[key] = value; return { key, value }; },
+    snapshot: (key: string) => {
+      const schema = schemaOf(key);
+      const raw = get(key);
+      const prodMock = schema?.key === 'payment_mock_enabled' && process.env.NODE_ENV === 'production';
+      return {
+        configured: !!String(raw ?? ''),
+        value: prodMock ? false : raw,
+        source: schema && (schema.key in store || (schema.legacyKey && schema.legacyKey in store)) ? 'db' : 'default',
+        warning: prodMock && raw === true ? '生产环境模拟支付已强制关闭' : null,
+      };
+    },
+    set: (key: string, value: unknown) => {
+      const schema = schemaOf(key);
+      const canonical = schema?.key ?? key;
+      if (canonical === 'payment_mock_enabled' && process.env.NODE_ENV === 'production' && value === true) {
+        throw new Error('生产环境禁止开启模拟支付');
+      }
+      store[canonical] = value;
+      if (schema?.legacyKey) delete store[schema.legacyKey];
+      return { key: canonical, value };
+    },
   } as any;
 }
 
@@ -144,7 +188,10 @@ check('JSON 导出结构不变 + 密钥掩码；导入预览/防串/白名单/�
   assert.equal(data.app_code, 'metadream');
   assert.equal(data.channels.wechat.enabled, true);
   assert.equal(data.channels.wechat.api_v3_key, '********');
-  assert.equal(data.general.order_timeout_minutes, 30);
+  assert.equal(data.general.payment_order_timeout_minutes, 30);
+  assert.ok(!('order_timeout_minutes' in data.general)); // 导出只出 canonical
+  assert.ok('payment_enabled' in data.general && 'payment_mock_enabled' in data.general
+    && 'payment_refund_requires_review' in data.general);
   assert.ok(!JSON.stringify(data).includes(SECRET));
 
   assert.throws(() => svc.parseImport({ ...data, app_code: 'other' }), /app_code/);
@@ -171,7 +218,8 @@ check('JSON 导出结构不变 + 密钥掩码；导入预览/防串/白名单/�
   assert.equal(svc.getString('payment.wechat.app_id'), 'wx-app-3');
   assert.equal(svc.getString('payment.wechat.api_v3_key'), SECRET);
   assert.equal(svc.getBool('payment.wechat.enabled'), false);
-  assert.equal(config.store['payment.order_timeout_minutes'], 45); // general 写配置中心
+  assert.equal(config.store['payment_order_timeout_minutes'], 45); // 旧短键导入写 canonical
+  assert.ok(!('payment.order_timeout_minutes' in config.store));
 });
 
 check('旧键保存入口改写专用表', () => {
@@ -392,7 +440,7 @@ check('JSON 导入兼容旧 camelCase 元信息/config/general，apiBase 剥离'
   svc.applyImport(entries, 'admin', 'spec');
   assert.equal(svc.getString('payment.wechat.app_id'), 'wx-import-camel');
   assert.equal(svc.getString('payment.alipay.gateway_url'), 'https://openapi.alipay.com/gateway.do');
-  assert.equal(config.store['payment.order_timeout_minutes'], 50);
+  assert.equal(config.store['payment_order_timeout_minutes'], 50);
   assert.ok(!('api_base' in svc.getChannel('wechat')!.config));
 });
 
@@ -465,6 +513,88 @@ check('跨端旧导出简写键入站别名（渠道作用域）：canonical 优
   assert.equal(data.channels.unionpay.config.cert_serial, 'u-cert');
   assert.equal(data.channels.unionpay.config.platform_serial, 'u-plat');
   assert.ok('public_key' in data.channels.unionpay.config); // 通用渠道同名键保留（密钥掩码）
+});
+
+check('通用 canonical：旧点分键双读、general 旧键导入、canonical 优先、范围校验', () => {
+  const { config, svc } = setup();
+  svc.ensure();
+  // 存量旧键 payment.order_timeout_minutes=30 双读，导出 canonical
+  assert.equal(svc.generalSettings().payment_order_timeout_minutes, 30);
+  assert.equal(svc.generalSettings().summary, '真实：关 · 模拟：关');
+  // canonical 与旧键并存导入：canonical 优先
+  const entries = svc.parseImport({
+    version: 1, app_code: 'metadream',
+    general: {
+      order_timeout_minutes: 60, payment_order_timeout_minutes: 90,
+      'payment.refund_requires_review': false, mock_enabled: true,
+    },
+  });
+  svc.applyImport(entries, 'admin', 'spec');
+  assert.equal(config.store['payment_order_timeout_minutes'], 90);
+  assert.equal(config.store['payment_refund_requires_review'], false);
+  assert.equal(config.store['payment_mock_enabled'], true);
+  assert.ok(!('payment.order_timeout_minutes' in config.store));
+  assert.equal(svc.generalSettings().summary, '真实：关 · 模拟：开');
+  const data: any = svc.exportJson();
+  assert.deepEqual(Object.keys(data.general).sort(), [
+    'payment_enabled', 'payment_mock_enabled',
+    'payment_order_timeout_minutes', 'payment_refund_requires_review',
+  ]);
+  // 超时范围 5–1440 整数，越界导入预览即拒绝
+  assert.throws(() => svc.parseImport({
+    version: 1, app_code: 'metadream', general: { payment_order_timeout_minutes: 4 },
+  }), /5–1440/);
+  assert.throws(() => svc.parseImport({
+    version: 1, app_code: 'metadream', general: { order_timeout_minutes: 1441 },
+  }), /5–1440/);
+});
+
+check('payment_enabled 首次回填：渠道启用且必填齐全则开，否则关；回填后不自动改', () => {
+  // setup 中 wechat 启用但缺必填 → 回填关
+  const a = setup();
+  a.svc.ensure();
+  assert.equal(a.config.store['payment_enabled'], false);
+  // 补齐必填 + 启用后新实例（无 canonical 行）→ 回填开
+  const storage = fakeStorage();
+  const config = fakeConfig({
+    'payment.alipay.enabled': true,
+    'payment.alipay.app_id': 'ali-1',
+    'payment.alipay.private_key': 'fake-private',
+    'payment.alipay.alipay_public_key': 'fake-public',
+    'payment.alipay.notify_url': 'https://example.com/api/payments/alipay/notify',
+  });
+  const svc = new PaymentChannelConfigService(config, storage);
+  svc.ensure();
+  assert.equal(config.store['payment_enabled'], true);
+  assert.equal(svc.listForAdmin().find((c: any) => c.channel_type === 'alipay')!.configured, true);
+  // 管理员关总开关后 ensure 不再回填改回，渠道 configured 随之关
+  config.set('payment_enabled', false);
+  svc.ensure();
+  assert.equal(config.store['payment_enabled'], false);
+  assert.equal(svc.listForAdmin().find((c: any) => c.channel_type === 'alipay')!.configured, false);
+});
+
+check('生产 mock 护栏：有效值恒关 + 告警，导入开启拒绝', () => {
+  const prev = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const { config, svc } = setup();
+    config.store['payment_mock_enabled'] = true;
+    svc.ensure();
+    const general = svc.generalSettings();
+    assert.equal(general.payment_mock_enabled, false);
+    assert.ok(general.payment_mock_warning?.includes('强制关闭'));
+    assert.equal(general.summary, '真实：关 · 模拟：关');
+    assert.throws(() => svc.parseImport({
+      version: 1, app_code: 'metadream', general: { payment_mock_enabled: true },
+    }), /生产环境禁止开启模拟支付/);
+    assert.throws(() => svc.parseImport({
+      version: 1, app_code: 'metadream', general: { mock_enabled: true },
+    }), /生产环境禁止开启模拟支付/);
+  } finally {
+    if (prev === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prev;
+  }
 });
 
 console.log(`\n${passed} checks passed`);

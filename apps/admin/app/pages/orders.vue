@@ -69,7 +69,11 @@ const PRODUCT_INFO_SOURCE_LABELS: Record<string, string> = {
   snapshot: '建单快照', product: '商品表（无快照）', sku: '仅 SKU',
 }
 function canRefundRow(row: Row | null | undefined): boolean {
-  return !!row && canRefund.value && ['paid', 'partial_refunded'].includes(String(row.status))
+  // refunding = 用户退款申请待审，管理员在此审核执行/驳回；paid/partial 为直退
+  return !!row && canRefund.value && ['paid', 'partial_refunded', 'refunding'].includes(String(row.status))
+}
+function isPendingReview(row: Row | null | undefined): boolean {
+  return String(row?.status) === 'refunding'
 }
 function refundableFen(row: Row): number {
   const paid = Number(pick(row, ['paid_fen', 'amount_fen', 'payable_fen'], 0)) || 0
@@ -111,7 +115,8 @@ const refundReason = ref('')
 const refundBusy = ref(false)
 function openRefund(row: Row) {
   refundTarget.value = row
-  refundYuan.value = String(refundableFen(row) / 100)
+  const pendingFen = Number(row.refund_request?.amount_fen) || 0
+  refundYuan.value = String((isPendingReview(row) && pendingFen ? pendingFen : refundableFen(row)) / 100)
   refundReason.value = ''
   refundOpen.value = true
 }
@@ -123,7 +128,9 @@ async function submitRefund() {
   if (!refundReason.value.trim()) { toast.error('退款原因必填'); return }
   const ok = await confirm({
     title: `确认退款 ${fenToYuan(amountFen)}？`,
-    desc: `订单 ${pick(refundTarget.value, ['order_no', 'id'])}，退款将原路退回支付渠道，积分/会员权益按后端规则回收。`,
+    desc: isPendingReview(refundTarget.value)
+      ? `订单 ${pick(refundTarget.value, ['order_no', 'id'])} 有待审退款申请，确认后按申请金额原路退回，积分/会员权益按后端规则回收。`
+      : `订单 ${pick(refundTarget.value, ['order_no', 'id'])}，退款将原路退回支付渠道，积分/会员权益按后端规则回收。`,
     confirmText: '确认退款',
     danger: true,
   })
@@ -134,12 +141,28 @@ async function submitRefund() {
       amount_fen: amountFen,
       reason: refundReason.value.trim(),
     })
-    toast.success('退款已提交')
+    toast.success(isPendingReview(refundTarget.value) ? '已审核执行退款' : '退款已提交')
     refundOpen.value = false
     load()
   } finally {
     refundBusy.value = false
   }
+}
+
+/* 驳回待审退款申请：订单恢复申请前状态 */
+async function rejectRefund(row: Row) {
+  const reason = await confirm({
+    title: '驳回退款申请？',
+    desc: `订单 ${pick(row, ['order_no', 'id'])} 的待审退款申请将被驳回，订单恢复已支付状态。`,
+    confirmText: '确认驳回',
+    danger: true,
+    requireReason: true,
+    reasonLabel: '驳回原因',
+  })
+  if (!reason) return
+  await api.post(`/orders/${encodeURIComponent(row.id)}/refund-reject`, { reason })
+  toast.success('已驳回退款申请')
+  load()
 }
 
 /* 关闭订单 */
@@ -223,7 +246,8 @@ async function closeOrder(row: Row) {
                 <TableCell @click.stop>
                   <div class="flex justify-end gap-1">
                     <Button variant="ghost" size="sm" @click="openDetail(o)">详情</Button>
-                    <Button v-if="canRefundRow(o)" variant="ghost" size="sm" class="text-destructive" @click="openRefund(o)">退款</Button>
+                    <Button v-if="canRefundRow(o)" variant="ghost" size="sm" class="text-destructive" @click="openRefund(o)">{{ isPendingReview(o) ? '审核退款' : '退款' }}</Button>
+                    <Button v-if="canRefund && isPendingReview(o)" variant="ghost" size="sm" @click="rejectRefund(o)">驳回</Button>
                     <Button v-if="canRefund && ['pending', 'unpaid', 'created'].includes(String(o.status))" variant="ghost" size="sm" @click="closeOrder(o)">关闭</Button>
                   </div>
                 </TableCell>
@@ -318,7 +342,8 @@ async function closeOrder(row: Row) {
       </div>
       <template #footer>
         <Button variant="outline" @click="detailOpen = false">关闭</Button>
-        <Button v-if="canRefundRow(detail)" variant="destructive" @click="detailOpen = false; detail && openRefund(detail)">发起退款</Button>
+        <Button v-if="canRefund && isPendingReview(detail)" variant="outline" @click="detailOpen = false; detail && rejectRefund(detail)">驳回申请</Button>
+        <Button v-if="canRefundRow(detail)" variant="destructive" @click="detailOpen = false; detail && openRefund(detail)">{{ isPendingReview(detail) ? '审核执行退款' : '发起退款' }}</Button>
       </template>
     </Dialog>
 
@@ -333,7 +358,9 @@ async function closeOrder(row: Row) {
           <Textarea v-model="refundReason" placeholder="必填，将记入审计日志" />
         </div>
         <p class="text-[12px] leading-relaxed text-muted-foreground">
-          若配置开启「退款需审核」，提交后需审核通过才实际打款到支付渠道。
+          {{ refundTarget && isPendingReview(refundTarget)
+            ? '该订单有用户待审退款申请，确认即审核通过并按申请金额执行；如需改金额请先驳回再直退。'
+            : '管理员直退不受「退款需审核」开关限制，执行后原路退回并记审计。' }}
         </p>
       </div>
       <template #footer>

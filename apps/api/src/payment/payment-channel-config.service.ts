@@ -32,8 +32,10 @@ import { StorageService } from '../storage/storage.service';
  *
  * 双读策略（过渡一版）：已知渠道读表优先，行/字段缺失时回落旧配置中心
  * payment.wechat.* / payment.alipay.* 键；保存与 JSON 导入一律写表。
- * 通用项（订单超时/退款审核/模拟支付）非渠道属性，继续留配置中心，
- * JSON 导出归 general 段。
+ * 通用项（真实支付总开关/模拟支付/订单超时/退款审核）非渠道属性，继续留
+ * 配置中心，canonical 全下划线（payment_enabled 等），旧 payment.* 点分键
+ * 与旧 general 短键（order_timeout_minutes 等）双读/导入兼容，写入与 JSON
+ * 导出只出 canonical，general 段键名即 canonical 全名。
  *
  * 种子迁移：表为空时从配置中心现值迁入 wechat/alipay 两行（密钥只在进程内
  * 解密后整段加密搬运，绝不进日志/响应）；迁移写行前先 VACUUM INTO 备份 DB。
@@ -554,7 +556,33 @@ function generalSchemas(): ConfigSchemaItem[] {
 }
 
 function fieldOf(schema: ConfigSchemaItem): string {
-  return schema.key.split('.').slice(schema.component === 'payment' ? 1 : 2).join('.');
+  // 通用项 canonical 全下划线无点分段，general 段键名即 canonical 全名
+  if (schema.component === 'payment') return schema.key;
+  return schema.key.split('.').slice(2).join('.');
+}
+
+/** general 段入站别名 → canonical：旧短键/旧点分键/camelCase 均兼容，导出只出 canonical */
+const GENERAL_KEY_ALIASES: Record<string, string> = {
+  enabled: 'payment_enabled',
+  paymentEnabled: 'payment_enabled',
+  'payment.enabled': 'payment_enabled',
+  mock_enabled: 'payment_mock_enabled',
+  mockEnabled: 'payment_mock_enabled',
+  paymentMockEnabled: 'payment_mock_enabled',
+  'payment.mock_enabled': 'payment_mock_enabled',
+  order_timeout_minutes: 'payment_order_timeout_minutes',
+  orderTimeoutMinutes: 'payment_order_timeout_minutes',
+  paymentOrderTimeoutMinutes: 'payment_order_timeout_minutes',
+  'payment.order_timeout_minutes': 'payment_order_timeout_minutes',
+  refund_requires_review: 'payment_refund_requires_review',
+  refundRequiresReview: 'payment_refund_requires_review',
+  paymentRefundRequiresReview: 'payment_refund_requires_review',
+  'payment.refund_requires_review': 'payment_refund_requires_review',
+};
+
+export function canonicalGeneralKey(rawField: string): string {
+  const field = String(rawField ?? '').trim();
+  return GENERAL_KEY_ALIASES[field] ?? field;
 }
 
 /** 某 config 键是否按密钥对待：已知渠道看 schema，未知渠道看键名 */
@@ -584,6 +612,8 @@ export class PaymentChannelConfigService implements OnModuleInit {
   private readonly logger = new Logger(PaymentChannelConfigService.name);
   private tableReady = false;
   private warnedPlaintext = false;
+  private paymentEnabledBackfillDone = false;
+  private ensuring = false;
 
   constructor(
     private readonly config: DynamicConfigService,
@@ -610,6 +640,18 @@ export class PaymentChannelConfigService implements OnModuleInit {
   /** 建表 + 种子迁移（幂等）。db 未就绪返回 false，调用方走旧键回落。 */
   ensure(): boolean {
     if (!this.dbReady) return false;
+    // 防重入：backfill/listChannels/generalSettings 内部会再调 ensure，
+    // 表已建时直接放行，避免 ensure→backfill→listChannels→ensure 递归
+    if (this.ensuring) return true;
+    this.ensuring = true;
+    try {
+      return this.ensureInner();
+    } finally {
+      this.ensuring = false;
+    }
+  }
+
+  private ensureInner(): boolean {
     if (!this.tableReady) {
       this.storage.exec(`
         CREATE TABLE IF NOT EXISTS payment_channel_configs (
@@ -637,6 +679,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
     }
     this.seedIfEmpty();
     this.reencryptPlaintextRows();
+    this.backfillPaymentEnabled();
     return true;
   }
 
@@ -708,6 +751,63 @@ export class PaymentChannelConfigService implements OnModuleInit {
       // 只记渠道与启停，绝不记任何参数值
       this.logger.log(`[payment] 渠道配置已迁入专用表：${channel}（status=${enabled ? 1 : 0}）`);
     }
+  }
+
+  /**
+   * payment_enabled 首次回填（保行为）：canonical 无 DB 行时，按「任一真实渠道
+   * status=1 且该结算方式必填齐全」回填开/关并落库，之后以管理员设置为准，
+   * 不再自动改。回填失败（配置中心未就绪）下次 ensure 重试。
+   */
+  private backfillPaymentEnabled() {
+    if (this.paymentEnabledBackfillDone) return;
+    try {
+      if (typeof this.config.hasStoredValue === 'function'
+        && this.config.hasStoredValue('payment_enabled')) {
+        this.paymentEnabledBackfillDone = true;
+        return;
+      }
+      if (typeof this.config.hasStoredValue !== 'function'
+        && this.config.snapshot('payment_enabled').source === 'db') {
+        this.paymentEnabledBackfillDone = true;
+        return;
+      }
+      const ready = this.listChannels().some((state) => {
+        if (!isAdapterSupported(state.row.channel_type) || state.row.status !== 1) return false;
+        const def = checkoutKindDef(state.row.channel_type, state.row.checkout_kind);
+        const required = def?.required_fields
+          ?? channelFieldSchemas(state.row.channel_type).filter((x) => x.required).map((x) => fieldOf(x));
+        return required.every((field) => {
+          const v = field in state.config
+            ? state.config[field]
+            : this.config.getString(`payment.${state.row.channel_type}.${field}`);
+          return !!String(v ?? '').trim();
+        });
+      });
+      this.config.set(
+        'payment_enabled', ready, 'system',
+        ready ? '首次回填：已有真实渠道启用且必填齐全，保持可下单' : '首次回填：暂无启用且必填齐全的真实渠道，真实支付保持关闭',
+      );
+      this.paymentEnabledBackfillDone = true;
+      this.logger.log(`[payment] 启用真实支付首次回填：${ready ? '开' : '关'}（按现有渠道状态）`);
+    } catch (e) {
+      this.logger.warn(`[payment] 启用真实支付回填延后：${(e as Error).message}`);
+    }
+  }
+
+  /** 通用配置生效值摘要（后台通用卡顶部状态 + 健康检查共用，mock 为生产护栏后的有效值） */
+  generalSettings() {
+    this.ensure();
+    const mockSnap = this.config.snapshot('payment_mock_enabled');
+    const paymentEnabled = !!this.config.getBool('payment_enabled');
+    const mockEnabled = process.env.NODE_ENV !== 'production' && !!mockSnap.value;
+    return {
+      payment_enabled: paymentEnabled,
+      payment_mock_enabled: mockEnabled,
+      payment_mock_warning: mockSnap.warning ?? null,
+      payment_order_timeout_minutes: this.config.getNumber('payment_order_timeout_minutes'),
+      payment_refund_requires_review: !!this.config.getBool('payment_refund_requires_review'),
+      summary: `真实：${paymentEnabled ? '开' : '关'} · 模拟：${mockEnabled ? '开' : '关'}`,
+    };
   }
 
   private backupDbBeforeMigration() {
@@ -793,9 +893,9 @@ export class PaymentChannelConfigService implements OnModuleInit {
 
   private parseChannelKey(key: string): { channel: string; field: string } | null {
     const m = /^payment\.([a-zA-Z0-9][a-zA-Z0-9_-]*)\.(.+)$/.exec(key);
-    if (!m || m[1] === 'mock_enabled') return null;
-    // payment.<通用项> 无第二段渠道语义：通用键形如 payment.order_timeout_minutes，
-    // 上面正则要求两段点分，通用键只有一段点，不会命中
+    if (!m) return null;
+    // 通用项 canonical 全下划线（payment_enabled 等）无点分段，不命中；
+    // 旧通用键 payment.mock_enabled 等只有一段点，同样不命中，走配置中心双读归一
     return { channel: m[1], field: m[2] };
   }
 
@@ -854,6 +954,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
    * adapter_supported=false 的渠道明示无适配器，只维护配置、不可下单。
    */
   listForAdmin() {
+    const paymentEnabled = this.generalSettings().payment_enabled;
     return this.listChannels().map((state) => {
       const channel = state.row.channel_type;
       const supported = isAdapterSupported(channel);
@@ -896,9 +997,11 @@ export class PaymentChannelConfigService implements OnModuleInit {
         status: state.row.status,
         sort_order: state.row.sort_order,
         adapter_supported: supported,
-        /** 可下单 = 有适配器 + 结算方式已接通 + 启用 + 该方式必填齐全 */
+        payment_enabled: paymentEnabled,
+        /** 可下单 = 真实支付总开关开 + 有适配器 + 结算方式已接通 + 渠道启用 + 该方式必填齐全 */
         configured:
-          supported && !!def?.supported && state.row.status === 1 && missing.length === 0,
+          paymentEnabled
+          && supported && !!def?.supported && state.row.status === 1 && missing.length === 0,
         missing,
         fields,
         config: this.maskConfig(channel, state.config),
@@ -1158,6 +1261,7 @@ export class PaymentChannelConfigService implements OnModuleInit {
         extra: state.extra,
       };
     }
+    // general 段只出 canonical 全下划线键（payment_enabled 等）
     const general: Record<string, unknown> = {};
     for (const schema of generalSchemas()) {
       const snap = this.config.snapshot(schema.key);
@@ -1302,13 +1406,17 @@ export class PaymentChannelConfigService implements OnModuleInit {
     }
     if (isPlainObject(data.general)) {
       const schemas = new Map(generalSchemas().map((s) => [fieldOf(s), s]));
-      const seenGeneral = new Set<string>();
+      // 旧短键/旧点分键/camelCase 入站兼容归一 canonical；canonical 与旧键并存时 canonical 优先
+      const chosen = new Map<string, { raw: unknown; exact: boolean }>();
       for (const [rawField, raw] of Object.entries(data.general)) {
-        const field = canonicalConfigKey(rawField);
-        const schema = schemas.get(field);
-        if (!schema) { unknown.push(`general.${rawField}`); continue; }
-        if (seenGeneral.has(field)) continue;
-        seenGeneral.add(field);
+        const field = canonicalGeneralKey(rawField);
+        if (!schemas.has(field)) { unknown.push(`general.${rawField}`); continue; }
+        const exact = rawField.trim() === field;
+        const prev = chosen.get(field);
+        if (!prev || (exact && !prev.exact)) chosen.set(field, { raw, exact });
+      }
+      for (const [field, { raw }] of chosen) {
+        const schema = schemas.get(field)!;
         entries.push(this.diffConfigEntry(undefined, field, raw, this.config.get(schema.key), schema));
       }
     }

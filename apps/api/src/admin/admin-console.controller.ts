@@ -246,6 +246,12 @@ export class AdminConsoleController {
     return this.console_.refundOrder(this.admin(req), id, body ?? {});
   }
 
+  @RequirePermission('orders:refund')
+  @Post('orders/:id/refund-reject')
+  rejectRefundOrder(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.console_.rejectRefundOrder(this.admin(req), id, body ?? {});
+  }
+
   @RequirePermission('orders:write')
   @Post('orders/:id/close')
   closeOrder(@Req() req: any, @Param('id') id: string, @Body() body: any) {

@@ -38,8 +38,11 @@ import {
  * 由控制器发 'order.paid' 事件，Billing 订阅后核对金额并履约（须按 orderNo 幂等，
  * 因为渠道在未收到成功应答时会重复回调）。
  *
- * 配置键：payment.mock_enabled —— 开发模拟支付开关（仅开发模式展示，
- * 真正的 mock 履约由 Billing 侧处理，内核没有 mock 适配器，生产默认关）。
+ * 通用配置（canonical 全下划线）：payment_enabled 真实支付总开关、
+ * payment_mock_enabled 模拟支付（仅开发联调，生产恒关）。真实新单 gate =
+ * 总开关 + 渠道 status + 必填齐全 + 结算方式接通；总开关不挡已支付事件
+ * 履约（handleNotify）与退款/查单执行。mock 不要求真实总开关，
+ * 真正的 mock 履约由 Billing 侧处理，内核没有 mock 适配器。
  */
 
 export interface AvailableChannel {
@@ -85,17 +88,50 @@ export class PaymentService {
     });
   }
 
-  private mockEnabled(): boolean {
+  /** 真实支付总开关（首次回填在渠道配置服务 ensure 时完成） */
+  realPaymentEnabled(): boolean {
     try {
-      return !!this.config.getBool('payment.mock_enabled');
+      this.channelConfigs.ensure();
+      return !!this.config.getBool('payment_enabled');
+    } catch {
+      return false;
+    }
+  }
+
+  /** 模拟支付有效值：开关开且非生产环境（生产忽略 DB/env 开启） */
+  mockEnabled(): boolean {
+    if (process.env.NODE_ENV === 'production') return false;
+    try {
+      return !!this.config.getBool('payment_mock_enabled');
     } catch {
       return false;
     }
   }
 
   /**
-   * 只返回已启用（表 status=1）且配置完整的渠道（未配置的不向用户展示、
-   * 不假下单），按表 sort_order 排序，label 取表 name；mock 开关开启时附带模拟渠道。
+   * 真实渠道新单阻断原因（null = 可下单）：总开关/适配器/渠道启用/必填/结算接通
+   * 任一不满足明示原因，收银台不展示、payOrder 不假下单。
+   */
+  realChannelBlockReason(channel: string): string | null {
+    if (!this.realPaymentEnabled()) {
+      return '真实支付已关闭（启用真实支付未开启），不可新下单，请联系管理员';
+    }
+    if (!isAdapterSupported(channel)) return '该渠道无运行时适配器，仅维护配置，不可下单';
+    const state = this.channelConfigs.getChannel(channel);
+    if (state && state.row.status !== 1) return '该支付渠道未启用，不可下单';
+    const info = this.checkoutInfo(channel);
+    if (!info.checkout_supported || !info.mode) {
+      return `该渠道结算方式「${info.checkout_label}」暂未接通，不可下单`;
+    }
+    const adapter = channel === 'wechat' ? this.wechat : this.alipay;
+    if (!adapter.isConfigured()) return '该支付渠道商户参数未配置齐全，不可下单';
+    return null;
+  }
+
+  /**
+   * 只返回可下单的真实渠道（总开关开 + 表 status=1 + 必填齐全 + 结算接通，
+   * 未满足的不向用户展示、不假下单），按表 sort_order 排序，label 取表 name；
+   * mock 有效时附带开发模拟渠道（不要求真实总开关）。
    */
   availableChannels(): AvailableChannel[] {
     this.ensureTable();
@@ -120,7 +156,9 @@ export class PaymentService {
           checkout_kind: normalizeCheckoutKind(channel, ''),
         }));
     const channels: AvailableChannel[] = [];
+    const realEnabled = this.realPaymentEnabled();
     for (const item of sequence) {
+      if (!realEnabled) break;
       const def = checkoutKindDef(item.channel, item.checkout_kind);
       // 结算方式未接通（如微信 JSAPI）不进收银台，明示不可用而非假下单
       if (!def?.supported) continue;
@@ -136,7 +174,7 @@ export class PaymentService {
       }
     }
     if (this.mockEnabled()) {
-      channels.push({ channel: 'mock', label: '开发模拟支付（开发模式）', configured: true });
+      channels.push({ channel: 'mock', label: '模拟支付（开发模拟）', configured: true });
     }
     return channels;
   }
@@ -170,15 +208,12 @@ export class PaymentService {
    * 不信任前端传入的 mode；未接通的结算方式明示不可用，绝不假下单。
    */
   createPayment(channel: string, input: PayOrderInput): Promise<CreatePaymentResult> {
+    // 真实新单 gate 全量复核（总开关/启用/必填/结算接通），不信任调用方已查
+    const block = this.realChannelBlockReason(channel);
+    if (block) throw new Error(`[payment] ${block}`);
     const adapter = this.adapterFor(channel);
     const info = this.checkoutInfo(channel);
-    if (!info.checkout_supported || !info.mode) {
-      const name = channel === 'wechat' ? '微信支付' : channel === 'alipay' ? '支付宝' : channel;
-      throw new Error(
-        `[payment] ${name}「${info.checkout_label}」结算方式暂未接通，不可下单，请联系管理员更换结算方式`,
-      );
-    }
-    return adapter.createPayment({ ...input, mode: info.mode });
+    return adapter.createPayment({ ...input, mode: info.mode! });
   }
 
   queryPayment(channel: string, orderNo: string): Promise<QueryPaymentResult> {

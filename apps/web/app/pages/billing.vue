@@ -191,10 +191,10 @@
             <input v-model="selectedChannel" type="radio" name="payment-channel" :value="ch.channel" class="accent-current">
             <span class="font-semibold">{{ ch.label || channelLabel(ch.channel) }}</span>
             <span v-if="ch.checkout_label" class="text-[11.5px] text-muted">{{ ch.checkout_label }}</span>
-            <span v-if="ch.channel === 'mock'" class="text-[11.5px] text-accent">开发模式·模拟支付，不产生真实扣款</span>
+            <span v-if="ch.channel === 'mock'" class="text-[11.5px] text-accent">开发模拟，不产生真实扣款</span>
           </label>
         </template>
-        <p v-else class="rounded-[8px] bg-selected/60 px-3 py-2 text-[12px] leading-relaxed text-muted">支付渠道尚未配置，请联系管理员</p>
+        <p v-else class="rounded-[8px] bg-selected/60 px-3 py-2 text-[12px] leading-relaxed text-muted">{{ data?.payment_enabled === false ? '真实支付暂未开启，请联系管理员' : '支付渠道尚未配置，请联系管理员' }}</p>
       </div>
       <p class="rounded-[8px] bg-selected/60 px-3 py-2 text-[12px] leading-relaxed text-muted">支付成功后积分立即到账，长期有效；会员权益按 30 天计算，到期不自动续费。</p>
     </div>
@@ -298,7 +298,7 @@ const kindLabel = (k: string) =>
   ({ invite_bonus: '邀请赠送', charge: '消耗', refund: '退还', topup: '充值', order: '订单', commission: '返佣' } as Record<string, string>)[k] ?? k;
 
 const channelLabel = (c: string) =>
-  ({ wechat: '微信支付', alipay: '支付宝', mock: '模拟支付' } as Record<string, string>)[c] ?? c;
+  ({ wechat: '微信支付', alipay: '支付宝', mock: '模拟支付（开发模拟）' } as Record<string, string>)[c] ?? c;
 
 // 未登录时接口 401 且 message 含「请先登录」，两种信号都认
 const isNeedLogin = (e: any) =>
@@ -373,7 +373,7 @@ const paymentChannels = computed<any[]>(() => {
   const channels = data.value?.payment_channels;
   if (Array.isArray(channels) && channels.length) return channels;
   // 后端只给了 mock_payment 标记、未下发渠道列表时，兜底合成模拟渠道
-  if (data.value?.mock_payment) return [{ channel: 'mock', label: '模拟支付' }];
+  if (data.value?.mock_payment) return [{ channel: 'mock', label: '模拟支付（开发模拟）' }];
   return Array.isArray(channels) ? channels : [];
 });
 

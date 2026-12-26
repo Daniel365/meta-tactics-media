@@ -502,13 +502,23 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       `SELECT COUNT(*) AS n, COALESCE(SUM(total_fen),0) AS fen FROM settlement_batches
        WHERE status IN ('pending_approval','approved')`,
     ) ?? {};
-    // 退款待处理：系统无退款申请表，status='refunding' 为唯一真实信号；
-    // 已退款/部分退款是终态不计入待办
-    const refunding = this.db.get(
-      `SELECT COUNT(*) AS n,
-              COALESCE(SUM(COALESCE(paid_fen,amount_fen,0)-COALESCE(refund_fen,0)),0) AS fen
-       FROM orders WHERE status='refunding'`,
-    ) ?? {};
+    // 退款待处理：待审退款申请（payment_refund_requests pending）为准，
+    // 表未建/无申请时回落 status='refunding' 订单信号；终态不计入待办
+    let refunding: any = null;
+    try {
+      refunding = this.db.get(
+        `SELECT COUNT(*) AS n, COALESCE(SUM(amount_fen),0) AS fen
+         FROM payment_refund_requests WHERE status='pending'`,
+      );
+      if (!refunding || int(refunding.n) === 0) refunding = null;
+    } catch { refunding = null; }
+    if (!refunding) {
+      refunding = this.db.get(
+        `SELECT COUNT(*) AS n,
+                COALESCE(SUM(COALESCE(paid_fen,amount_fen,0)-COALESCE(refund_fen,0)),0) AS fen
+         FROM orders WHERE status='refunding'`,
+      ) ?? {};
+    }
     const payment = this.paymentReadiness();
     const expiring7d = int(members?.expiring_7d);
     // 风控未处理告警（risk_alerts 由风控模块建表，未就绪时按 0 不拖垮看板）
@@ -559,7 +569,10 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         detail: payment.channels
           .map((c) => `${c.channel === 'wechat' ? '微信' : '支付宝'}${c.ready ? '已就绪'
             : !c.enabled ? '未启用' : `缺 ${c.missing.length} 项必填`}`)
-          .join(' · ') + (payment.mock_enabled ? ' · 模拟支付已开启（仅联调）' : ''),
+          .join(' · ')
+          + (payment.payment_enabled ? ' · 真实支付已开启' : ' · 真实支付已关闭（不可新下单）')
+          + (payment.mock_enabled ? ' · 模拟支付已开启（仅开发联调）' : '')
+          + (payment.mock_warning ? ' · 警告：生产模拟支付配置已被强制关闭' : ''),
       },
       {
         key: 'pending_refunds', label: '退款待处理', count: int(refunding.n),
@@ -567,8 +580,8 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         severity: int(refunding.n) > 0 ? 'action' : 'ok',
         href: '/orders?status=refunding',
         detail: int(refunding.n) > 0
-          ? '订单处于退款中，确认渠道退款结果后状态才会落终态'
-          : '无退款中订单（系统无独立退款申请队列）',
+          ? '有用户退款申请待审核，在订单页审核执行或驳回'
+          : '无待审退款申请',
       },
       {
         key: 'expiring_members', label: '7 天内到期会员', count: expiring7d,
@@ -689,30 +702,49 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
   private paymentReadiness() {
     const getString = (key: string) => {
       try {
-        return (this.config?.getString(key) ?? '').trim();
+        return (this.paymentChannels?.getString(key) ?? this.config?.getString(key) ?? '').trim();
       } catch {
         return '';
       }
     };
     const getBool = (key: string) => {
       try {
-        return this.config?.getBool(key) ?? false;
+        return this.paymentChannels?.getBool(key) ?? this.config?.getBool(key) ?? false;
       } catch {
         return false;
       }
     };
+    const general = (() => {
+      try { return this.paymentChannels?.generalSettings(); } catch { return undefined; }
+    })();
+    const paymentEnabled = general?.payment_enabled ?? getBool('payment_enabled');
     const channels = (['wechat', 'alipay'] as const).map((channel) => {
-      const missing = CONFIG_SCHEMAS
-        .filter((s) => s.component === `payment.${channel}` && s.required)
-        .filter((s) => !getString(s.key))
-        .map((s) => s.key);
+      const state = this.paymentChannels?.getChannel(channel) ?? null;
+      const def = checkoutKindDef(channel, state?.row.checkout_kind);
+      const requiredFields = def?.required_fields
+        ?? CONFIG_SCHEMAS.filter((x) => x.component === `payment.${channel}` && x.required)
+          .map((x) => x.key.split('.').slice(2).join('.'));
+      const missing = requiredFields
+        .filter((field) => !getString(`payment.${channel}.${field}`))
+        .map((field) => `payment.${channel}.${field}`);
       const enabled = getBool(`payment.${channel}.enabled`);
-      return { channel, enabled, configured: missing.length === 0, missing, ready: enabled && missing.length === 0 };
+      const checkoutSupported = !!def?.supported;
+      return {
+        channel, enabled, configured: missing.length === 0, missing,
+        checkout_supported: checkoutSupported,
+        // ready = 总开关 + 渠道启用 + 必填齐全 + 结算接通（与收银台 gate 同口径）
+        ready: paymentEnabled && enabled && missing.length === 0 && checkoutSupported,
+      };
     });
     return {
       channels,
       ready_count: channels.filter((c) => c.ready).length,
-      mock_enabled: getBool('payment.mock_enabled'),
+      payment_enabled: paymentEnabled,
+      mock_enabled: general?.payment_mock_enabled
+        ?? (process.env.NODE_ENV !== 'production' && getBool('payment_mock_enabled')),
+      mock_warning: general?.payment_mock_warning ?? null,
+      summary: general?.summary
+        ?? `真实：${paymentEnabled ? '开' : '关'} · 模拟：${process.env.NODE_ENV !== 'production' && getBool('payment_mock_enabled') ? '开' : '关'}`,
     };
   }
 
@@ -1824,6 +1856,17 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
       closed_at: o.closed_at ?? null,
       expires_at: o.expires_at ?? null,
       fulfilled_at: o.fulfilled_at ?? null,
+      refund_request: (() => {
+        if (o.status !== 'refunding') return null;
+        try {
+          const r = this.db.get(
+            `SELECT id,amount_fen,reason,status,requested_at FROM payment_refund_requests
+             WHERE order_id=? AND status='pending' ORDER BY requested_at DESC LIMIT 1`,
+            o.id,
+          );
+          return r ?? null;
+        } catch { return null; }
+      })(),
     };
   }
 
@@ -1896,9 +1939,22 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
     const result = await this.billing.adminRefundOrder(id, {
       amount_fen: amountFen,
       reason: body.reason ?? '',
-    });
+    }, admin.username);
     this.audit(admin, 'orders:refund', id, {
       refund_no: result.refund_no, refund_fen: result.refund_fen,
+      status: result.status, reason: body.reason ?? '',
+      refund_request_id: result.refund_request_id ?? null,
+      mode: result.direct ? 'admin_direct' : 'review_approved',
+    });
+    return { ok: true, ...result };
+  }
+
+  /** 驳回待审退款申请（订单恢复申请前状态），审计留痕 */
+  rejectRefundOrder(admin: AdminInfo, id: string, body: any = {}) {
+    if (!this.billing) throw new BadRequestException('订单组件未就绪');
+    const result = this.billing.adminRejectRefund(id, { reason: body.reason ?? '' }, admin.username);
+    this.audit(admin, 'orders:refund-reject', id, {
+      refund_request_id: result.refund_request_id, refund_fen: result.refund_fen,
       status: result.status, reason: body.reason ?? '',
     });
     return { ok: true, ...result };
@@ -2787,13 +2843,33 @@ export class AdminConsoleService implements OnModuleInit, OnModuleDestroy {
         return false;
       }
     };
+    const general = (() => {
+      try { return this.paymentChannels?.generalSettings(); } catch { return undefined; }
+    })();
+    const mockWarning = general?.payment_mock_warning ?? null;
     if (channel === 'mock') {
-      const enabled = getBool('payment.mock_enabled');
+      const enabled = general?.payment_mock_enabled
+        ?? (process.env.NODE_ENV !== 'production' && getBool('payment_mock_enabled'));
       checks.push({
-        key: 'payment.mock_enabled', label: '模拟支付开关', ok: enabled,
-        detail: enabled ? '已开启（仅开发联调，生产必须关闭）' : '未开启',
+        key: 'payment_mock_enabled', label: '模拟支付（仅开发联调）',
+        ok: enabled && !mockWarning,
+        detail: mockWarning
+          ?? (enabled ? '已开启（开发模拟，不产生真实扣款、不计邀请分佣）' : '未开启'),
       });
     } else {
+      const paymentEnabled = general?.payment_enabled ?? getBool('payment_enabled');
+      checks.push({
+        key: 'payment_enabled', label: '启用真实支付', ok: paymentEnabled,
+        detail: paymentEnabled
+          ? '真实支付总开关已开启'
+          : '真实支付总开关已关闭：真实渠道不可新下单（已支付履约/退款不受影响）',
+      });
+      if (mockWarning) {
+        checks.push({
+          key: 'payment_mock_enabled', label: '模拟支付（仅开发联调）', ok: false,
+          detail: mockWarning,
+        });
+      }
       const state = this.paymentChannels?.getChannel(channel) ?? null;
       checks.push({
         key: `channels.${channel}`, label: '渠道配置行', ok: !!state,

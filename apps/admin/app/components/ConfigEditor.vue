@@ -54,6 +54,10 @@ async function save(item: ConfigItem) {
   } else if (item.type === 'number') {
     value = Number(drafts[item.key])
     if (Number.isNaN(value as number)) { toast.error(`「${item.label}」须填写数字`); return }
+    if ((item.min != null || item.max != null)
+      && (!Number.isInteger(value as number) || (value as number) < (item.min ?? -Infinity) || (value as number) > (item.max ?? Infinity))) {
+      toast.error(`「${item.label}」须为 ${item.min ?? ''}–${item.max ?? ''} 的整数`); return
+    }
   } else if (item.type === 'json') {
     try { value = JSON.parse(drafts[item.key] || '{}') } catch { toast.error(`「${item.label}」不是合法 JSON`); return }
   } else {
@@ -90,6 +94,10 @@ function batchValue(item: ConfigItem): { ok: boolean; value?: unknown } {
   if (item.type === 'number') {
     const value = Number(drafts[item.key])
     if (Number.isNaN(value)) { toast.error(`「${item.label}」须填写数字`); return { ok: false } }
+    if ((item.min != null || item.max != null)
+      && (!Number.isInteger(value) || value < (item.min ?? -Infinity) || value > (item.max ?? Infinity))) {
+      toast.error(`「${item.label}」须为 ${item.min ?? ''}–${item.max ?? ''} 的整数`); return { ok: false }
+    }
     return { ok: true, value }
   }
   if (item.type === 'json') {
@@ -153,7 +161,7 @@ async function openVersions(item: ConfigItem) {
 async function rollback(v: Row) {
   if (!versionsTarget.value) return
   const reason = await confirm({
-    title: `回滚 ${versionsTarget.value.key} 到 v${v.version}？`,
+    title: `回滚「${versionsTarget.value.label}」到 v${v.version}？`,
     desc: '以该版本的值生成一个新版本，不改历史记录。',
     confirmText: '确认回滚',
     requireReason: true,
@@ -208,6 +216,7 @@ async function rollback(v: Row) {
           {{ item.key }}<span v-if="item.env_name" class="text-muted-foreground/70"> · env {{ item.env_name }} 回落</span>
         </p>
         <p v-if="item.desc" class="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">{{ item.desc }}</p>
+        <p v-if="item.warning" class="mt-0.5 text-[12px] leading-relaxed text-destructive">{{ item.warning }}</p>
         <p v-if="!batch && item.updated_at" class="mt-1 text-[11px] text-muted-foreground">
           v{{ item.version ?? 0 }} · {{ item.updated_by ?? '' }} · {{ fmtDate(item.updated_at) }}
         </p>
@@ -230,6 +239,8 @@ async function rollback(v: Row) {
           v-else
           v-model="drafts[item.key]"
           :type="item.type === 'number' ? 'number' : item.secret && !batch ? 'password' : 'text'"
+          :min="item.min ?? undefined"
+          :max="item.max ?? undefined"
           :placeholder="item.secret ? (batch ? (item.configured ? '已配置，留空不改' : '未配置') : (item.configured ? `已配置（${item.value}），填入新值覆盖，留空不改` : '尚未配置，填入后加密保存')) : ''"
           autocomplete="off"
         />
@@ -246,7 +257,7 @@ async function rollback(v: Row) {
     </div>
     </div>
 
-    <Dialog v-model:open="versionsOpen" :title="`版本历史 · ${versionsTarget?.label ?? ''}`" :desc="versionsTarget?.key" class="max-w-xl">
+    <Dialog v-model:open="versionsOpen" :title="`版本历史 · ${versionsTarget?.label ?? ''}`" :desc="batch ? undefined : versionsTarget?.key" class="max-w-xl">
       <p v-if="versionsLoading" class="text-sm text-muted-foreground">加载中…</p>
       <div v-else-if="!versions.length" class="py-6 text-center text-sm text-muted-foreground">暂无变更记录</div>
       <Table v-else>

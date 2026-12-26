@@ -33,6 +33,14 @@ export interface ConfigSchemaItem {
   env?: string;
   /** 改了需重启进程才生效（构造期/启动期读取）；后台明示，不承诺热生效 */
   restartRequired?: boolean;
+  /**
+   * 旧键（双读兼容）：canonical DB > 旧 DB > env > 默认；写入/展示/导出只出 canonical，
+   * 旧键仅入站兼容（支付通用项由 payment.* 点分键迁全下划线 canonical）。
+   */
+  legacyKey?: string;
+  /** 数值范围（写入校验拒绝越界，存量越界读时钳制）；同时要求整数 */
+  min?: number;
+  max?: number;
 }
 
 /** 组件中文名，供后台分组标题；未登记的组件回落显示 component 本身 */
@@ -66,7 +74,8 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   // ---- 微信/支付宝渠道参数：已迁专用表 payment_channel_configs 维护 ----
   // 下列 payment.wechat.* / payment.alipay.* schema 保留作字段白名单/元数据
   // 与双读回落（过渡一版）；保存入口改写专用表，旧键不再写入。
-  // 支付通用（payment.*）非渠道属性，继续在配置中心维护。
+  // 支付通用（payment_enabled 等全下划线 canonical）非渠道属性，继续在配置中心维护；
+  // 旧 payment.order_timeout_minutes / payment.refund_requires_review / payment.mock_enabled 双读兼容。
   // ---- 微信支付 ----
   { key: 'payment.wechat.enabled', component: 'payment.wechat', label: '启用微信支付', desc: '关闭后下单页不展示微信支付渠道', type: 'boolean', defaultValue: false },
   { key: 'payment.wechat.app_id', component: 'payment.wechat', label: 'App ID', desc: '微信开放平台 / 公众号 / 小程序的 App ID，须与商户号绑定', type: 'string', defaultValue: '', required: true },
@@ -87,10 +96,11 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'payment.alipay.return_url', component: 'payment.alipay', label: '同步返回', desc: '支付完成后浏览器跳回的页面地址', type: 'string', defaultValue: '' },
   { key: 'payment.alipay.sandbox', component: 'payment.alipay', label: '沙箱模式', desc: '开启后走支付宝沙箱网关，仅联调使用', type: 'boolean', defaultValue: false },
 
-  // ---- 支付通用 ----
-  { key: 'payment.order_timeout_minutes', component: 'payment', label: '订单超时（分钟）', desc: '未支付订单自动关闭的时长', type: 'number', defaultValue: 30 },
-  { key: 'payment.refund_requires_review', component: 'payment', label: '退款需审核', desc: '开启后退款申请需管理员审核才执行', type: 'boolean', defaultValue: true },
-  { key: 'payment.mock_enabled', component: 'payment', label: '模拟支付', desc: '开发模拟支付开关：开启后下单可走假支付直接成功，生产必须关闭（env PAYMENT_MOCK=1 回落）', type: 'boolean', defaultValue: false, env: 'PAYMENT_MOCK' },
+  // ---- 支付通用（canonical 全下划线；旧 payment.* 点分键双读兼容、写入只写 canonical） ----
+  { key: 'payment_enabled', component: 'payment', label: '启用真实支付', desc: '真实支付总开关：关闭后真实渠道不可新下单（渠道启用与商户参数仍须齐全、结算方式仍须接通）；已支付订单的履约与退款执行不受影响。首次升级按现有渠道是否可下单自动回填', type: 'boolean', defaultValue: false },
+  { key: 'payment_mock_enabled', component: 'payment', label: '模拟支付（仅开发联调）', desc: '开启后收银台展示「模拟支付（开发模拟）」渠道，下单走假支付直接成功且不计邀请分佣；不依赖真实支付总开关。生产环境强制关闭、忽略环境变量回落，开启保存会被拒绝', type: 'boolean', defaultValue: false, env: 'PAYMENT_MOCK', legacyKey: 'payment.mock_enabled' },
+  { key: 'payment_order_timeout_minutes', component: 'payment', label: '订单超时（分钟）', desc: '未支付订单自动关闭的时长（5–1440 分钟）', type: 'number', defaultValue: 30, min: 5, max: 1440, legacyKey: 'payment.order_timeout_minutes' },
+  { key: 'payment_refund_requires_review', component: 'payment', label: '退款需审核', desc: '开启后用户退款申请先进入待审，管理员确认后才执行；关闭后用户申请直接执行。管理员直退不受此开关限制，但记审计', type: 'boolean', defaultValue: true, legacyKey: 'payment.refund_requires_review' },
 
   // ---- 邀请分佣 ----
   { key: 'referral.first_rate', component: 'referral', label: '首单分佣比例', desc: '被邀请人首单实付金额的分佣比例（0~1）', type: 'number', defaultValue: 0.2 },
@@ -222,6 +232,16 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
 export const CONFIG_SCHEMA_MAP: Map<string, ConfigSchemaItem> = new Map(
   CONFIG_SCHEMAS.map((item) => [item.key, item]),
 );
+
+/** 旧键 → canonical 键（双读/入站兼容用；展示、写入、导出只出 canonical） */
+export const CONFIG_LEGACY_KEY_MAP: Map<string, string> = new Map(
+  CONFIG_SCHEMAS.filter((item) => item.legacyKey).map((item) => [item.legacyKey!, item.key]),
+);
+
+/** 任意入站键归一到 canonical（旧键映射，canonical/未知键原样） */
+export function canonicalConfigSchemaKey(key: string): string {
+  return CONFIG_LEGACY_KEY_MAP.get(key) ?? key;
+}
 
 /**
  * 引导项（bootstrap）：启动必需、只能放 .env / 进程环境，不进配置中心编辑。
