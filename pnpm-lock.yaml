@@ -56,6 +56,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@meta/payment-client':
+        specifier: workspace:*
+        version: link:../../packages/payment-client
       '@nestjs/common':
         specifier: ^11.0.0
         version: 11.2.12(class-transformer@0.5.1)(class-validator@0.14.4)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@10.2.2)
@@ -117,6 +120,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@meta/payment-client':
+        specifier: workspace:*
+        version: link:../../packages/payment-client
       '@visactor/vchart':
         specifier: ^2.2.2
         version: 2.2.2
@@ -156,6 +162,15 @@ importers:
         version: 4.3.5
 
   packages/meta-payment-core:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.7
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  packages/payment-client:
     devDependencies:
       '@types/node':
         specifier: ^22.10.0

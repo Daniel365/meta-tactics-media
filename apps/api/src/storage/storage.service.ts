@@ -127,7 +127,15 @@ CREATE TABLE IF NOT EXISTS orders (
   workspace_id TEXT,
   closed_at TEXT,
   expires_at TEXT,
-  fulfilled_at TEXT
+  fulfilled_at TEXT,
+  app_code TEXT DEFAULT 'metadream',
+  intent_type TEXT DEFAULT 'product_sku',
+  entry_source TEXT DEFAULT 'unknown',
+  acquisition_source TEXT DEFAULT 'unknown',
+  checkout_kind TEXT,
+  presentation TEXT,
+  payment_no TEXT,
+  snapshot_version INTEGER DEFAULT 2
 );
 CREATE INDEX IF NOT EXISTS idx_orders_user_status ON orders(user_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC);
@@ -1389,6 +1397,14 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         closed_at: 'TEXT',
         expires_at: 'TEXT',
         fulfilled_at: 'TEXT',
+        app_code: "TEXT DEFAULT 'metadream'",
+        intent_type: "TEXT DEFAULT 'product_sku'",
+        entry_source: "TEXT DEFAULT 'unknown'",
+        acquisition_source: "TEXT DEFAULT 'unknown'",
+        checkout_kind: 'TEXT',
+        presentation: 'TEXT',
+        payment_no: 'TEXT',
+        snapshot_version: 'INTEGER DEFAULT 2',
       });
       addCols('balances', {
         frozen_credits: 'INTEGER DEFAULT 0',

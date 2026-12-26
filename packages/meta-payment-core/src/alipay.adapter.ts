@@ -296,7 +296,9 @@ export class AlipayAdapter implements ChannelAdapter {
           out_trade_no: input.orderNo,
           total_amount: totalAmount,
           subject: String(input.subject ?? '').slice(0, 120),
-          ...(input.description ? { body: String(input.description).slice(0, 120) } : {}),
+          body: String(input.subject ?? '').slice(0, 120),
+          // 契约 1.2：透传 passback_params 只放 payment_no（即商户订单号）
+          passback_params: encodeURIComponent(String(input.orderNo)),
         },
         { notify_url: c.notifyUrl },
       );
@@ -313,7 +315,8 @@ export class AlipayAdapter implements ChannelAdapter {
         product_code: 'FAST_INSTANT_TRADE_PAY',
         total_amount: totalAmount,
         subject: String(input.subject ?? '').slice(0, 120),
-        ...(input.description ? { body: String(input.description).slice(0, 120) } : {}),
+        body: String(input.subject ?? '').slice(0, 120),
+        passback_params: encodeURIComponent(String(input.orderNo)),
       },
       {
         notify_url: c.notifyUrl,

@@ -10,6 +10,8 @@
  * 商户参数加密存储（config_encrypted，宿主配置中心 AES-256-GCM 口径），明文不落此表。
  *
  * DDL 为 SQLite 方言（现三项目均 SQLite），全部 IF NOT EXISTS 可重复执行。
+ * 2026-12-26 契约 1.2 追加 pay_ledger_entries（只追加流水）与
+ * checkout_entry_contexts（entry_token 只存哈希）；存量表加列走宿主加法迁移。
  */
 
 export const PAY_TABLE_DDL: readonly string[] = [
@@ -84,6 +86,66 @@ export const PAY_TABLE_DDL: readonly string[] = [
      ON pay_events (biz_order_no, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_pay_events_outbox
      ON pay_events (direction, delivery_status, next_retry_at)`,
+  // 只追加流水账本：状态变更与流水同事务；写错用 reversal 冲正，不改行不删行。
+  // mock 流水照常记录供验收，收入统计默认排除（channel='mock'）。
+  `CREATE TABLE IF NOT EXISTS pay_ledger_entries (
+    ledger_entry_id TEXT PRIMARY KEY,
+    app_code        TEXT NOT NULL,
+    biz_order_no    TEXT NOT NULL,
+    payment_no      TEXT NOT NULL,
+    refund_no       TEXT,
+    entry_type      TEXT NOT NULL,
+    direction       TEXT NOT NULL DEFAULT 'none',
+    amount_fen      INTEGER NOT NULL DEFAULT 0,
+    fee_amount_fen  INTEGER,
+    currency        TEXT NOT NULL DEFAULT 'CNY',
+    channel         TEXT NOT NULL,
+    checkout_kind   TEXT,
+    presentation    TEXT,
+    channel_trade_no TEXT,
+    status_before   TEXT,
+    status_after    TEXT,
+    source          TEXT NOT NULL DEFAULT 'system',
+    request_id      TEXT,
+    operator        TEXT,
+    occurred_at     TEXT NOT NULL,
+    recorded_at     TEXT NOT NULL,
+    remark          TEXT,
+    reversal_of     TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_pay_ledger_app_time
+     ON pay_ledger_entries (app_code, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_pay_ledger_payment
+     ON pay_ledger_entries (payment_no)`,
+  `CREATE INDEX IF NOT EXISTS idx_pay_ledger_biz
+     ON pay_ledger_entries (biz_order_no)`,
+  `CREATE INDEX IF NOT EXISTS idx_pay_ledger_channel_trade
+     ON pay_ledger_entries (channel, channel_trade_no)`,
+  `CREATE INDEX IF NOT EXISTS idx_pay_ledger_type_time
+     ON pay_ledger_entries (entry_type, occurred_at)`,
+  // 同一支付事实只记一笔 payment_paid：回调重复/查单竞态靠唯一约束挡重复入账
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_pay_ledger_paid_once
+     ON pay_ledger_entries (payment_no)
+     WHERE entry_type = 'payment_paid'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_pay_ledger_refund_once
+     ON pay_ledger_entries (refund_no)
+     WHERE entry_type = 'refund_succeeded' AND refund_no IS NOT NULL`,
+  // entry_token 服务端签发、只存哈希；订单只快照派生后的 entry_source
+  `CREATE TABLE IF NOT EXISTS checkout_entry_contexts (
+    token_hash   TEXT PRIMARY KEY,
+    app_code     TEXT NOT NULL,
+    entry_source TEXT NOT NULL,
+    intent_type  TEXT NOT NULL,
+    subject_type TEXT NOT NULL,
+    subject_id   TEXT NOT NULL,
+    user_id      TEXT,
+    guest_id     TEXT,
+    session_id_hash TEXT,
+    expires_at   TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_checkout_entry_expires
+     ON checkout_entry_contexts (expires_at)`,
   `CREATE TABLE IF NOT EXISTS pay_reconciliations (
     id          TEXT PRIMARY KEY,
     app_code    TEXT NOT NULL,
@@ -108,4 +170,6 @@ export const PAY_TABLE_NAMES = [
   'pay_refunds',
   'pay_events',
   'pay_reconciliations',
+  'pay_ledger_entries',
+  'checkout_entry_contexts',
 ] as const;

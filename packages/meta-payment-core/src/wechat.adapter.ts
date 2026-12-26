@@ -289,7 +289,8 @@ export class WechatAdapter implements ChannelAdapter {
       description: String(input.subject ?? '').slice(0, 120),
       out_trade_no: input.orderNo,
       notify_url: c.notifyUrl,
-      ...(input.description ? { attach: String(input.description).slice(0, 120) } : {}),
+      // 契约 1.2：透传 attach 只放 payment_no（即商户订单号），不放商品/来源信息
+      attach: String(input.orderNo).slice(0, 120),
       amount: { total: input.amountFen, currency: 'CNY' },
     });
     if (!res?.code_url) {

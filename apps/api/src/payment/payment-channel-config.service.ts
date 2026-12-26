@@ -801,12 +801,13 @@ export class PaymentChannelConfigService implements OnModuleInit {
     const paymentEnabled = !!this.config.getBool('payment_enabled');
     const mockEnabled = process.env.NODE_ENV !== 'production' && !!mockSnap.value;
     return {
+      cashier_enabled: this.config.getBool('cashier_enabled', true),
       payment_enabled: paymentEnabled,
       payment_mock_enabled: mockEnabled,
       payment_mock_warning: mockSnap.warning ?? null,
       payment_order_timeout_minutes: this.config.getNumber('payment_order_timeout_minutes'),
       payment_refund_requires_review: !!this.config.getBool('payment_refund_requires_review'),
-      summary: `真实：${paymentEnabled ? '开' : '关'} · 模拟：${mockEnabled ? '开' : '关'}`,
+      summary: `收银台：${this.config.getBool('cashier_enabled', true) ? '开' : '关'} · 真实：${paymentEnabled ? '开' : '关'} · 模拟：${mockEnabled ? '开' : '关'}`,
     };
   }
 

@@ -13,6 +13,10 @@ import {
   RefundInput,
   WechatAdapter,
   bizOrderNoAppCode,
+  evaluateMockGate,
+  evaluateRealChannelGate,
+  isProductionEnv,
+  normalizeCashierCheckout,
   sanitizePayload,
 } from 'meta-payment-core';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
@@ -86,6 +90,74 @@ export class PaymentService {
     this.core = new MetaPaymentCore({
       adapters: { wechat: this.wechat, alipay: this.alipay },
     });
+  }
+
+  /** 统一收银台入口总开关（契约 1.2，默认开；关掉只挡 quote/confirm 新单） */
+  cashierEnabled(): boolean {
+    try {
+      return this.config.getBool('cashier_enabled', true);
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * 契约 1.2 渠道清单：配置了但未开通的真实渠道也下发并明示原因，
+   * 模拟支付仅非生产+开关开时下发且排最后，生产环境永不下发 mock。
+   */
+  checkoutChannels(): any[] {
+    this.ensureTable();
+    const states = this.channelConfigs.listChannels();
+    const defs = [
+      { channel: 'wechat', label: '微信支付', sort: 10, adapter: this.wechat },
+      { channel: 'alipay', label: '支付宝', sort: 20, adapter: this.alipay },
+    ] as const;
+    const options: any[] = [];
+    for (const def of defs) {
+      const state = states.find((s: any) => s.row.channel_type === def.channel);
+      const info = this.checkoutInfo(def.channel);
+      const normalized = normalizeCashierCheckout(def.channel, info.checkout_kind);
+      const presentation =
+        normalized.presentation ?? (def.channel === 'wechat' ? 'qr_code' : 'redirect');
+      const gate = evaluateRealChannelGate({
+        cashier_enabled: this.cashierEnabled(),
+        payment_enabled: this.realPaymentEnabled(),
+        channel_enabled: state ? state.row.status === 1 : false,
+        merchant_configured: def.adapter.isConfigured(),
+        checkout_supported: Boolean(normalized.presentation && info.checkout_supported),
+        block_reason: this.realChannelBlockReason(def.channel),
+      });
+      options.push({
+        channel: def.channel,
+        label: state?.row.name || def.label,
+        icon: def.channel,
+        checkout_kind: normalized.checkout_kind,
+        presentation,
+        checkout_label: presentation === 'qr_code' ? '扫码付款' : '跳转付款',
+        available: gate.available,
+        unavailable_reason: gate.unavailable_reason,
+        sort: state?.row.sort_order ?? def.sort,
+      });
+    }
+    const mockGate = evaluateMockGate({
+      cashier_enabled: this.cashierEnabled(),
+      payment_mock_enabled: this.mockEnabled(),
+      is_production: isProductionEnv(process.env.NODE_ENV),
+    });
+    if (mockGate.available) {
+      options.push({
+        channel: 'mock',
+        label: '模拟支付',
+        icon: 'mock',
+        checkout_kind: 'mock',
+        presentation: 'mock',
+        checkout_label: '模拟确认',
+        available: true,
+        unavailable_reason: null,
+        sort: 90,
+      });
+    }
+    return options.sort((a, b) => a.sort - b.sort);
   }
 
   /** 真实支付总开关（首次回填在渠道配置服务 ensure 时完成） */

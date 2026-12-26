@@ -97,6 +97,7 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'payment.alipay.sandbox', component: 'payment.alipay', label: '沙箱模式', desc: '开启后走支付宝沙箱网关，仅联调使用', type: 'boolean', defaultValue: false },
 
   // ---- 支付通用（canonical 全下划线；旧 payment.* 点分键双读兼容、写入只写 canonical） ----
+  { key: 'cashier_enabled', component: 'payment', label: '启用统一收银台', desc: '三项目统一收银台入口总开关（契约 1.2）：关闭后 quote/confirm 拒绝新单，已建订单的查单、关单、回调与退款不受影响。默认开启，真实收款仍由「启用真实支付」与渠道配置决定', type: 'boolean', defaultValue: true },
   { key: 'payment_enabled', component: 'payment', label: '启用真实支付', desc: '真实支付总开关：关闭后真实渠道不可新下单（渠道启用与商户参数仍须齐全、结算方式仍须接通）；已支付订单的履约与退款执行不受影响。首次升级按现有渠道是否可下单自动回填', type: 'boolean', defaultValue: false },
   { key: 'payment_mock_enabled', component: 'payment', label: '模拟支付（仅开发联调）', desc: '开启后收银台展示「模拟支付（开发模拟）」渠道，下单走假支付直接成功且不计邀请分佣；不依赖真实支付总开关。生产环境强制关闭、忽略环境变量回落，开启保存会被拒绝', type: 'boolean', defaultValue: false, env: 'PAYMENT_MOCK', legacyKey: 'payment.mock_enabled' },
   { key: 'payment_order_timeout_minutes', component: 'payment', label: '订单超时（分钟）', desc: '未支付订单自动关闭的时长（5–1440 分钟）', type: 'number', defaultValue: 30, min: 5, max: 1440, legacyKey: 'payment.order_timeout_minutes' },

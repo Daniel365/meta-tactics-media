@@ -22,22 +22,36 @@
         <table class="w-full min-w-[640px] text-[12.5px]">
           <thead class="text-left text-[11px] uppercase tracking-wider text-muted">
             <tr class="border-b border-border">
-              <th class="py-2">订单号</th><th>来源</th><th>金额</th><th>到账积分</th><th>状态</th><th>时间</th>
+              <th class="py-2">订单号</th><th>来源</th><th>金额</th><th>到账积分</th><th>状态</th><th>时间</th><th>操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-if="showSkeleton"><td colspan="6" class="py-2"><SkeletonTable :rows="6" :cols="6" /></td></tr>
+            <tr v-if="showSkeleton"><td colspan="7" class="py-2"><SkeletonTable :rows="6" :cols="7" /></td></tr>
             <template v-else>
               <tr v-for="o in filteredOrders" :key="o.id ?? o.order_no" class="border-b border-border/60">
                 <td class="py-2 font-mono text-[11.5px]">{{ o.order_no ?? '—' }}</td>
                 <td>{{ sourceLabel(o.source) }}</td>
                 <td>{{ yuan(o.amount ?? 0) }}</td>
                 <td>{{ o.credits ?? '—' }}</td>
-                <td><Badge :tone="badgeTone(o.status)">{{ statusLabel(o.status) }}</Badge></td>
+                <td>
+                  <span class="flex items-center gap-1.5">
+                    <Badge :tone="badgeTone(o.status)">{{ statusLabel(o.status) }}</Badge>
+                    <Badge v-if="o.is_mock || o.channel === 'mock'" tone="outline">模拟</Badge>
+                  </span>
+                </td>
                 <td class="whitespace-nowrap">{{ (o.created_at ?? '').slice(0, 16).replace('T', ' ') }}</td>
+                <td>
+                  <PayButton
+                    v-if="o.status === 'pending'"
+                    size="sm"
+                    label="继续支付"
+                    :intent="{ intent_type: 'resume_order', biz_order_no: o.biz_order_no ?? o.order_no }"
+                    @paid="load"
+                  />
+                </td>
               </tr>
               <tr v-if="!filteredOrders.length">
-                <td colspan="6" class="py-8">
+                <td colspan="7" class="py-8">
                   <Empty
                     mark="单"
                     :title="needLogin ? '登录后查看订单' : status ? '当前筛选下没有订单' : '暂无订单'"
@@ -74,6 +88,9 @@ const statusOptions = [
   { value: 'pending', label: '待支付' },
   { value: 'paid', label: '已支付' },
   { value: 'closed', label: '已关闭' },
+  { value: 'expired', label: '已过期' },
+  { value: 'refunding', label: '退款中' },
+  { value: 'partial_refunded', label: '部分退款' },
   { value: 'failed', label: '支付失败' },
   { value: 'refunded', label: '已退款' },
   { value: 'cancelled', label: '已取消' },

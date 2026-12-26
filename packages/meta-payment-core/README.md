@@ -13,7 +13,8 @@
   （键名 `payment.wechat.*` / `payment.alipay.*`，宿主后台配置中心维护，
   密钥加密脱敏、不进聊天/env），日志可注入。
 - 各项目独立商户主体/独立商户号与 AppID，渠道实例按 `app_code` 隔离。
-- 未配置渠道不展示、不假下单；mock 是宿主开发开关，不进内核，生产默认关。
+- 未配置渠道明示不可用原因、不假下单；mock 无真实适配器，gate 口径在内核
+  （`cashier-kernel`：非生产 + `payment_mock_enabled`，生产强制关、不计收入/不分佣）。
 - 履约只认验签回调/查单的 `payment.paid` 事件，不认支付成功页跳转；
   事件金额必须与订单快照核对后才履约（`assertEventAmountMatches`）。
 
@@ -25,10 +26,21 @@
 - 金额一律整数分 `amountFen`；幂等键 `biz_order_no:channel:attempt`；
   `payment_no` 由内核生成，与业务订单一对多。
 - 事件 `payment.paid / payment.refunded / payment.closed`，投递头
-  `X-Meta-Pay-Signature: HMAC-SHA256(secret, timestamp + '.' + body)`（hex），
-  另带 `X-Meta-Pay-Timestamp`，验签含 5 分钟时间窗防重放。
-- pay_ 表：`pay_channels / pay_payments / pay_refunds / pay_events / pay_reconciliations`
+  `X-Meta-Pay-Signature: sha256=<HMAC-SHA256(secret, timestamp + '.' + body) hex>`
+  （契约 1.2；验签兼容一版裸 hex），另带 `X-Meta-Pay-Timestamp`，5 分钟时间窗防重放。
+- pay_ 表：`pay_channels / pay_payments / pay_refunds / pay_events / pay_reconciliations /
+  pay_ledger_entries / checkout_entry_contexts`
   （`PAY_SCHEMA_SQL`，SQLite 方言，IF NOT EXISTS 幂等；过渡期落首个开通项目库，抽服务整表迁移）。
+
+## 统一收银台契约 1.2（src/cashier-kernel.ts）
+
+最小可测纯函数层，三项目同口径：模拟支付 gate、真实渠道可用性判定、
+旧结算方式 → `checkout_kind`/`presentation` 归一、entry_token 生成/哈希/派生
+`entry_source`（校验失败记 `unknown` 不阻断支付）、`pay_ledger_entries` 流水口径
+（只追加、mock 不计收入、reversal 须指向原流水）、`payment.*` 事件 v1.2
+全下划线 payload 与历史驼峰归一化、渠道透传核对（attach/passback_params
+只放 `payment_no`）。前端类型/状态机/错误码在 `@meta/payment-client`，
+宿主适配器实现 quote/confirm/get_order/close_order 四接口。
 
 ## 接入（宿主项目）
 

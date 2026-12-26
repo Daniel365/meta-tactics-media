@@ -17,6 +17,8 @@ import {
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
 import { ReferralService } from '../referral/referral.service';
 import { PaymentService } from '../payment/payment.service';
+import { CheckoutEntryService } from '../payment/checkout-entry.service';
+import { buildLedgerEntry } from 'meta-payment-core';
 import { DomainEventsService } from '../common/domain-events';
 import { randomUUID, randomBytes } from 'node:crypto';
 
@@ -40,6 +42,7 @@ export type OrderStatus =
   | 'refunded'
   | 'partial_refunded'
   | 'closed'
+  | 'expired'
   | 'failed';
 
 /**
@@ -64,6 +67,7 @@ export class BillingService implements OnModuleInit {
     @Optional() private readonly referral?: ReferralService,
     @Optional() private readonly payment?: PaymentService,
     @Optional() private readonly events?: DomainEventsService,
+    @Optional() private readonly checkoutEntry?: CheckoutEntryService,
   ) {}
 
   onModuleInit() {
@@ -220,6 +224,15 @@ export class BillingService implements OnModuleInit {
         description: p.description || '',
         original_amount: p.original_amount_fen || null,
         credit_perks: p.kind === 'credits' ? creditPerks : [],
+        // 契约 1.2：服务端在渲染可购买目录时签发 entry_token，
+        // 前端只透传令牌，entry_source 由后端 quote 时派生（伪造记 unknown 不阻断）
+        checkout_entry: this.checkoutEntry?.issue({
+          entry_source: p.kind === 'membership' ? 'billing_membership' : 'billing_points',
+          intent_type: 'product_sku',
+          subject_type: 'sku',
+          subject_id: p.sku,
+          user_id: userId,
+        }) ?? null,
       }));
     const ledger = this.ledger(userId, undefined, workspaceId).slice(0, 50);
     const channels = this.payment?.availableChannels() ?? (this.mockPaymentEnabled() ? [{ channel: 'mock', label: '模拟支付（开发模拟）' }] : []);
@@ -259,6 +272,7 @@ export class BillingService implements OnModuleInit {
       payment_channels: channels,
       payment_enabled: this.realPaymentEnabled(),
       mock_payment: this.mockPaymentEnabled(),
+      cashier_enabled: this.payment?.cashierEnabled() ?? true,
       payment_ready: channels.length > 0,
     };
   }
@@ -582,6 +596,12 @@ export class BillingService implements OnModuleInit {
       credits: product.credits,
       days: product.days,
       idempotency_key: idem || undefined,
+      // 契约 1.2 快照（snapshot_version=2，全下划线）；checkout confirm 时补 entry_source
+      snapshot_version: 2,
+      app_code: 'metadream',
+      intent_type: 'product_sku',
+      entry_source: 'unknown',
+      acquisition_source: 'unknown',
     };
     this.db.run(
       `INSERT INTO orders
@@ -635,6 +655,15 @@ export class BillingService implements OnModuleInit {
       status: o.status as OrderStatus,
       channel: o.channel ?? null,
       channel_trade_no: o.channel_trade_no ?? null,
+      biz_order_no: o.order_no ?? o.id,
+      intent_type: o.intent_type ?? 'product_sku',
+      entry_source: o.entry_source ?? 'unknown',
+      acquisition_source: o.acquisition_source ?? 'unknown',
+      checkout_kind: o.checkout_kind ?? null,
+      presentation: o.presentation ?? null,
+      payment_no: o.payment_no ?? null,
+      is_mock: o.channel === 'mock',
+      fulfilled_at: o.fulfilled_at ?? null,
       created_at: o.created_at,
       paid_at: o.paid_at,
       closed_at: o.closed_at ?? null,
@@ -658,9 +687,10 @@ export class BillingService implements OnModuleInit {
   /** 超时关单（惰性执行：读订单/建单时扫，另可由定时任务调 expireStaleOrders() 全量） */
   expireStaleOrders(userId?: string) {
     try {
+      // 契约 1.2：超时未付是 expired（未扣款可重新下单），与显式取消 closed 区分
       const sql = userId
-        ? "UPDATE orders SET status='closed', closed_at=? WHERE user_id=? AND status='pending' AND expires_at IS NOT NULL AND expires_at <= ?"
-        : "UPDATE orders SET status='closed', closed_at=? WHERE status='pending' AND expires_at IS NOT NULL AND expires_at <= ?";
+        ? "UPDATE orders SET status='expired', closed_at=? WHERE user_id=? AND status='pending' AND expires_at IS NOT NULL AND expires_at <= ?"
+        : "UPDATE orders SET status='expired', closed_at=? WHERE status='pending' AND expires_at IS NOT NULL AND expires_at <= ?";
       if (userId) this.db.run(sql, now(), userId, now());
       else this.db.run(sql, now(), now());
     } catch {
@@ -682,9 +712,13 @@ export class BillingService implements OnModuleInit {
   async orderStatus(userId: string, id: string) {
     this.expireStaleOrders(userId);
     let order = this.ownedOrder(userId, id);
+    let channelSyncError: string | null = null;
     if (order.status === 'pending' && order.channel && order.channel !== 'mock' && this.payment) {
       try {
-        const q = await this.payment.adapterFor(order.channel).queryPayment(order.order_no ?? order.id);
+        // 契约 1.2：渠道商户订单号是 payment_no；存量订单无支付尝试时回落业务订单号
+        const attempt = this.latestPaymentAttempt(order.order_no ?? order.id);
+        const q = await this.payment.adapterFor(order.channel)
+          .queryPayment(attempt?.payment_no ?? order.payment_no ?? order.order_no ?? order.id);
         if (q.status === 'paid') {
           this.fulfillPaidOrder(order, q.paidFen ?? order.payable_fen ?? order.amount_fen, order.channel, q.tradeNo);
           order = this.ownedOrder(userId, id);
@@ -693,10 +727,91 @@ export class BillingService implements OnModuleInit {
           order = this.ownedOrder(userId, id);
         }
       } catch (e) {
+        channelSyncError = '渠道状态同步失败，请稍后刷新（请勿重复支付）';
         this.logger.warn(`query channel order failed: ${(e as Error).message}`);
       }
     }
-    return this.serializeOrder(order);
+    return { ...this.serializeOrder(order), channel_sync_error: channelSyncError };
+  }
+
+  private tableExists(name: string): boolean {
+    try {
+      return !!this.db.get(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name=?", name,
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private latestPaymentAttempt(bizOrderNo: string): any | null {
+    if (!this.tableExists('pay_payments')) return null;
+    try {
+      return this.db.get(
+        `SELECT * FROM pay_payments WHERE app_code='metadream' AND biz_order_no=?
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        bizOrderNo,
+      ) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 支付尝试落账：履约成功后把 pending 尝试置 paid 并写流水（mock 不计收入） */
+  private syncPaymentAttemptPaid(order: any, paidFen: number, channel: string, tradeNo?: string) {
+    const bizNo = order.order_no ?? order.id;
+    const attempt = this.latestPaymentAttempt(bizNo);
+    if (!attempt) return;
+    const ts = now();
+    try {
+      if (attempt.status === 'pending') {
+        this.db.run(
+          `UPDATE pay_payments SET status='paid', paid_amount_fen=?, channel_trade_no=?,
+             paid_at=?, updated_at=? WHERE payment_no=?`,
+          paidFen, tradeNo ?? attempt.channel_trade_no ?? null, ts, ts, attempt.payment_no,
+        );
+      }
+      if (this.tableExists('orders')) {
+        try {
+          this.db.run('UPDATE orders SET payment_no=? WHERE id=?', attempt.payment_no, order.id);
+        } catch { /* 老库无 payment_no 列时跳过 */ }
+      }
+      if (this.tableExists('pay_ledger_entries')) {
+        const entry = buildLedgerEntry({
+          ledger_entry_id: `LE${uid().slice(0, 24).toUpperCase()}`,
+          app_code: 'metadream',
+          biz_order_no: bizNo,
+          payment_no: attempt.payment_no,
+          entry_type: 'payment_paid',
+          amount_fen: paidFen,
+          channel: (attempt.channel ?? channel) as any,
+          checkout_kind: attempt.checkout_kind ?? '',
+          presentation: attempt.presentation ?? '',
+          channel_trade_no: tradeNo ?? null,
+          status_before: 'pending',
+          status_after: 'paid',
+          source: channel === 'mock' ? 'mock' : 'callback',
+          remark: channel === 'mock' ? '模拟支付履约（不计收入、不分佣）' : null,
+        });
+        this.db.run(
+          `INSERT INTO pay_ledger_entries
+             (ledger_entry_id,app_code,biz_order_no,payment_no,refund_no,entry_type,direction,
+              amount_fen,fee_amount_fen,currency,channel,checkout_kind,presentation,
+              channel_trade_no,status_before,status_after,source,request_id,operator,
+              occurred_at,recorded_at,remark,reversal_of)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          entry.ledger_entry_id, entry.app_code, entry.biz_order_no, entry.payment_no,
+          entry.refund_no, entry.entry_type, entry.direction, entry.amount_fen,
+          entry.fee_amount_fen, entry.currency, entry.channel, entry.checkout_kind,
+          entry.presentation, entry.channel_trade_no, entry.status_before,
+          entry.status_after, entry.source, entry.request_id, entry.operator,
+          entry.occurred_at, entry.recorded_at, entry.remark, entry.reversal_of,
+        );
+      }
+    } catch (e) {
+      // 流水唯一约束挡重复入账属预期；落账失败不回滚已完成的履约
+      this.logger.warn(`[payment] 支付尝试落账跳过：${(e as Error).message}`);
+    }
   }
 
   /**
@@ -708,6 +823,9 @@ export class BillingService implements OnModuleInit {
     userId: string,
     id: string,
     body: { channel?: string; payment_params?: { openid?: string } } = {},
+    // 仅服务端内部传入（checkout 适配器）：渠道商户订单号用 payment_no，
+    // 绝不接受前端 body 里的渠道订单号
+    internal: { channel_order_no?: string } = {},
   ) {
     this.expireStaleOrders(userId);
     const order = this.ownedOrder(userId, id);
@@ -742,11 +860,13 @@ export class BillingService implements OnModuleInit {
     // 渠道错误（如微信 NO_AUTH 产品未开通）透传人话并回 502，不再裸抛 500。
     let result;
     try {
+      const channelOrderNo = internal.channel_order_no ?? order.order_no ?? order.id;
       result = await this.payment.createPayment(channel, {
-        orderNo: order.order_no ?? order.id,
+        orderNo: channelOrderNo,
         amountFen: order.payable_fen ?? order.amount_fen,
         subject: snapshot.label ?? order.sku,
-        description: snapshot.label ?? order.sku,
+        // 透传只放 payment_no（适配器 attach/passback_params 同口径）
+        description: channelOrderNo,
       });
     } catch (e) {
       const message = (e as Error).message || '渠道下单失败';
@@ -778,7 +898,20 @@ export class BillingService implements OnModuleInit {
 
   /** 回调/查单入口：按订单号履约（金额核对在 fulfillPaidOrder 内） */
   fulfillByOrderNo(orderNo: string, paidFen: number, channel: string, tradeNo?: string) {
-    const order = this.db.get('SELECT * FROM orders WHERE order_no = ? OR id = ?', orderNo, orderNo);
+    let order = this.db.get('SELECT * FROM orders WHERE order_no = ? OR id = ?', orderNo, orderNo);
+    if (!order && this.tableExists('pay_payments')) {
+      // 契约 1.2：回调/查单带回的是 payment_no，反查业务订单履约
+      const attempt = this.db.get(
+        "SELECT biz_order_no FROM pay_payments WHERE app_code='metadream' AND payment_no=?",
+        orderNo,
+      );
+      if (attempt) {
+        order = this.db.get(
+          'SELECT * FROM orders WHERE order_no = ? OR id = ?',
+          attempt.biz_order_no, attempt.biz_order_no,
+        );
+      }
+    }
     if (!order) throw new NotFoundException('订单不存在');
     return this.fulfillPaidOrder(order, paidFen, channel, tradeNo);
   }
@@ -790,8 +923,8 @@ export class BillingService implements OnModuleInit {
    */
   fulfillPaidOrder(order: any, paidFen: number, channel: string, tradeNo?: string) {
     if (order.status === 'paid' && order.fulfilled_at) return { ok: true, already: true };
-    if (order.status === 'closed' || order.status === 'failed') {
-      throw new BadRequestException(`订单已${order.status === 'closed' ? '关单' : '失败'}，不能履约`);
+    if (order.status === 'closed' || order.status === 'expired' || order.status === 'failed') {
+      throw new BadRequestException(`订单已${order.status === 'closed' ? '关单' : order.status === 'expired' ? '过期' : '失败'}，不能履约`);
     }
     const payable = order.payable_fen ?? order.amount_fen;
     if (paidFen < payable) {
@@ -859,6 +992,7 @@ export class BillingService implements OnModuleInit {
         }
       }
     });
+    this.syncPaymentAttemptPaid(order, paidFen, channel, tradeNo);
     this.events?.emit('order.fulfilled', { orderId: order.id, orderNo: order.order_no, userId, channel, mock: channel === 'mock' });
     return { ok: true, credits: this.balance(userId).credits };
   }
@@ -1021,6 +1155,54 @@ export class BillingService implements OnModuleInit {
     };
   }
 
+  /** 退款流水落账：refund_succeeded 只追加，mock 退款同样不计收入口径 */
+  private syncRefundLedger(order: any, refundNo: string, refundFen: number, full: boolean) {
+    const bizNo = order.order_no ?? order.id;
+    const attempt = this.latestPaymentAttempt(bizNo);
+    if (!attempt || !this.tableExists('pay_ledger_entries')) return;
+    try {
+      if (full) {
+        this.db.run(
+          "UPDATE pay_payments SET status='refunded', updated_at=? WHERE payment_no=?",
+          now(), attempt.payment_no,
+        );
+      }
+      const entry = buildLedgerEntry({
+        ledger_entry_id: `LE${uid().slice(0, 24).toUpperCase()}`,
+        app_code: 'metadream',
+        biz_order_no: bizNo,
+        payment_no: attempt.payment_no,
+        refund_no: refundNo,
+        entry_type: 'refund_succeeded',
+        amount_fen: refundFen,
+        channel: attempt.channel as any,
+        checkout_kind: attempt.checkout_kind ?? '',
+        presentation: attempt.presentation ?? '',
+        channel_trade_no: attempt.channel_trade_no ?? null,
+        status_before: 'paid',
+        status_after: full ? 'refunded' : 'partially_refunded',
+        source: attempt.channel === 'mock' ? 'mock' : 'operator',
+        remark: attempt.channel === 'mock' ? '模拟支付退款（只回收权益/账本）' : null,
+      });
+      this.db.run(
+        `INSERT INTO pay_ledger_entries
+           (ledger_entry_id,app_code,biz_order_no,payment_no,refund_no,entry_type,direction,
+            amount_fen,fee_amount_fen,currency,channel,checkout_kind,presentation,
+            channel_trade_no,status_before,status_after,source,request_id,operator,
+            occurred_at,recorded_at,remark,reversal_of)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        entry.ledger_entry_id, entry.app_code, entry.biz_order_no, entry.payment_no,
+        entry.refund_no, entry.entry_type, entry.direction, entry.amount_fen,
+        entry.fee_amount_fen, entry.currency, entry.channel, entry.checkout_kind,
+        entry.presentation, entry.channel_trade_no, entry.status_before,
+        entry.status_after, entry.source, entry.request_id, entry.operator,
+        entry.occurred_at, entry.recorded_at, entry.remark, entry.reversal_of,
+      );
+    } catch (e) {
+      this.logger.warn(`[payment] 退款流水落账跳过：${(e as Error).message}`);
+    }
+  }
+
   /**
    * 退款执行：渠道原路退回（mock 直接成功）→ 订单状态/退款金额 →
    * 积分按比例回收（不扣成负数）→ 会员天数按比例缩短 → 佣金冲回。
@@ -1045,8 +1227,9 @@ export class BillingService implements OnModuleInit {
       || `RF${order.order_no ?? order.id}${randomBytes(2).toString('hex').toUpperCase()}`;
     if (order.channel && order.channel !== 'mock') {
       if (!this.payment) throw new BadRequestException('支付组件未就绪');
+      const attempt = this.latestPaymentAttempt(order.order_no ?? order.id);
       await this.payment.adapterFor(order.channel as 'wechat' | 'alipay').refund({
-        orderNo: order.order_no ?? order.id,
+        orderNo: attempt?.payment_no ?? order.payment_no ?? order.order_no ?? order.id,
         refundNo,
         amountFen: refundFen,
         totalFen: paidFen,
@@ -1098,6 +1281,7 @@ export class BillingService implements OnModuleInit {
       }
       this.referral?.clawback(order.id, refundFen, paidFen);
     });
+    this.syncRefundLedger(order, refundNo, refundFen, full);
     this.events?.emit('order.refunded', { orderId: order.id, orderNo: order.order_no, refundFen, userId: order.user_id });
     return { ok: true, refund_no: refundNo, refund_fen: refundFen, status: full ? 'refunded' : 'partial_refunded' };
   }

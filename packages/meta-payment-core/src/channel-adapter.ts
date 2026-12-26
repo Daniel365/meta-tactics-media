@@ -19,7 +19,7 @@ export interface PayOrderInput {
   amountFen: number;
   /** 商品标题（微信 description / 支付宝 subject） */
   subject: string;
-  /** 附加描述（微信 attach / 支付宝 body），可选 */
+  /** 附加描述（兼容保留；契约 1.2 透传 attach/passback_params 只放 payment_no，适配器不再用它做透传） */
   description?: string;
   /**
    * 期望的支付形态：'qr' = 扫码（微信 Native / 支付宝 precreate），

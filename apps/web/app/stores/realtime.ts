@@ -110,7 +110,7 @@ export const useRealtimeStore = defineStore('realtime', {
         dispatch(event, payload);
       });
       for (const event of [
-        'job:updated', 'job:snapshot', 'pipeline:updated', 'order:updated',
+        'job:updated', 'job:snapshot', 'pipeline:updated', 'order:updated', 'payment.order_updated',
         'account:updated', 'notification:new', 'notification:unread',
         'catalog:updated', 'auth:session:extended', 'auth:session:revoked', 'agent:step', 'assistant:event',
       ]) forward(event);

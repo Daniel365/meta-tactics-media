@@ -78,7 +78,8 @@ const generalGroup = ref<ConfigGroup | undefined>(undefined)
 const generalValue = (key: string) => generalGroup.value?.items.find((i) => i.key === key)?.value
 const realPaymentOn = computed(() => generalValue('payment_enabled') === true)
 const mockPaymentOn = computed(() => generalValue('payment_mock_enabled') === true)
-const generalSummary = computed(() => `真实：${realPaymentOn.value ? '开' : '关'} · 模拟：${mockPaymentOn.value ? '开' : '关'}`)
+const cashierOn = computed(() => generalValue('cashier_enabled') !== false)
+const generalSummary = computed(() => `收银台：${cashierOn.value ? '开' : '关'} · 真实：${realPaymentOn.value ? '开' : '关'} · 模拟：${mockPaymentOn.value ? '开' : '关'}`)
 
 async function load() {
   loading.value = true

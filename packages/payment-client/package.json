@@ -1,0 +1,30 @@
+{
+  "name": "@meta/payment-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "元弈统一收银台共享客户端契约（contract_version 1.2）：类型/状态机/错误码/幂等/查单调度，纯 TS 无框架依赖",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.esm.json",
+    "prepare": "tsc -p tsconfig.json && tsc -p tsconfig.esm.json",
+    "test": "tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  },
+  "module": "dist/esm/index.js"
+}

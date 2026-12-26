@@ -2,6 +2,7 @@
   <NuxtLayout>
     <NuxtPage />
   </NuxtLayout>
+  <CashierHost />
 </template>
 
 <script setup lang="ts">

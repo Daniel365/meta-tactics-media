@@ -794,6 +794,12 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
     on('order.fulfilled', (p) => {
       if (p.userId) {
         this.emitToPrincipal('user', String(p.userId), 'order:updated', { orderId: p.orderId ?? '', orderNo: p.orderNo ?? '', status: 'paid' });
+        // 契约 1.2 收银台事件：payload 只给定位，前端收到后必须调 get_order 确认
+        this.emitToPrincipal('user', String(p.userId), 'payment.order_updated', {
+          contract_version: '1.2', app_code: 'metadream',
+          biz_order_no: p.orderNo ?? '', status: 'paid',
+          updated_at: new Date().toISOString(),
+        });
         this.emitToPrincipal('user', String(p.userId), 'account:updated', { reason: 'order_paid' });
         this.notify('user', String(p.userId), { level: 'success', title: '支付成功，权益已到账', refType: 'order', refId: String(p.orderId ?? '') });
       }
@@ -802,6 +808,11 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
     on('order.refunded', (p) => {
       if (p.userId) {
         this.emitToPrincipal('user', String(p.userId), 'order:updated', { orderId: p.orderId ?? '', orderNo: p.orderNo ?? '', status: 'refunded' });
+        this.emitToPrincipal('user', String(p.userId), 'payment.order_updated', {
+          contract_version: '1.2', app_code: 'metadream',
+          biz_order_no: p.orderNo ?? '', status: 'refunded',
+          updated_at: new Date().toISOString(),
+        });
         this.emitToPrincipal('user', String(p.userId), 'account:updated', { reason: 'order_refunded' });
         this.notify('user', String(p.userId), { level: 'info', title: '退款已处理', refType: 'order', refId: String(p.orderId ?? '') });
       }

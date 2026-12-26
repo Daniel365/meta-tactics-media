@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigCenterModule } from '../config-center/config-center.module';
 import { PaymentController } from './payment.controller';
 import { PaymentService } from './payment.service';
+import { CheckoutEntryService } from './checkout-entry.service';
 import { PaymentChannelConfigService } from './payment-channel-config.service';
 
 /**
@@ -21,7 +22,7 @@ import { PaymentChannelConfigService } from './payment-channel-config.service';
 @Module({
   imports: [ConfigCenterModule],
   controllers: [PaymentController],
-  providers: [PaymentService, PaymentChannelConfigService],
-  exports: [PaymentService, PaymentChannelConfigService],
+  providers: [PaymentService, PaymentChannelConfigService, CheckoutEntryService],
+  exports: [PaymentService, PaymentChannelConfigService, CheckoutEntryService],
 })
 export class PaymentModule {}

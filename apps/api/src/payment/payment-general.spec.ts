@@ -125,17 +125,18 @@ const main = async () => {
     assert.throws(() => config.set('payment_order_timeout_minutes', 1441, 'spec'), /5–1440/);
     const group = config.listForAdmin().groups.find((g: any) => g.component === 'payment')!;
     assert.deepEqual(group.items.map((i: any) => i.key), [
-      'payment_enabled', 'payment_mock_enabled',
+      'cashier_enabled', 'payment_enabled', 'payment_mock_enabled',
       'payment_order_timeout_minutes', 'payment_refund_requires_review',
     ]); // 通用卡只展示 canonical
-    assert.equal((group.items[0] as any).label, '启用真实支付');
-    assert.equal((group.items[1] as any).label, '模拟支付（仅开发联调）');
+    assert.equal((group.items[0] as any).label, '启用统一收银台');
+    assert.equal((group.items[1] as any).label, '启用真实支付');
+    assert.equal((group.items[2] as any).label, '模拟支付（仅开发联调）');
   });
 
   await check('首次回填保行为：渠道启用且必填齐全 → payment_enabled 开', () => {
     const { config, channels } = setup();
     assert.equal(config.getBool('payment_enabled'), true);
-    assert.equal(channels.generalSettings().summary, '真实：开 · 模拟：关');
+    assert.equal(channels.generalSettings().summary, '收银台：开 · 真实：开 · 模拟：关');
   });
 
   await check('四象限 gate：真实/模拟开关组合决定收银台渠道与下单阻断', async () => {

@@ -1,7 +1,7 @@
 /**
  * 支付事件签名（设计 §3.3）：支付中心 → 业务项目的事件投递鉴权。
  *
- *   Headers: X-Meta-Pay-Signature: HMAC-SHA256(secret, timestamp + '.' + body) 的 hex
+ *   Headers: X-Meta-Pay-Signature: sha256=<HMAC-SHA256(secret, timestamp + '.' + body) 的 hex>（契约 1.2）
  *   另带 X-Meta-Pay-Timestamp（秒级 Unix 时间戳），验签含时间窗防重放。
  *
  * 内核阶段（同进程）事件是函数调用，但 payload 与签名校验先写好并单测，
@@ -22,16 +22,17 @@ function bodyText(body: string | Buffer): string {
   return Buffer.isBuffer(body) ? body.toString('utf8') : String(body ?? '');
 }
 
-/** HMAC-SHA256(secret, timestamp + '.' + body)，返回小写 hex */
+/** HMAC-SHA256(secret, timestamp + '.' + body)，返回 sha256=<小写 hex>（契约 1.2） */
 export function signPaymentEvent(
   secret: string,
   timestamp: string | number,
   body: string | Buffer,
 ): string {
   if (!String(secret ?? '')) throw new Error('[payment] 事件签名 secret 未配置');
-  return createHmac('sha256', String(secret))
+  const hex = createHmac('sha256', String(secret))
     .update(`${timestamp}.${bodyText(body)}`, 'utf8')
     .digest('hex');
+  return `sha256=${hex}`;
 }
 
 export interface VerifyEventSignatureOptions {
@@ -60,8 +61,9 @@ export function verifyPaymentEventSignature(
     const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
     if (Math.abs(nowSec - ts) > tolerance) return false;
   }
-  const expected = signPaymentEvent(secret, String(timestamp), body);
-  const got = String(signature).trim().toLowerCase();
+  const expected = signPaymentEvent(secret, String(timestamp), body).replace(/^sha256=/, '');
+  // 兼容一版历史裸 hex 签名；新发送端只发 sha256= 前缀
+  const got = String(signature).trim().toLowerCase().replace(/^sha256=/, '');
   if (!/^[0-9a-f]{64}$/.test(got)) return false;
   return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(got, 'hex'));
 }

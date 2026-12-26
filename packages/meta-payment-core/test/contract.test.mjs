@@ -122,7 +122,7 @@ test('事件签名：HMAC-SHA256(timestamp.body) 签验、篡改与过期拒绝'
   const { body, signature, headers } = signPaymentEventPayload(secret, payload, ts);
   // 与手工 HMAC 比对，锁定签名串格式 timestamp + '.' + body
   const manual = createHmac('sha256', secret).update(`${ts}.${body}`, 'utf8').digest('hex');
-  assert.equal(signature, manual);
+  assert.equal(signature, `sha256=${manual}`);
   assert.equal(headers['X-Meta-Pay-Signature'], signature);
 
   assert.equal(verifyPaymentEventSignature(secret, ts, body, signature, { nowSec: ts + 60 }), true);
@@ -133,6 +133,8 @@ test('事件签名：HMAC-SHA256(timestamp.body) 签验、篡改与过期拒绝'
   assert.equal(verifyPaymentEventSignature(secret, ts, body, signature, { nowSec: ts + 301 }), false);
   assert.equal(verifyPaymentEventSignature(secret, ts, body, 'zz', { nowSec: ts }), false);
   assert.equal(signPaymentEvent(secret, ts, body), signature);
+  // 历史裸 hex 签名兼容一版
+  assert.equal(verifyPaymentEventSignature(secret, ts, body, manual, { nowSec: ts }), true);
 });
 
 test('createPayment 请求校验：前缀/金额/幂等键', () => {
@@ -147,13 +149,16 @@ test('createPayment 请求校验：前缀/金额/幂等键', () => {
   assert.throws(() => validateCreatePaymentRequest({ ...ok, appCode: 'nope' }), /app_code/);
 });
 
-test('pay_ 表 DDL：五表齐全、幂等、渠道按 app_code 隔离', () => {
+test('pay_ 表 DDL：契约表齐全、幂等、渠道按 app_code 隔离、流水/entry 上下文', () => {
   for (const name of PAY_TABLE_NAMES) {
     assert.match(PAY_SCHEMA_SQL, new RegExp(`CREATE TABLE IF NOT EXISTS ${name} \\(`));
   }
   assert.match(PAY_SCHEMA_SQL, /UNIQUE \(app_code, channel, merchant_ref\)/);
   assert.match(PAY_SCHEMA_SQL, /idempotency_key\s+TEXT NOT NULL UNIQUE/);
   assert.match(PAY_SCHEMA_SQL, /uq_pay_payments_channel_trade/);
+  assert.match(PAY_SCHEMA_SQL, /pay_ledger_entries/);
+  assert.match(PAY_SCHEMA_SQL, /uq_pay_ledger_paid_once/);
+  assert.match(PAY_SCHEMA_SQL, /checkout_entry_contexts/);
 });
 
 test('未配置渠道：isConfigured=false，内核不假下单', async () => {

@@ -520,7 +520,7 @@ check('通用 canonical：旧点分键双读、general 旧键导入、canonical 
   svc.ensure();
   // 存量旧键 payment.order_timeout_minutes=30 双读，导出 canonical
   assert.equal(svc.generalSettings().payment_order_timeout_minutes, 30);
-  assert.equal(svc.generalSettings().summary, '真实：关 · 模拟：关');
+  assert.equal(svc.generalSettings().summary, '收银台：开 · 真实：关 · 模拟：关');
   // canonical 与旧键并存导入：canonical 优先
   const entries = svc.parseImport({
     version: 1, app_code: 'metadream',
@@ -534,10 +534,10 @@ check('通用 canonical：旧点分键双读、general 旧键导入、canonical 
   assert.equal(config.store['payment_refund_requires_review'], false);
   assert.equal(config.store['payment_mock_enabled'], true);
   assert.ok(!('payment.order_timeout_minutes' in config.store));
-  assert.equal(svc.generalSettings().summary, '真实：关 · 模拟：开');
+  assert.equal(svc.generalSettings().summary, '收银台：开 · 真实：关 · 模拟：开');
   const data: any = svc.exportJson();
   assert.deepEqual(Object.keys(data.general).sort(), [
-    'payment_enabled', 'payment_mock_enabled',
+    'cashier_enabled', 'payment_enabled', 'payment_mock_enabled',
     'payment_order_timeout_minutes', 'payment_refund_requires_review',
   ]);
   // 超时范围 5–1440 整数，越界导入预览即拒绝
@@ -584,7 +584,7 @@ check('生产 mock 护栏：有效值恒关 + 告警，导入开启拒绝', () =
     const general = svc.generalSettings();
     assert.equal(general.payment_mock_enabled, false);
     assert.ok(general.payment_mock_warning?.includes('强制关闭'));
-    assert.equal(general.summary, '真实：关 · 模拟：关');
+    assert.equal(general.summary, '收银台：开 · 真实：关 · 模拟：关');
     assert.throws(() => svc.parseImport({
       version: 1, app_code: 'metadream', general: { payment_mock_enabled: true },
     }), /生产环境禁止开启模拟支付/);

@@ -14,9 +14,10 @@ export const useApi = () => {
     const text = await res.text();
     const data = text ? JSON.parse(text) : null;
     if (!res.ok) {
-      const err: any = new Error(data?.message ?? `请求失败（${res.status}）`);
+      // 契约 1.2 错误体 { error: { code, message } } 与旧扁平体都认
+      const err: any = new Error(data?.error?.message ?? data?.message ?? `请求失败（${res.status}）`);
       err.status = res.status;
-      err.code = data?.code;
+      err.code = data?.error?.code ?? data?.code;
       err.data = data;
       throw err;
     }
