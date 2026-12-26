@@ -137,6 +137,34 @@ function mdTitle(md: string, fallback: string): string {
   return (m?.[1] ?? fallback ?? '').trim().slice(0, 100) || fallback;
 }
 
+
+/** 长文元信息：模型按【摘要】【封面提示词】两行输出，解析后从正文剥离；漏写走兜底合成，摘要/封面提示词不缺席。 */
+function parseArticleMeta(md: string): { digest: string; cover_prompt: string; body: string } {
+  let digest = ''; let cover_prompt = '';
+  const body = String(md ?? '').split('\n').filter((line) => {
+    const d = line.match(/^\s*【摘要】\s*(.+)$/); if (d) { digest = d[1].trim(); return false; }
+    const c = line.match(/^\s*【封面提示词】\s*(.+)$/); if (c) { cover_prompt = c[1].trim(); return false; }
+    return true;
+  }).join('\n').trim();
+  return { digest: digest.slice(0, 300), cover_prompt: cover_prompt.slice(0, 1000), body };
+}
+function digestFromBlocks(blocks: any[], title = ''): string {
+  const parts = (blocks ?? []).filter((b) => b.type === 'paragraph' || b.type === 'quote').map((b) => String(b.text ?? '').trim()).filter(Boolean);
+  let out = '';
+  for (const part of parts) { out = out ? `${out}${/[。！？]$/.test(out) ? '' : '。'}${part}` : part; if (out.length >= 90) break; }
+  out = out.replace(/\s+/g, ' ').slice(0, 120);
+  return out.length >= 20 ? out : String(title ?? '').slice(0, 120);
+}
+function coverPromptFallback(title: string, digest: string, platform: string): string {
+  return `${platform}封面图，横版 2.35:1：围绕「${title}」的核心画面，主体居中偏左、右侧留白给标题，${digest ? `呼应摘要意象（${digest.slice(0, 40)}），` : ''}干净高级的编辑插画风，柔和自然光，色调统一，不要出现文字、水印、logo`;
+}
+function sanitizeHtml(html: string): string {
+  return String(html ?? '').slice(0, 500000)
+    .replace(/<(script|style|iframe|object|embed|form)[\s\S]*?<\/\1>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*("javascript:[^"]*"|'javascript:[^']*')/gi, '$1="#"');
+}
+
 /** 把 planned 配图块均匀插入块序列（洗图逐张定位靠块，不靠清单）。 */
 function insertPlannedImages(blocks: any[], count: number, captions: string[] = []): any[] {
   if (count <= 0) return blocks;
@@ -264,8 +292,8 @@ export class RepurposeService {
     const digestBlock = blocks.find((b) => b.type === 'quote') ?? blocks.find((b) => b.type === 'paragraph');
     return {
       title: r.title ?? '',
-      digest: str(digestBlock?.text ?? '', 200),
-      cover: { image_url: '', prompt: str(r.title ?? '', 300), ratio: this.adapterFor(canonicalPlatform(r.format))?.constraints.cover_ratio ?? '2.35:1' },
+      digest: digestFromBlocks(blocks, r.title ?? ''),
+      cover: { image_url: '', prompt: coverPromptFallback(r.title ?? '', digestFromBlocks(blocks, r.title ?? ''), platformLabel(canonicalPlatform(r.format))), ratio: this.adapterFor(canonicalPlatform(r.format))?.constraints.cover_ratio ?? '2.35:1' },
       blocks,
     };
   }
@@ -290,6 +318,12 @@ export class RepurposeService {
     if (!p) p = this.legacyPayload(r, form);
     if (form === 'card_note' && !String(p.caption ?? '').trim() && Array.isArray(p.cards) && p.cards.length) {
       p = { ...p, caption: this.captionFromCards(p.cards) };
+    }
+    if (form === 'rich_article' && Array.isArray(p.blocks) && p.blocks.length) {
+      const digest = String(p.digest ?? '').trim().length >= 20 ? p.digest : digestFromBlocks(p.blocks, p.title ?? '');
+      const prompt = String(p.cover?.prompt ?? '').trim();
+      const weakPrompt = !prompt || prompt === String(p.title ?? '').trim() || /封面图，主题明确、留白给标题$/.test(prompt);
+      p = { ...p, digest, cover: { image_url: '', ratio: '2.35:1', ...(p.cover ?? {}), prompt: weakPrompt ? coverPromptFallback(p.title ?? '', digest, '公众号') : prompt } };
     }
     return p;
   }
@@ -646,17 +680,19 @@ export class RepurposeService {
               articleType, requirements, workspaceId, skillIds,
               textModel: picked, platformLabel: platformLabel(platform),
             });
-            let blocks = parseMarkdownBlocks(md);
+            const meta = parseArticleMeta(md);
+            let blocks = parseMarkdownBlocks(meta.body);
             if (!blocks.length) throw new Error('文本模型返回内容为空或无法解析为正文块，未生成');
-            blocks = insertPlannedImages(blocks, images);
-            const digestBlock = blocks.find((b) => b.type === 'quote') ?? blocks.find((b) => b.type === 'paragraph');
-            const title = mdTitle(md, content.title);
+            const title = mdTitle(meta.body, content.title);
+            const digest = meta.digest.length >= 20 ? meta.digest.slice(0, 120) : digestFromBlocks(blocks, title);
+            blocks = insertPlannedImages(blocks, images, blocks.filter((b) => b.type === 'heading').map((b) => `配图：${b.text}，与本节内容呼应的编辑插画，干净留白，不要文字水印`));
             payload = {
               title,
-              digest: str(digestBlock?.text ?? '', 200),
+              digest,
+              html: '',
               cover: {
                 image_url: '',
-                prompt: `${title}，${platformLabel(platform)}封面图，主题明确、留白给标题`,
+                prompt: meta.cover_prompt || coverPromptFallback(title, digest, platformLabel(platform)),
                 ratio: this.adapterFor(platform)?.constraints.cover_ratio ?? '2.35:1',
               },
               blocks,
@@ -761,6 +797,7 @@ export class RepurposeService {
     return {
       title: str(raw.title ?? '', 200),
       digest: str(raw.digest ?? '', 500),
+      html: sanitizeHtml(str(raw.html ?? '', 500000)),
       cover: {
         image_url: str(cover.image_url ?? '', 2000000),
         prompt: str(cover.prompt ?? '', 1000),
@@ -992,10 +1029,18 @@ export class RepurposeService {
             return `<p style="margin:0 0 16px;white-space:pre-wrap">${esc(b.text)}</p>`;
         }
       }).join('\n');
+      const richBody = String(payload.html ?? '').trim()
+        ? sanitizeHtml(payload.html)
+            .replace(/<h2(?=[ >])/g, `<h2 style="font-size:19px;margin:32px 0 10px;padding-left:10px;border-left:4px solid ${t.accent};color:${t.accent}"`)
+            .replace(/<h3(?=[ >])/g, `<h3 style="font-size:17px;margin:26px 0 8px;color:${t.ink}"`)
+            .replace(/<p(?=[ >])/g, '<p style="margin:0 0 16px"')
+            .replace(/<blockquote(?=[ >])/g, `<blockquote style="margin:20px 0;padding:12px 16px;background:${t.soft};border-left:3px solid ${t.accent};color:#555"`)
+            .replace(/<img(?=[ >])/g, '<img style="max-width:100%;border-radius:8px;display:block;margin:20px auto"')
+        : blocks;
       inner = cover
         + `<h1 style="font-size:26px;line-height:1.4;margin:0 0 12px;color:${t.ink}">${esc(payload.title || out.title)}</h1>`
         + (payload.digest ? `<p style="margin:0 0 20px;color:#777;font-size:14px">${esc(payload.digest)}</p>` : '')
-        + blocks;
+        + richBody;
     }
     return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(out.title)}</title></head>`
       + `<body style="margin:0;background:${t.bg};font-family:${t.font};color:#2b2b2b;line-height:1.9;font-size:16px">`
