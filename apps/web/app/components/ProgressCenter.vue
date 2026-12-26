@@ -134,47 +134,29 @@
 /**
  * 全局任务进度中心（顶栏右上角，方案 §5.5）。
  * ① 当前位置卡（pipeline summary）+ ② 正在跑 + ③ 刚刚结束 + ④ 需要留意；
- * socket 事件驱动刷新 + 60s 对账，任务终态时以 stage.state 判完成（不认 job.success）。
+ * 数据来自全局 pipelines store（四源聚合 + 事件失效 + 60s 对账 + 终态联动都在 store）。
  */
 import {
   Activity, CheckCircle2, Clock, FileText, Film, Loader2, Mic, Upload, X, XCircle,
 } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { usePipeline } from '~/composables/usePipeline';
-import { useRealtimeStore } from '~/stores/realtime';
+import { storeToRefs } from 'pinia';
+import { usePipelinesStore, isTaskRunning, type UnifiedTask } from '~/stores/pipelines';
 import { useProgressCenter, PROGRESS_CENTER_OPEN_EVENT } from '~/composables/useProgressCenter';
-import { STAGE_LABEL, STAGE_HREF, STATE_ICON } from '~/types/pipeline';
-import type { PipelineSummary, StageKey, StageState } from '~/types/pipeline';
+import { STAGE_LABEL, STATE_ICON } from '~/types/pipeline';
+import type { StageKey, StageState } from '~/types/pipeline';
 
-type TaskSource = 'library' | 'job' | 'production';
-interface UnifiedTask {
-  key: string;
-  source: TaskSource;
-  id: string | number;
-  type: string;
-  name: string;
-  status: string;
-  progress: number | null;
-  createdAt?: string;
-  updatedAt?: string;
-  threadId?: string;
-  outputId?: string;
-  stage?: StageKey;
-  cancellable: boolean;
-}
 
-const api = useApi();
 const workspace = useWorkspace();
 const wsId = computed(() => String(workspace.value?.id ?? ''));
 const { pending } = useProgressCenter();
 const pipeline = usePipeline(wsId);
+// 任务聚合/终态联动/对账全部在全局 pipelines store，这里只读视图
+const pipelinesStore = usePipelinesStore();
+const { tasks } = storeToRefs(pipelinesStore);
 
 const open = ref(false);
-const tasks = ref<UnifiedTask[]>([]);
-const prodJobs = ref<any[]>([]);
-const jobs = ref<any[]>([]);
-const prevStatuses = new Map<string, string>();
-const notified = useState<Record<string, boolean>>('pipeline-notified', () => ({}));
 
 const kindMap: Record<string, { icon: any; color: string; label: string }> = {
   import: { icon: Upload, color: 'text-primary', label: '导入素材' },
@@ -188,10 +170,12 @@ const kindMap: Record<string, { icon: any; color: string; label: string }> = {
   collection: { icon: Activity, color: 'text-emerald-400', label: '素材采集' },
   production: { icon: Film, color: 'text-violet-400', label: '成片渲染' },
   cover: { icon: Film, color: 'text-violet-400', label: '封面渲染' },
+  publish: { icon: Activity, color: 'text-emerald-400', label: '发布' },
+  review: { icon: FileText, color: 'text-amber-400', label: '复盘' },
 };
 const kindConfig = (type: string) => kindMap[type] ?? { icon: Activity, color: 'text-primary', label: type || '任务' };
 
-const isRunning = (status: string) => status === 'queued' || status === 'running' || status === 'processing';
+const isRunning = isTaskRunning;
 const runningTasks = computed(() => tasks.value.filter((t) => isRunning(t.status)));
 const finishedTasks = computed(() => tasks.value.filter((t) => !isRunning(t.status)).slice(0, 20));
 const runningCount = computed(() => runningTasks.value.length);
@@ -264,7 +248,7 @@ const buttonTitle = computed(() => (focus.value ? `《${focus.value.title}》· 
 
 const statusLabel = (status: string) => ({
   queued: '排队中', running: '进行中', processing: '进行中', done: '已完成', success: '已完成',
-  error: '失败', failed: '失败', cancelled: '已取消',
+  error: '失败', failed: '失败', cancelled: '已取消', pending: '待发布', sent: '发布中', partial: '部分完成',
 }[status] ?? status ?? '—');
 
 const barColor = (status: string, type: string) => {
@@ -274,109 +258,15 @@ const barColor = (status: string, type: string) => {
   return cn('bg-primary', kindConfig(type).color.replace('text-', 'bg-'));
 };
 
-/** 任务 → 线程映射（§5.5.4）：成片用 source_id / content_id，成稿用 payload.contentId，封面用 payload.contentId */
-const resolveThreadOfTask = (task: UnifiedTask): { threadId?: string; outputId?: string; stage?: StageKey } => {
-  if (task.source === 'production') {
-    const job = prodJobs.value.find((p) => String(p.id) === String(task.id));
-    const raw = job?.content_id ?? (String(job?.source_id ?? '').startsWith('content:') ? String(job.source_id).slice(8) : job?.source_id);
-    return { threadId: raw ? String(raw) : undefined, stage: 'production' };
-  }
-  if (task.source === 'job') {
-    const job = jobs.value.find((j) => String(j.id) === String(task.id));
-    const t = String(job?.type ?? '');
-    // deep_article 是一稿多吃任务，不是成稿：查看必须跳一稿多吃栏目并带产物 id
-    const stage: StageKey | undefined = t === 'cover' ? 'cover'
-      : t === 'deep_article' ? 'repurpose'
-      : ['writing', 'writing_variants'].includes(t) ? 'writing' : undefined;
-    const raw = job?.payload?.contentId ?? job?.payload?.content_id ?? job?.result?.contentId ?? job?.source_id;
-    const outputId = job?.payload?.outputId ?? job?.payload?.output_id;
-    return { threadId: raw ? String(raw) : undefined, outputId: outputId ? String(outputId) : undefined, stage };
-  }
-  return {};
-};
-
-const normalizeAll = (lib: any[], jbs: any[], prods: any[]): UnifiedTask[] => {
-  const out: UnifiedTask[] = [];
-  for (const t of Array.isArray(lib) ? lib : []) {
-    out.push({ key: `lib:${t.id}`, source: 'library', id: t.id, type: t.type ?? 'import', name: t.name || '素材任务', status: t.status, progress: typeof t.progress === 'number' ? t.progress : null, createdAt: t.createdAt, updatedAt: t.updatedAt ?? t.createdAt, cancellable: true });
-  }
-  for (const j of jbs) {
-    out.push({ key: `job:${j.id}`, source: 'job', id: j.id, type: j.type ?? 'writing', name: j.label || kindConfig(j.type).label, status: j.status, progress: null, createdAt: j.created_at, updatedAt: j.finished_at || j.created_at, cancellable: true });
-  }
-  for (const p of prods) {
-    out.push({ key: `prod:${p.id}`, source: 'production', id: p.id, type: 'production', name: p.title || '成片渲染', status: p.status, progress: typeof p.progress === 'number' ? p.progress : null, createdAt: p.created_at, updatedAt: p.updated_at || p.created_at, cancellable: false });
-  }
-  return out.map((t) => ({ ...t, ...resolveThreadOfTask(t) })).sort((a, b) => {
-    const ra = isRunning(a.status) ? 1 : 0;
-    const rb = isRunning(b.status) ? 1 : 0;
-    if (ra !== rb) return rb - ra;
-    const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
-    const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
-    return tb - ta;
-  });
-};
-
-/** 终态联动（§5.5.5）：由 stage.state 判完成，任务 success 不认；只提示一次 */
-const handleTransitions = async (next: UnifiedTask[]) => {
-  const transitions = next.filter((t) => {
-    const prev = prevStatuses.get(t.key);
-    return prev && isRunning(prev) && !isRunning(t.status);
-  });
-  for (const t of next) prevStatuses.set(t.key, t.status);
-  if (!transitions.length) return;
-  await pipeline.refresh();
-  await pipeline.refreshSummary();
-  for (const t of transitions) {
-    const noteKey = `${t.key}:${t.status}`;
-    if (notified.value[noteKey]) continue;
-    notified.value[noteKey] = true;
-    const thread = pipeline.data.value?.active.find((x) => x.threadId === t.threadId);
-    const stage = t.stage && thread?.stages?.[t.stage];
-    const title = thread?.title ?? t.name;
-    if (stage?.state === 'done') {
-      notify(`《${title}》${STAGE_LABEL[t.stage!]}完成 ✓`, 'pipeline-done');
-    } else if (stage?.state === 'failed') {
-      notify(`《${title}》这一步没完成：${stage.blocker || '看进度中心'}`, 'pipeline-fail');
-    } else if (t.status === 'success' || t.status === 'done') {
-      notify(`《${title}》任务结束了，但产物没识别到，去看看`, 'pipeline-noprod');
-    }
-  }
-};
-
-const refresh = async () => {
-  const wid = wsId.value;
-  const [lib, jbs, prods] = await Promise.all([
-    wid ? api.get<any[]>(`/workspaces/${wid}/library/tasks`).catch(() => []) : Promise.resolve([]),
-    wid ? api.get<any[]>(`/workspaces/${wid}/jobs`).catch(() => []) : Promise.resolve([]),
-    wid ? api.get<any[]>(`/workspaces/${wid}/production/jobs`).catch(() => []) : Promise.resolve([]),
-  ]);
-  jobs.value = jbs;
-  prodJobs.value = prods;
-  const next = normalizeAll(lib, jbs, prods);
-  tasks.value = next;
-  await handleTransitions(next);
-};
-
-const refreshAll = async () => { await Promise.all([refresh(), pipeline.refresh(), pipeline.refreshSummary()]); };
-
-const cancel = async (task: UnifiedTask) => {
-  try {
-    if (task.source === 'library' && wsId.value) await api.post(`/workspaces/${wsId.value}/library/tasks/${task.id}/cancel`, {});
-    else if (task.source === 'job' && wsId.value) await api.post(`/workspaces/${wsId.value}/jobs/${task.id}/cancel`, {});
-    await refresh();
-  } catch { /* 静默刷新即可 */ }
-};
+const refresh = async () => { await pipelinesStore.refreshTasks(); };
+const refreshAll = async () => { await pipelinesStore.refreshAll(); };
+const cancel = async (task: UnifiedTask) => { await pipelinesStore.cancelTask(task); };
 
 const close = () => { open.value = false; pending.value = false; };
 const toggle = () => { open.value ? close() : (open.value = true, pending.value = false, void refresh()); };
 const goNext = () => { const href = focus.value?.nextHref; open.value = false; if (href) navigateTo(href); };
 const doSkip = async () => { if (focus.value) { await pipeline.skip(focus.value.threadId, 'repurpose'); await refreshAll(); } };
-const taskHref = (task: UnifiedTask) => {
-  if (task.stage === 'repurpose' && task.outputId) return `/repurpose?output=${encodeURIComponent(task.outputId)}${task.threadId ? `&content=${encodeURIComponent(task.threadId)}` : ''}&from=progress`;
-  if (task.threadId && task.stage) return `${STAGE_HREF[task.stage]}?content=${task.threadId}&from=progress`;
-  // 没有 contentId 的孤儿 job（如按主题原创）：至少回到对应创作环节，不让整条变成死路
-  return task.stage ? STAGE_HREF[task.stage] : '';
-};
+const taskHref = (task: UnifiedTask) => task.href ?? '';
 const goTask = (task: UnifiedTask) => { const href = taskHref(task); open.value = false; if (href) navigateTo(href); };
 
 /**
@@ -386,27 +276,14 @@ const goTask = (task: UnifiedTask) => { const href = taskHref(task); open.value 
  */
 const onOpenEvent = () => { open.value = true; pending.value = false; void refresh(); };
 
-let timer: ReturnType<typeof setInterval> | null = null;
-let offEvents: Array<() => void> = [];
 onMounted(() => {
   window.addEventListener(PROGRESS_CENTER_OPEN_EVENT, onOpenEvent);
   void refresh();
-  // 事件驱动刷新（job/pipeline），60s 对账兜底；原 3s 轮询已删
-  const realtime = useRealtimeStore();
-  offEvents = [
-    realtime.on('job:updated', () => { void refresh(); }),
-    realtime.on('pipeline:updated', () => { void refresh(); }),
-    realtime.onResync(() => { void refresh(); }),
-  ];
-  timer = setInterval(() => { if (typeof document !== 'undefined' && document.hidden) return; void refresh(); }, 60_000);
 });
 onBeforeUnmount(() => {
   window.removeEventListener(PROGRESS_CENTER_OPEN_EVENT, onOpenEvent);
-  if (timer) clearInterval(timer);
-  for (const off of offEvents) off();
 });
 watch(pending, (v) => { if (v) onOpenEvent(); });
-watch(wsId, () => { void refresh(); });
 
 defineExpose({ refresh });
 </script>

@@ -183,6 +183,7 @@ import StyleGrid from '~/components/repurpose/StyleGrid.vue';
 import CardEditor from '~/components/repurpose/CardEditor.vue';
 import BlockEditor from '~/components/repurpose/BlockEditor.vue';
 import PhonePreview from '~/components/repurpose/PhonePreview.vue';
+import { usePipelinesStore } from '~/stores/pipelines';
 
 type FormKey = 'card_note' | 'rich_article';
 
@@ -196,12 +197,21 @@ const modelsApi = useModels();
 /* ---------- 第一层形态 + 第二层平台适配器 ---------- */
 /** 并发任务按「形态+平台」跟踪；loading 只显示在形态/平台原按钮与生成按钮上，不另加状态按钮。 */
 interface RunningTask { key: string; form: FormKey; platform: string; label: string; job_id?: string; output_id?: string }
-const runningTasks = ref<RunningTask[]>([]);
-const submittingKeys = ref<string[]>([]);
-const taskKey = (f: FormKey, p: string) => `${f}:${p}`;
+/**
+ * 任务登记/等待/完成缓存全部在全局 pipelines store（跨页存活）：
+ * 生成中切去别的页面，完成事件仍由 store 收、产物进 completed 缓存并通知；
+ * 回到本页（或切回对应形态/平台）时 tryAdoptCompleted 回填，不抢未保存编辑。
+ * 页面本地只剩视图状态，不再持有 runningTasks/watchTask/pageAlive。
+ */
+const pipelinesStore = usePipelinesStore();
+const taskKey = (f: FormKey, p: string) => `repurpose:${f}:${p}`;
+const runningTasks = computed<RunningTask[]>(() => pipelinesStore.trackedList
+  .filter((t) => t.kind === 'deep_article' && t.workspace_id === workspace.value?.id)
+  .map((t) => ({ key: t.key, form: t.form as FormKey, platform: t.platform ?? '', label: t.label, job_id: t.job_id, output_id: t.output_id })));
+const submittingKeys = computed<string[]>(() => pipelinesStore.submitting);
 const isTaskRunning = (f: FormKey, p?: string) =>
   runningTasks.value.some((t) => t.form === f && (!p || t.platform === p))
-  || submittingKeys.value.some((k) => (p ? k === taskKey(f, p) : k.startsWith(`${f}:`)));
+  || submittingKeys.value.some((k) => (p ? k === taskKey(f, p) : k.startsWith(`repurpose:${f}:`)));
 const formOptions = computed(() => [
   { key: 'card_note', label: '图卡笔记', loading: isTaskRunning('card_note') },
   { key: 'rich_article', label: '富文本长文', loading: isTaskRunning('rich_article') },
@@ -374,12 +384,6 @@ const currentBusy = computed(() => {
 });
 const platformLabelOf = (p: string) => adapters.value.find((a) => a.key === p)?.label ?? p;
 const taskLabelOf = (f: FormKey, p: string) => `${platformLabelOf(p)}${f === 'card_note' ? '图卡笔记' : '富文本长文'}`;
-const addRunningTask = (t: RunningTask) => {
-  if (!runningTasks.value.some((x) => x.key === t.key)) runningTasks.value = [...runningTasks.value, t];
-};
-const removeRunningTask = (key: string) => {
-  runningTasks.value = runningTasks.value.filter((t) => t.key !== key);
-};
 const rendering = ref(false);
 const saving = ref(false);
 const saveState = ref('');
@@ -575,70 +579,30 @@ const renderCards = async () => {
   }
 };
 
-/* ---------- 生成：POST /repurpose → 后台跟踪 job，不锁页面 ---------- */
+/* ---------- 生成：POST /repurpose → 登记全局 store 后台跟踪，不锁页面 ---------- */
 /**
- * 任务完成时是否直接展示：仅当用户仍停在该形态/平台且没有未保存编辑时才 adopt，
- * 否则只通知、去生成记录查看——后台任务绝不抢当前编辑、不把用户切走。
+ * 完成回填：store.completed 有当前形态/平台的产物且无未保存编辑时 adopt。
+ * 生成中切页、完成时不在本页、切到别的平台——都先缓存，回来/切回时这里回填；
+ * 回填前按 output_id 重拉最新版（含完成后的编辑），不拿完成时刻快照覆盖。
  */
-const adoptIfCurrent = (task: RunningTask, output: any) => {
-  if (form.value === task.form && platform.value === task.platform && saveState.value !== '有未保存修改') {
-    adoptOutput(output);
-    return true;
-  }
-  return false;
+let adoptingRevision = 0;
+const tryAdoptCompleted = async () => {
+  const wsId = workspace.value?.id;
+  if (!wsId || saveState.value === '有未保存修改') return;
+  const entry = pipelinesStore.completed[taskKey(form.value, platform.value)];
+  if (!entry || entry.workspace_id !== wsId || entry.revision <= adoptingRevision) return;
+  const motherId = motherMode.value === 'source' ? pickedSource.value : pickedContent.value;
+  if (entry.content_id && motherId && entry.content_id !== motherId) return;
+  adoptingRevision = entry.revision;
+  const output = entry.output_id
+    ? await api.get(`/workspaces/${wsId}/repurpose/${entry.output_id}`).catch(() => entry.output)
+    : entry.output;
+  if (output) adoptOutput(output);
 };
-
-let pageAlive = true;
-onBeforeUnmount(() => { pageAlive = false; });
-
-/** 跟踪一个后台任务到终态（新任务走 socket job 事件；刷新恢复的任务无 job_id，轮询产物状态） */
-const watchTask = async (wsId: string, task: RunningTask) => {
-  try {
-    if (task.job_id) {
-      await pollJob(wsId, task.job_id, {
-        // 后端长生成 180 秒超时 + 重试一次，前端等待放宽到约 7 分钟，避免先报超时
-        interval: 1000, maxAttempts: 420,
-        onSuccess: async (job: any) => {
-          const outId = job.result?.output_id ?? job.result?.id ?? task.output_id;
-          const output = outId ? await api.get(`/workspaces/${wsId}/repurpose/${outId}`) : job.result?.repurpose ?? job.result;
-          notify(adoptIfCurrent(task, output)
-            ? `${task.label}已生成 · 消耗 ${job.credits ?? 0} 积分`
-            : `${task.label}已生成，可在生成记录里查看`);
-        },
-        onFailure: (job: any) => notify(`${task.label}生成失败，积分已退回${job?.error ? `：${job.error}` : ''}`),
-        onTimeout: () => notify(`${task.label}生成超时，可在生成记录里查看`),
-      });
-    } else if (task.output_id) {
-      for (let i = 0; i < 200 && pageAlive; i++) {
-        await new Promise((r) => setTimeout(r, 3000));
-        const output: any = await api.get(`/workspaces/${wsId}/repurpose/${task.output_id}`).catch(() => null);
-        if (!output || output.status === 'generating') continue;
-        if (output.status === 'failed') notify(`${task.label}生成失败，积分已退回${output.error ? `：${output.error}` : ''}`);
-        else notify(adoptIfCurrent(task, output) ? `${task.label}已生成` : `${task.label}已生成，可在生成记录里查看`);
-        break;
-      }
-    }
-  } finally {
-    removeRunningTask(task.key);
-  }
-};
-
-/** 刷新/重进页面后恢复运行中任务的跟踪（产物 status=generating 即真源） */
-const restoreRunningTasks = async (wsId: string) => {
-  try {
-    const rows: any = await api.get(`/workspaces/${wsId}/repurpose?status=generating&limit=20`);
-    const list = Array.isArray(rows) ? rows : rows?.items ?? [];
-    for (const r of list) {
-      const f: FormKey = r.form === 'rich_article' ? 'rich_article' : 'card_note';
-      const p = String(r.platform ?? r.format ?? '');
-      if (!p) continue;
-      const task: RunningTask = { key: taskKey(f, p), form: f, platform: p, label: taskLabelOf(f, p), output_id: r.id };
-      if (runningTasks.value.some((t) => t.key === task.key)) continue;
-      addRunningTask(task);
-      void watchTask(wsId, task);
-    }
-  } catch { /* 恢复失败不挡页面，记录页仍可见状态 */ }
-};
+watch(
+  () => [pipelinesStore.revision, form.value, platform.value, saveState.value],
+  () => { void tryAdoptCompleted(); },
+);
 
 const generate = async () => {
   const ws = await ensureWorkspace();
@@ -656,7 +620,7 @@ const generate = async () => {
     notify(`${taskLabelOf(taskForm, taskPlatform)}正在生成中，可切换形态/平台再开一个任务`);
     return;
   }
-  submittingKeys.value = [...submittingKeys.value, key];
+  pipelinesStore.beginSubmit(key);
   try {
     const body = {
       ...quotePayload(),
@@ -670,23 +634,26 @@ const generate = async () => {
     };
     // 后端契约：POST /workspaces/:id/repurpose（无 /start 子路由）
     const res: any = await api.post(`/workspaces/${id}/repurpose`, body);
-    const task: RunningTask = {
-      key, form: taskForm, platform: taskPlatform,
+    const task = {
+      key, workspace_id: id, kind: 'deep_article',
+      form: taskForm, platform: taskPlatform,
       label: taskLabelOf(taskForm, taskPlatform),
       job_id: res?.job_id, output_id: res?.output_id ?? res?.id,
+      content_id: motherMode.value === 'source' ? pickedSource.value : pickedContent.value,
+      started_at: Date.now(),
     };
     if (res?.job_id) {
-      addRunningTask(task);
-      notify(`${task.label}已开始生成，可切换形态/平台继续新建`);
-      void watchTask(id, task); // 后台跟踪，不 await——页面立刻可开下一个任务
+      pipelinesStore.track(task); // store 后台跟踪：切页完成也通知+缓存回填
+      notify(`${task.label}已开始生成，可切换页面/形态/平台继续新建`);
     } else {
-      const output = res?.output ?? res;
-      notify(adoptIfCurrent(task, output) ? `${task.label}已生成` : `${task.label}已生成，可在生成记录里查看`);
+      pipelinesStore.completeSync(task, res?.output ?? res);
+      notify(`${task.label}已生成`);
+      void tryAdoptCompleted();
     }
   } catch (e: any) {
     notify(e.message ?? '生成失败');
   } finally {
-    submittingKeys.value = submittingKeys.value.filter((k) => k !== key);
+    pipelinesStore.endSubmit(key);
   }
 };
 
@@ -750,7 +717,9 @@ const load = async () => {
     loadWorkspaceSettings(id).catch(() => {}),
   ]);
   await loadOutput(id);
-  void restoreRunningTasks(id);
+  pipelinesStore.start(id);
+  void pipelinesStore.restoreRepurposeTasks();
+  void tryAdoptCompleted();
   syncCart();
   await cart.refresh();
 };
