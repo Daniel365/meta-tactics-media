@@ -211,7 +211,8 @@ export class GatewayProxyService {
   /** 关键词搜索作品。返回归一化后的 ContentItem 数组（见 gateway 的 contracts）。 */
   async search(platform: string, keyword: string, max: number, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/search', { platform: p, keyword, max }, ctx);
+    // 稿序雷达全量首拉实测约 75s，60s 默认超时会在网关成功前先断
+    const r = await this.post('/v1/collect/search', { platform: p, keyword, max }, ctx, { timeoutMs: 150_000 });
     return { items: r?.items ?? [], failed: r?.failed ?? [], meta: r?.meta };
   }
 
@@ -224,7 +225,7 @@ export class GatewayProxyService {
    */
   async hotContent(platform: string, max: number, words = 3, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/hot-content', { platform: p, max, words }, ctx);
+    const r = await this.post('/v1/collect/hot-content', { platform: p, max, words }, ctx, { timeoutMs: 150_000 });
     return {
       items: r?.items ?? [],
       failed: r?.failed ?? [],
