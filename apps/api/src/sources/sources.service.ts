@@ -26,6 +26,7 @@ import {
 import { VideoIntelService } from '../video-intel/video-intel.service';
 import { RiskService } from '../risk/risk.service';
 import type { VideoItem } from '../video-intel/video-intel.adapter';
+import { DEFAULT_PLATFORM_MIN_LIKES, DEFAULT_PLATFORM_MIN_READS } from '../workspaces/templates';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -1564,16 +1565,30 @@ export class SourcesService {
       const n = Number(v);
       return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
     };
-    // 最低点赞：新字段 min_likes 优先，旧数据只有 low_fans_min_likes 时回落到它，
-    // 两个字段保存时同步写，避免「采集门槛」和「低粉爆款门槛」各说各话。
-    const minLikes = clampInt(parsed.min_likes ?? parsed.low_fans_min_likes, 1000, 0, 10_000_000);
+    // 分平台门槛（稿序形态）：抖音最低点赞 1000、小红书 100、公众号最低阅读 1000。
+    // 旧版全局 min_likes 不再套所有平台——用户把全局改到 500 仍采不到，
+    // 因为小红书 494 条里 ≥500 的只有 62 条、公众号点赞 ≥500 的只有 4/520 条。
+    // 存量规则没有分平台字段时直接用默认值，不拿旧全局值推导（推导等于把 bug 留着）。
+    const clampMap = (v: any, defaults: Record<string, number>) => {
+      const out: Record<string, number> = { ...defaults };
+      if (v && typeof v === 'object') {
+        for (const [k, val] of Object.entries(v)) out[normalizePlatform(k)] = clampInt(val, out[normalizePlatform(k)] ?? 0, 0, 100_000_000);
+      }
+      return out;
+    };
+    const platformMinLikes = clampMap(parsed.platform_min_likes, DEFAULT_PLATFORM_MIN_LIKES);
+    const platformMinReads = clampMap(parsed.platform_min_reads, DEFAULT_PLATFORM_MIN_READS);
     return {
       keywords: (Array.isArray(parsed.keywords) ? parsed.keywords : []).map((k: any) => String(k).trim()).filter(Boolean).slice(0, 20),
       platforms,
       per_platform: clampInt(parsed.per_platform, 10, 1, 50),
       low_fans_max: clampInt(parsed.low_fans_max, 10000, 0, 100_000_000),
-      low_fans_min_likes: minLikes,
-      min_likes: minLikes,
+      // 低粉爆款判定门槛与采集硬门槛分开：前者是选题标签口径，后者是分平台入库闸
+      low_fans_min_likes: clampInt(parsed.low_fans_min_likes, 1000, 0, 10_000_000),
+      platform_min_likes: platformMinLikes,
+      platform_min_reads: platformMinReads,
+      // 兼容旧前端/旧调用方：min_likes = 抖音门槛
+      min_likes: platformMinLikes.douyin ?? 1000,
       days: clampInt(parsed.days, 7, 0, 365),
       exclude: (Array.isArray(parsed.exclude) ? parsed.exclude : []).map((k: any) => String(k).trim()).filter(Boolean).slice(0, 20),
       monitor_note: String(parsed.monitor_note ?? '').slice(0, 500),
@@ -1632,15 +1647,28 @@ export class SourcesService {
       return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
     };
     const cur = this.rules(workspaceId);
-    const minLikes = clampInt(body.min_likes ?? body.low_fans_min_likes, cur.min_likes, 0, 10_000_000);
+    // 分平台门槛合并保存；旧调用方只传 min_likes 时只改抖音，不再一刀切所有平台
+    const mergeMap = (incoming: any, base: Record<string, number>) => {
+      const out = { ...base };
+      if (incoming && typeof incoming === 'object') {
+        for (const [k, v] of Object.entries(incoming)) out[normalizePlatform(k)] = clampInt(v, out[normalizePlatform(k)] ?? 0, 0, 100_000_000);
+      }
+      return out;
+    };
+    const platformMinLikes = mergeMap(body.platform_min_likes, cur.platform_min_likes);
+    if (body.platform_min_likes === undefined && body.min_likes !== undefined) {
+      platformMinLikes.douyin = clampInt(body.min_likes, cur.platform_min_likes.douyin ?? 1000, 0, 10_000_000);
+    }
+    const platformMinReads = mergeMap(body.platform_min_reads, cur.platform_min_reads);
     const next = {
       ...parsed,
       keywords: body.keywords !== undefined ? list(body.keywords) : cur.keywords,
       exclude: body.exclude !== undefined ? list(body.exclude) : cur.exclude,
       per_platform: clampInt(body.per_platform, cur.per_platform, 1, 50),
       days: clampInt(body.days, cur.days, 0, 365),
-      min_likes: minLikes,
-      low_fans_min_likes: minLikes,
+      platform_min_likes: platformMinLikes,
+      platform_min_reads: platformMinReads,
+      min_likes: platformMinLikes.douyin ?? 1000,
       monitor_note: body.monitor_note !== undefined ? String(body.monitor_note ?? '').slice(0, 500) : cur.monitor_note,
     };
     this.db.run(
@@ -1717,32 +1745,48 @@ export class SourcesService {
 
         const stats = {
           fetched: 0, kept: 0, added: 0, updated: 0,
-          filtered_exclude: 0, filtered_min_likes: 0, filtered_days: 0, unknown_time: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0,
+          filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0, unknown_time: 0, unknown_metric: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0,
         };
         const errors: string[] = [];
-        const perPlatform: Record<string, { fetched: number; kept: number; added: number; updated: number }> = {};
+        const perPlatform: Record<string, { fetched: number; kept: number; added: number; updated: number; filtered_exclude: number; filtered_min_likes: number; filtered_min_reads: number; filtered_days: number }> = {};
         const topicIds: string[] = [];
 
-        const applyFilters = (items: VideoItem[]) => {
+        // 分平台门槛过滤：抖音看点赞 1000、小红书看点赞 100、公众号看阅读 1000。
+        // 旧版全局 min_likes 套所有平台是「换 500 赞也没有数据」的根因。
+        const applyFilters = (items: VideoItem[], platform: string) => {
           const kept: VideoItem[] = [];
+          const filtered = { filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0 };
           const seen = new Set<string>();
           const cut = r.days > 0 ? Date.now() - r.days * 864e5 : 0;
+          const isWechat = platform === 'wechat' || platform === 'wechat_mp';
+          const minLikes = Number(r.platform_min_likes?.[platform] ?? 0);
+          const minReads = Number(r.platform_min_reads?.[platform] ?? r.platform_min_reads?.wechat ?? 0);
           for (const v of items) {
             const key = v.url || v.aweme_id;
             if (key && seen.has(key)) { stats.duplicates++; continue; }
             if (key) seen.add(key);
             const hay = `${v.title ?? ''} ${v.author?.nickname ?? ''} ${(v.hashtags ?? []).join(' ')}`.toLowerCase();
-            if (r.exclude.some((w) => w && hay.includes(w.toLowerCase()))) { stats.filtered_exclude++; continue; }
-            if (r.min_likes > 0 && Number(v.stats?.likes ?? 0) < r.min_likes) { stats.filtered_min_likes++; continue; }
+            if (r.exclude.some((w) => w && hay.includes(w.toLowerCase()))) { stats.filtered_exclude++; filtered.filtered_exclude++; continue; }
+            if (isWechat) {
+              const reads = Number(v.stats?.reads ?? 0);
+              // 阅读量上游没给（0=未取得）：不硬滤，但计数说清楚，不冒充真零
+              if (minReads > 0 && reads <= 0) stats.unknown_metric++;
+              else if (minReads > 0 && reads < minReads) { stats.filtered_min_reads++; filtered.filtered_min_reads++; continue; }
+            } else if (minLikes > 0 && Number(v.stats?.likes ?? 0) < minLikes) {
+              stats.filtered_min_likes++; filtered.filtered_min_likes++; continue;
+            }
             if (cut) {
               const t = v.published_at ? new Date(v.published_at).getTime() : NaN;
               // 发布时间上游没给：不硬滤（滤光比放行更糟），但计数说清楚
               if (!Number.isFinite(t)) stats.unknown_time++;
-              else if (t < cut) { stats.filtered_days++; continue; }
+              else if (t < cut) { stats.filtered_days++; filtered.filtered_days++; continue; }
             }
             kept.push(v);
           }
-          return kept.sort((a, b) => Number(b.stats?.likes ?? 0) - Number(a.stats?.likes ?? 0));
+          kept.sort((a, b) => isWechat
+            ? Number(b.stats?.reads ?? 0) - Number(a.stats?.reads ?? 0) || Number(b.stats?.likes ?? 0) - Number(a.stats?.likes ?? 0)
+            : Number(b.stats?.likes ?? 0) - Number(a.stats?.likes ?? 0));
+          return { kept, filtered };
         };
 
         if (mode === 'hot') {
@@ -1753,9 +1797,10 @@ export class SourcesService {
                 stats.cost_fen += Math.round(Number(r2.meta?.cost_fen ?? 0)) || 0;
               const items = toVideoItems(r2.items ?? [], 'hot_board');
               stats.fetched += items.length;
-              const kept = applyFilters(items).slice(0, r.per_platform);
+              const { kept: filteredKept, filtered } = applyFilters(items, platform);
+              const kept = filteredKept.slice(0, r.per_platform);
               const up = this.upsertRealSources(workspaceId, platform, kept);
-              perPlatform[platform] = { fetched: items.length, kept: kept.length, added: up.added, updated: up.updated };
+              perPlatform[platform] = { fetched: items.length, kept: kept.length, added: up.added, updated: up.updated, ...filtered };
               stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated; topicIds.push(...(up.ids ?? []));
               for (const f of r2.failed ?? []) errors.push(`${platformLabel(platform as any)}：${f?.message ?? f?.code ?? '部分热词采集失败'}`);
             } catch (e) {
@@ -1791,22 +1836,23 @@ export class SourcesService {
           await Promise.all(Array.from({ length: Math.min(4, tasks.length) }, worker));
           for (const platform of channel.supported_platforms) {
             const all = byPlatform.get(platform) ?? [];
-            const kept = applyFilters(all).slice(0, r.per_platform);
+            const { kept: filteredKept, filtered } = applyFilters(all, platform);
+            const kept = filteredKept.slice(0, r.per_platform);
             const up = this.upsertRealSources(workspaceId, platform, kept);
-            perPlatform[platform] = { fetched: all.length, kept: kept.length, added: up.added, updated: up.updated };
+            perPlatform[platform] = { fetched: all.length, kept: kept.length, added: up.added, updated: up.updated, ...filtered };
             stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated; topicIds.push(...(up.ids ?? []));
           }
         }
 
         const total = this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0;
-        const filteredTotal = stats.filtered_exclude + stats.filtered_min_likes + stats.filtered_days;
+        const filteredTotal = stats.filtered_exclude + stats.filtered_min_likes + stats.filtered_min_reads + stats.filtered_days;
         if (stats.added + stats.updated === 0) {
           // 分清三种「没数据」：通道全挂 / 通道有返回但被规则滤光 / 通道返回 0 条。
           // 采集免费无退分；partial 仅作降级标记（jobs 层 credits=0 不退分）。
           const reason = errors.length && stats.fetched === 0
             ? `采集通道调用失败：${errors.slice(0, 3).join('；')}`
             : stats.fetched > 0
-              ? `通道返回 ${stats.fetched} 条，但被规则全部过滤（排除词 ${stats.filtered_exclude}、点赞<${r.min_likes} 共 ${stats.filtered_min_likes}、超出近 ${r.days} 天 ${stats.filtered_days}）。可放宽最低点赞/时间范围或删减排除词后重试。`
+              ? `通道返回 ${stats.fetched} 条，但被规则全部过滤（排除词 ${stats.filtered_exclude}、低于分平台点赞门槛 ${stats.filtered_min_likes}、低于公众号阅读门槛 ${stats.filtered_min_reads}、超出近 ${r.days} 天 ${stats.filtered_days}）。可放宽对应平台门槛/时间范围或删减排除词后重试。`
               : '采集通道返回 0 条：关键词可能太窄，或该平台供给账号/额度未开通，请换宽一点的关键词或联系管理员检查网关采集供给。';
           this.logger.warn(`选题采集无入库(${workspaceId}, ${mode}): ${reason}`);
           this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'degraded' });

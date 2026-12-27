@@ -76,7 +76,7 @@
     </Panel>
 
     <!-- 01 选题 -->
-    <Panel v-if="isOn('sources')" title="01 选题 · 采集规则" description="决定选题雷达抓什么、按什么门槛筛低粉爆款。">
+    <Panel v-if="isOn('sources')" title="01 选题 · 采集规则" description="决定选题雷达抓什么：关键词、排除词、发布时间范围与分平台门槛（抖音最低点赞等）。">
       <div class="grid gap-3">
         <div class="grid gap-2">
           <span class="text-[12px] font-medium text-muted-foreground">采集平台</span>
@@ -98,20 +98,42 @@
           </div>
         </div>
 
-        <Label label="关键词（逗号分隔）">
-          <Input v-model="keywordsText" placeholder="AI 写作, 自媒体, 口播" />
+        <Label label="采集关键词（用逗号或换行分隔）">
+          <textarea v-model="keywordsText" rows="2" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-[12.5px] text-foreground" placeholder="AI 写作, 自媒体, 口播" />
+        </Label>
+
+        <Label label="排除词（用逗号分隔）">
+          <Input v-model="excludeText" placeholder="直播, 带货" />
         </Label>
 
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Label label="每平台条数"><Input v-model.number="collect.per_platform" type="number" min="1" max="50" /></Label>
-          <Label label="粉丝上限"><Input v-model.number="collect.low_fans_max" type="number" min="0" /></Label>
-          <Label label="点赞下限"><Input v-model.number="collect.low_fans_min_likes" type="number" min="0" /></Label>
-          <Label label="回看天数"><Input v-model.number="collect.days" type="number" min="1" max="90" /></Label>
+          <Label label="发布时间范围">
+            <select v-model.number="collect.days" class="h-9 w-full rounded-md border border-border bg-card px-2 text-[12.5px] text-foreground">
+              <option :value="1">近 1 天</option>
+              <option :value="3">近 3 天</option>
+              <option :value="7">近 7 天</option>
+              <option :value="14">近 14 天</option>
+              <option :value="30">近 30 天</option>
+              <option :value="0">不限时间</option>
+            </select>
+          </Label>
+          <Label label="抖音最低点赞">
+            <select v-model.number="collect.platform_min_likes.douyin" class="h-9 w-full rounded-md border border-border bg-card px-2 text-[12.5px] text-foreground">
+              <option :value="0">不限</option>
+              <option :value="100">100 赞</option>
+              <option :value="500">500 赞</option>
+              <option :value="1000">1000 赞</option>
+              <option :value="5000">5000 赞</option>
+              <option :value="10000">10000 赞</option>
+            </select>
+          </Label>
+          <Label label="小红书最低点赞"><Input v-model.number="collect.platform_min_likes.xiaohongshu" type="number" min="0" step="50" /></Label>
+          <Label label="公众号最低阅读"><Input v-model.number="collect.platform_min_reads.wechat" type="number" min="0" step="100" /></Label>
+          <Label label="视频号最低点赞"><Input v-model.number="collect.platform_min_likes.wechat_channels" type="number" min="0" step="50" /></Label>
+          <Label label="每平台最多入库"><Input v-model.number="collect.per_platform" type="number" min="1" max="50" /></Label>
+          <Label label="低粉爆款粉丝上限"><Input v-model.number="collect.low_fans_max" type="number" min="0" /></Label>
+          <Label label="低粉爆款点赞下限"><Input v-model.number="collect.low_fans_min_likes" type="number" min="0" /></Label>
         </div>
-
-        <Label label="排除词（逗号分隔）">
-          <Input v-model="excludeText" placeholder="直播, 带货" />
-        </Label>
       </div>
     </Panel>
 
@@ -508,7 +530,7 @@ const ratioPrefix = (key: string): string => {
   return c === 'vertical' ? '▯' : c === 'horizontal' ? '▭' : '□';
 };
 
-const collect = ref<any>({ platforms: [], keywords: [], per_platform: 10, low_fans_max: 10000, low_fans_min_likes: 1000, days: 7, exclude: [] });
+const collect = ref<any>({ platforms: [], keywords: [], per_platform: 10, low_fans_max: 10000, low_fans_min_likes: 1000, days: 7, exclude: [], platform_min_likes: { douyin: 1000, xiaohongshu: 100, wechat_channels: 0 }, platform_min_reads: { wechat: 1000 } });
 const writing = ref<any>({ default_goal: '理顺逻辑', length: 'keep', variants: 1, use_ip: true, avoid_words: [], retention_days: 30, skills: [] });
 const cover = ref<any>({ ratios: ['3:4'], focus: 'title', style: '', title_count: 3, resolution: SCENE_CONFIG.cover.defaults.resolution, model: SCENE_CONFIG.cover.defaults.model });
 const repurpose = ref<any>({ formats: ['wechat'], image_count: 3, theme: 'plum', article_type: '', ratios: [SCENE_CONFIG.image.defaults.ratio], resolution: SCENE_CONFIG.image.defaults.resolution, model: SCENE_CONFIG.image.defaults.model });
@@ -532,7 +554,11 @@ const hydrate = (s: any) => {
   stages.value = { ...(s?.stages ?? {}) };
   const pc = normalizePlatformConfig({ platform_config: s?.platform_config, collect: s?.collect, repurpose: s?.repurpose });
   platformConfig.value = { enabledPlatforms: [...pc.enabledPlatforms], scene: { ...(pc.scene ?? {}) } };
-  collect.value = { ...collect.value, ...(s?.collect ?? {}), platforms: [...platformConfig.value.enabledPlatforms] };
+  collect.value = {
+    ...collect.value, ...(s?.collect ?? {}), platforms: [...platformConfig.value.enabledPlatforms],
+    platform_min_likes: { douyin: 1000, xiaohongshu: 100, wechat_channels: 0, ...(s?.collect?.platform_min_likes ?? {}) },
+    platform_min_reads: { wechat: 1000, ...(s?.collect?.platform_min_reads ?? {}) },
+  };
   writing.value = { ...writing.value, ...(s?.writing ?? {}) };
   cover.value = { ...cover.value, ...(s?.cover ?? {}) };
   repurpose.value = { ...repurpose.value, ...(s?.repurpose ?? {}), formats: [...platformConfig.value.enabledPlatforms] };

@@ -50,7 +50,7 @@
         两步分开：先「立即保存采集规则」落库，再「按规则采集」按保存值采集；
         有未保存修改时采集按钮禁用，避免采的和看到的不是一套。
       -->
-      <CollapsibleModule title="采集规则" description="关键词、排除词、时间、最低点赞与补充监控要求">
+      <CollapsibleModule title="采集规则" description="采集关键词、排除词、发布时间范围与分平台门槛（抖音最低点赞等）">
         <div class="grid gap-2.5" data-testid="collect-rules">
           <p v-if="channel && channel.configured === false" class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-700" data-testid="collect-channel-warning">
             采集通道未配置，保存规则后也采不到数据。{{ channel.reason }}
@@ -59,10 +59,13 @@
             {{ channel.reason }}
           </p>
           <p class="text-[11px] leading-relaxed text-muted-foreground">
-            采集平台（工作台设置）：{{ platformText || '未配置' }}。每平台最多入库下方条数，按点赞从高到低取。
+            采集平台（工作台设置）：{{ platformText || '未配置' }}。门槛分平台算：抖音看点赞、小红书看点赞、公众号看阅读；每平台最多入库下方条数，按热度从高到低取。
+          </p>
+          <p v-if="!platformKeys.includes('douyin')" class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-700">
+            当前采集平台里没有抖音，稿序池子大头是抖音——在工作台规则里把抖音加上，才能采到那部分数据。
           </p>
           <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
-            采集关键词（逗号分隔，{{ keywordCount }} 个）
+            采集关键词（用逗号或换行分隔，{{ keywordCount }} 个）
             <textarea
               v-model="draft.keywords"
               data-testid="collect-keywords"
@@ -72,12 +75,12 @@
             />
           </label>
           <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
-            排除词（逗号分隔，标题/作者/话题命中即剔除）
+            排除词（用逗号分隔，标题/作者/话题命中即剔除）
             <Input v-model="draft.exclude" data-testid="collect-exclude" class="h-8 bg-card text-[12.5px]" placeholder="例如：直播, 带货" />
           </label>
-          <div class="flex flex-wrap items-end gap-2">
+          <div class="grid grid-cols-2 gap-2">
             <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
-              发布时间
+              发布时间范围
               <select v-model.number="draft.days" data-testid="collect-days" class="h-8 rounded-md border border-border bg-card px-2 text-[12.5px] text-foreground">
                 <option :value="1">近 1 天</option>
                 <option :value="3">近 3 天</option>
@@ -88,16 +91,36 @@
               </select>
             </label>
             <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
-              最低点赞
-              <Input v-model.number="draft.min_likes" type="number" min="0" step="100" data-testid="collect-min-likes" class="h-8 w-24 bg-card text-[12.5px]" />
+              抖音最低点赞
+              <select v-model.number="draft.douyin_min_likes" data-testid="collect-douyin-min-likes" class="h-8 rounded-md border border-border bg-card px-2 text-[12.5px] text-foreground">
+                <option :value="0">不限</option>
+                <option :value="100">100 赞</option>
+                <option :value="500">500 赞</option>
+                <option :value="1000">1000 赞</option>
+                <option :value="5000">5000 赞</option>
+                <option :value="10000">10000 赞</option>
+                <option v-if="![0,100,500,1000,5000,10000].includes(draft.douyin_min_likes)" :value="draft.douyin_min_likes">{{ draft.douyin_min_likes }} 赞</option>
+              </select>
             </label>
             <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
-              每平台条数
-              <Input v-model.number="draft.per_platform" type="number" min="1" max="50" data-testid="collect-limit" class="h-8 w-20 bg-card text-[12.5px]" />
+              小红书最低点赞
+              <Input v-model.number="draft.xiaohongshu_min_likes" type="number" min="0" step="50" data-testid="collect-xhs-min-likes" class="h-8 bg-card text-[12.5px]" />
+            </label>
+            <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
+              公众号最低阅读
+              <Input v-model.number="draft.wechat_min_reads" type="number" min="0" step="100" data-testid="collect-wechat-min-reads" class="h-8 bg-card text-[12.5px]" />
+            </label>
+            <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
+              视频号最低点赞
+              <Input v-model.number="draft.wechat_channels_min_likes" type="number" min="0" step="50" data-testid="collect-channels-min-likes" class="h-8 bg-card text-[12.5px]" />
+            </label>
+            <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
+              每平台最多入库
+              <Input v-model.number="draft.per_platform" type="number" min="1" max="50" data-testid="collect-limit" class="h-8 bg-card text-[12.5px]" />
             </label>
           </div>
           <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
-            补充监控要求
+            补充监控要求（人工核对说明）
             <textarea
               v-model="draft.monitor_note"
               data-testid="collect-monitor-note"
@@ -106,7 +129,7 @@
               class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-[12.5px] text-foreground"
               placeholder="例如：优先低粉高赞的口播号，避开纯资讯搬运"
             />
-            <span class="text-[10.5px] font-normal leading-relaxed text-muted-foreground/80">随规则保存，供后续监控与复盘参考；硬过滤只按上面的关键词/排除词/时间/点赞执行。</span>
+            <span class="text-[10.5px] font-normal leading-relaxed text-muted-foreground/80">随规则保存，供后续监控与复盘参考；硬过滤只按上面的关键词/排除词/发布时间/分平台门槛执行。</span>
           </label>
           <p v-if="dirty" class="text-[11.5px] text-amber-600" data-testid="collect-dirty">有未保存的修改，先保存再采集。</p>
           <p v-else-if="rules" class="text-[11.5px] text-muted-foreground">当前显示的是已保存规则，按规则采集将按这套规则执行。</p>
@@ -149,7 +172,8 @@ interface CollectRulesDraft {
   keywords: string[];
   exclude: string[];
   days: number;
-  min_likes: number;
+  platform_min_likes: Record<string, number>;
+  platform_min_reads: Record<string, number>;
   per_platform: number;
   monitor_note: string;
 }
@@ -183,10 +207,24 @@ const draft = reactive({
   keywords: '',
   exclude: '',
   days: 7,
-  min_likes: 1000,
+  douyin_min_likes: 1000,
+  xiaohongshu_min_likes: 100,
+  wechat_min_reads: 1000,
+  wechat_channels_min_likes: 0,
   per_platform: 10,
   monitor_note: '',
 });
+const savedThresholds = () => {
+  const r = props.rules ?? {};
+  const likes = r.platform_min_likes ?? {};
+  const reads = r.platform_min_reads ?? {};
+  return {
+    douyin: Number(likes.douyin ?? 1000),
+    xiaohongshu: Number(likes.xiaohongshu ?? 100),
+    wechat_channels: Number(likes.wechat_channels ?? 0),
+    wechat_reads: Number(reads.wechat ?? 1000),
+  };
+};
 
 /** 把已保存规则回填进草稿；只在打开抽屉或服务端规则变化且无未保存修改时调用 */
 const applySaved = () => {
@@ -195,7 +233,11 @@ const applySaved = () => {
   draft.keywords = (r.keywords ?? []).join(', ');
   draft.exclude = (r.exclude ?? []).join(', ');
   draft.days = Number(r.days ?? 7);
-  draft.min_likes = Number(r.min_likes ?? r.low_fans_min_likes ?? 1000);
+  const t = savedThresholds();
+  draft.douyin_min_likes = t.douyin;
+  draft.xiaohongshu_min_likes = t.xiaohongshu;
+  draft.wechat_channels_min_likes = t.wechat_channels;
+  draft.wechat_min_reads = t.wechat_reads;
   draft.per_platform = Number(r.per_platform ?? 10);
   draft.monitor_note = String(r.monitor_note ?? '');
 };
@@ -204,14 +246,19 @@ watch(() => props.open, (open) => { if (open) applySaved(); });
 watch(() => props.rules, () => { if (!dirty.value) applySaved(); });
 
 const keywordCount = computed(() => splitWords(draft.keywords).length);
-const platformText = computed(() => (props.rules?.platforms ?? []).join('、'));
+const PLATFORM_LABELS: Record<string, string> = { douyin: '抖音', xiaohongshu: '小红书', wechat: '公众号', wechat_channels: '视频号', bilibili: 'B站', kuaishou: '快手', weibo: '微博', zhihu: '知乎', x: 'X', youtube: 'YouTube' };
+const platformKeys = computed<string[]>(() => props.rules?.platforms ?? []);
+const platformText = computed(() => platformKeys.value.map((k) => PLATFORM_LABELS[k] ?? k).join('、'));
 const dirty = computed(() => {
   const r = props.rules;
   if (!r) return true;
   return splitWords(draft.keywords).join(',') !== (r.keywords ?? []).join(',')
     || splitWords(draft.exclude).join(',') !== (r.exclude ?? []).join(',')
     || Number(draft.days) !== Number(r.days ?? 7)
-    || Number(draft.min_likes) !== Number(r.min_likes ?? r.low_fans_min_likes ?? 1000)
+    || Number(draft.douyin_min_likes) !== savedThresholds().douyin
+    || Number(draft.xiaohongshu_min_likes) !== savedThresholds().xiaohongshu
+    || Number(draft.wechat_channels_min_likes) !== savedThresholds().wechat_channels
+    || Number(draft.wechat_min_reads) !== savedThresholds().wechat_reads
     || Number(draft.per_platform) !== Number(r.per_platform ?? 10)
     || draft.monitor_note.trim() !== String(r.monitor_note ?? '').trim();
 });
@@ -220,7 +267,12 @@ const emitSave = () => emit('save-rules', {
   keywords: splitWords(draft.keywords),
   exclude: splitWords(draft.exclude),
   days: Number(draft.days) || 0,
-  min_likes: Math.max(0, Number(draft.min_likes) || 0),
+  platform_min_likes: {
+    douyin: Math.max(0, Number(draft.douyin_min_likes) || 0),
+    xiaohongshu: Math.max(0, Number(draft.xiaohongshu_min_likes) || 0),
+    wechat_channels: Math.max(0, Number(draft.wechat_channels_min_likes) || 0),
+  },
+  platform_min_reads: { wechat: Math.max(0, Number(draft.wechat_min_reads) || 0) },
   per_platform: Math.max(1, Math.min(50, Number(draft.per_platform) || 10)),
   monitor_note: draft.monitor_note.trim(),
 });

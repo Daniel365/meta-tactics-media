@@ -889,7 +889,7 @@ const saveCollectRules = async (rules: any) => {
       collectQuote.value = { ...collectQuote.value, rules: res.rules, channel: res.channel };
     }
     applyRules(res.rules);
-    collectStatus.value = { kind: 'success', text: `采集规则已保存：${res.rules.keywords.length} 个关键词、排除词 ${res.rules.exclude.length} 个、${res.rules.days ? `近 ${res.rules.days} 天` : '不限时间'}、最低点赞 ${res.rules.min_likes}、每平台 ${res.rules.per_platform} 条。现在可以点「按规则采集」。` };
+    collectStatus.value = { kind: 'success', text: `采集规则已保存：${res.rules.keywords.length} 个关键词、排除词 ${res.rules.exclude.length} 个、${res.rules.days ? `近 ${res.rules.days} 天` : '不限时间'}、抖音最低点赞 ${res.rules.platform_min_likes?.douyin ?? 1000}、小红书 ${res.rules.platform_min_likes?.xiaohongshu ?? 100}、公众号最低阅读 ${res.rules.platform_min_reads?.wechat ?? 1000}、每平台最多入库 ${res.rules.per_platform} 条。现在可以点「按规则采集」。` };
     notify('采集规则已保存');
   } catch (e: any) {
     collectStatus.value = { kind: 'error', text: `保存采集规则失败：${e?.message ?? '未知错误'}` };
@@ -938,7 +938,7 @@ const collect = async (mode: 'rules' | 'hot' = 'rules') => {
       notify('本次采集没有新数据，原因见页面提示');
       return;
     }
-    const filtered = Number(r.filtered_exclude ?? 0) + Number(r.filtered_min_likes ?? 0) + Number(r.filtered_days ?? 0);
+    const filtered = Number(r.filtered_exclude ?? 0) + Number(r.filtered_min_likes ?? 0) + Number(r.filtered_min_reads ?? 0) + Number(r.filtered_days ?? 0);
     const parts = [`采集完成：新增 ${r.added ?? 0} 条、更新 ${r.updated ?? 0} 条（通道返回 ${r.fetched ?? 0} 条`];
     if (filtered) parts.push(`规则过滤 ${filtered} 条`);
     if (r.errors?.length) parts.push(`部分失败：${r.errors.slice(0, 2).join('；')}`);

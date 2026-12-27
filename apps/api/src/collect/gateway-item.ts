@@ -64,6 +64,10 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
       comments: typeof stats.comment === 'number' ? stats.comment : 0,
       shares: typeof stats.share === 'number' ? stats.share : 0,
       collects: typeof stats.collect === 'number' ? stats.collect : 0,
+      // 公众号阅读量在条目顶层 read_count（不在 stats 里）；丢了它公众号就只能拿点赞卡门槛，永远过不了
+      reads: typeof c.read_count === 'number' ? c.read_count
+        : typeof stats.read === 'number' ? stats.read
+        : typeof stats.reads === 'number' ? stats.reads : 0,
     },
     // gateway 已经把它转成秒；metadream 的 duration 也是秒。没取到是 null，不补 0
     duration,

@@ -17,11 +17,25 @@ export interface CollectRules {
   low_fans_min_likes: number;
   days: number;
   exclude: string[];
-  /** 采集硬门槛：最低点赞（与 low_fans_min_likes 同步，旧数据只有后者时回落到后者） */
+  /** 旧版全局最低点赞（已废弃为硬门槛：只作兼容回显，等于抖音门槛；硬过滤走分平台门槛） */
   min_likes?: number;
+  /**
+   * 分平台最低点赞（稿序形态：只有抖音标 1000 赞，其它平台各按自己的量级）。
+   * 全局一个 min_likes 套所有平台会把小红书/公众号滤光——公众号点赞最高才几百。
+   */
+  platform_min_likes?: Record<string, number>;
+  /** 分平台最低阅读（公众号看阅读量不看点赞，阅读量在网关条目 read_count） */
+  platform_min_reads?: Record<string, number>;
   /** 补充监控要求（自由文本，随规则保存；不作硬过滤） */
   monitor_note?: string;
 }
+
+/** 分平台门槛默认值：抖音 1000 赞（稿序截图口径）、小红书 100 赞、公众号阅读 1000，其余不限（0）靠排序取前 N */
+export const DEFAULT_PLATFORM_MIN_LIKES: Record<string, number> = {
+  douyin: 1000, xiaohongshu: 100, wechat_channels: 0,
+  bilibili: 0, kuaishou: 0, weibo: 0, zhihu: 0, x: 0, youtube: 0,
+};
+export const DEFAULT_PLATFORM_MIN_READS: Record<string, number> = { wechat: 1000 };
 
 export interface WritingRules {
   default_goal: string;
@@ -244,7 +258,11 @@ export const STAGE_META: Array<{ key: StageKey; index: string; label: string; pa
 
 /** 由模板生成一份完整规则快照（写入 workspace_settings 的各列 JSON） */
 export function rulesFromTemplate(t: WorkspaceTemplate) {
-  const collect_rules = { ...t.collect };
+  const collect_rules = {
+    ...t.collect,
+    platform_min_likes: { ...DEFAULT_PLATFORM_MIN_LIKES, ...(t.collect.platform_min_likes ?? {}) },
+    platform_min_reads: { ...DEFAULT_PLATFORM_MIN_READS, ...(t.collect.platform_min_reads ?? {}) },
+  };
   const repurpose_rules = { ...t.repurpose };
   return {
     stage_enabled: { ...t.stages },

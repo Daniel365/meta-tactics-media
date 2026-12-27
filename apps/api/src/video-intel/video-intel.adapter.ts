@@ -23,7 +23,7 @@ export interface VideoItem {
     follower_count: number;
     avatar_url: string;
   };
-  stats: { plays: number; likes: number; comments: number; shares: number; collects: number };
+  stats: { plays: number; likes: number; comments: number; shares: number; collects: number; reads?: number };
   duration?: number | null;
   hashtags: string[];
   status?: string;
