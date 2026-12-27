@@ -224,7 +224,7 @@ const stageOn = (key: string) => {
 
 /**
  * 导航树：只渲染 NavNode.children（有组的节点）与 NavNode.path（帮助这类单行入口）。
- * 折叠状态存 localStorage，收起态没有组标题，折叠不可见也不可操作，所以忽略它全部展开。
+ * 分组每次进入默认全部展开，手动折叠不持久化；侧栏收起态没有组标题，忽略分组折叠全部展开图标。
  */
 const nav = useNavState();
 onMounted(() => nav.load());

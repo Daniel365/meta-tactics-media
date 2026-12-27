@@ -121,13 +121,11 @@ const goHelper = (to: string) => {
 const announcements = ref<any[]>([]);
 const showTop = ref(false);
 
-const COLLAPSE_KEY = 'metadream-sidebar-collapsed';
+const LEGACY_COLLAPSE_KEY = 'metadream-sidebar-collapsed';
+/** 侧栏每次进入默认展开；手动收起只在本次会话有效，不持久化 */
 const collapsed = ref(false);
 const toggleCollapse = () => {
   collapsed.value = !collapsed.value;
-  try {
-    localStorage.setItem(COLLAPSE_KEY, collapsed.value ? '1' : '0');
-  } catch { /* noop */ }
 };
 
 const STAGE_MAP: Record<string, string> = {
@@ -165,8 +163,9 @@ watch(() => route.path, () => {
 const onSidebarToggle = (e: Event) => { collapsed.value = Boolean((e as CustomEvent).detail?.collapsed); };
 onMounted(async () => {
   window.addEventListener('metadream:toggle-sidebar', onSidebarToggle);
+  collapsed.value = false;
   try {
-    collapsed.value = localStorage.getItem(COLLAPSE_KEY) === '1';
+    localStorage.removeItem(LEGACY_COLLAPSE_KEY);
   } catch { /* noop */ }
   window.addEventListener('scroll', onScroll, { passive: true });
 
