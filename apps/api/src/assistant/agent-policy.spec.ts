@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import {
   aggregateBatchStatus, authorizationDecision, clientVerificationKind, fallbackPlan,
-  goalProgress, inQuietHours, normalizeAutonomyLevel, parseModelPlan, rulePlan,
-  scheduleDue, scheduleTemplatePlan, stepNeedsConfirmation,
+  goalProgress, inQuietHours, nextRunAt, normalizeAutonomyLevel, parseModelPlan,
+  parseScheduleSpeech, rulePlan, scheduleDue, scheduleTemplatePlan,
+  stepNeedsConfirmation, verifyRunOutcome, verifyStepOutcome,
 } from './agent-policy';
 import { toolContract, toolFor } from './assistant-policy';
 
@@ -134,6 +135,37 @@ check('工具注册表四类契约字段齐全', () => {
   }
   assert.equal(toolContract(toolFor('user', 'client.navigate')!).tool_kind, 'client');
   assert.equal(toolContract(toolFor('user', 'expert.topic_planner')!).tool_kind, 'expert');
+});
+
+check('验收：产物不全不报完成，降级/部分/跳过不抹平', () => {
+  assert.equal(verifyStepOutcome('user.cover', { images: [] }).ok, false);
+  assert.equal(verifyStepOutcome('user.cover', { images: ['a.png'] }).ok, true);
+  assert.equal(verifyStepOutcome('user.repurpose', { output_id: 'o1', format: 'wechat' }).ok, false);
+  assert.equal(verifyStepOutcome('user.repurpose',
+    { output_id: 'o1', format: 'wechat', summary: '摘要', cover_prompt: '封面词' }).ok, true);
+  assert.equal(verifyStepOutcome('user.publish', { published: true, partial: true }).ok, false);
+  assert.equal(verifyStepOutcome('user.topics', { degraded: true }).level, 'degraded');
+  const run = verifyRunOutcome([
+    { tool: 'user.draft', status: 'succeeded', result: { content_id: 'c1', title: 't', body: 'x'.repeat(30) } },
+    { tool: 'user.cover', status: 'skipped', result: {} },
+  ]);
+  assert.equal(run.level, 'partial');
+});
+
+check('定时话术：对话建/停/列与下次运行', () => {
+  const create = parseScheduleSpeech('每天早上8点半给我10个健身选题，预算20');
+  assert.equal(create?.action, 'create');
+  assert.equal(create?.time, '08:30');
+  assert.equal(create?.budget_credits, 20);
+  const weekly = parseScheduleSpeech('每周一 09:30 做复盘');
+  assert.equal(weekly?.cadence, 'weekly');
+  assert.equal(weekly?.weekday, 1);
+  assert.equal(weekly?.template, 'weekly_review');
+  assert.equal(parseScheduleSpeech('停掉晨间选题定时')?.action, 'stop');
+  assert.equal(parseScheduleSpeech('我有哪些定时')?.action, 'list');
+  assert.equal(parseScheduleSpeech('帮我写一篇稿'), null);
+  const now = new Date(2026, 11, 28, 9, 0); // 周一
+  assert.ok(nextRunAt({ cadence: 'daily', time: '08:30', now })?.startsWith('2026-12-29'));
 });
 
 console.log(`agent-policy spec: ${passed} passed`);

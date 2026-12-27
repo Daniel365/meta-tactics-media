@@ -8,8 +8,9 @@ import { RealtimeService } from '../realtime/realtime.service';
 import { AssistantService, type AssistantPrincipal } from './assistant.service';
 import { AgentPlanner } from './agent-planner';
 import {
-  aggregateBatchStatus, goalProgress, normalizeAutonomyLevel, normalizeMemoryLayer,
-  scheduleDue, scheduleTemplatePlan,
+  aggregateBatchStatus, goalProgress, nextRunAt, normalizeAutonomyLevel,
+  normalizeMemoryLayer, parseScheduleSpeech, scheduleDue, scheduleTemplatePlan,
+  verifyRunOutcome,
 } from './agent-policy';
 import { toolRegistry } from './assistant-policy';
 import { runtimeConfigString } from '../config-center/runtime-config';
@@ -134,6 +135,16 @@ export class PersonalAgentService implements OnModuleInit {
       return { kind: 'answer', answer, plan_source: 'chat_status', intent: 'status', run: null, quote: null };
     }
 
+    // 定时活靠说话：建/停/开/列，不进即时委托
+    const speech = parseScheduleSpeech(message);
+    if (speech) {
+      const answer = this.handleScheduleSpeech(req, principal, speech, workspaceId);
+      this.appendMessage(principal.id, 'assistant', answer, {
+        workspace_id: workspaceId, payload: { kind: 'schedule', action: speech.action },
+      });
+      return { kind: 'answer', answer, plan_source: 'chat_schedule', intent: `schedule_${speech.action}`, run: null, quote: null };
+    }
+
     // Planner 真消费记忆（身份/目标/偏好层）+ 目标 + 技能
     const memories = this.assistant.listMemory(principal, { workspaceId })
       .map((m: any) => ({ layer: m.layer, key: m.key, value: m.value }));
@@ -213,19 +224,26 @@ export class PersonalAgentService implements OnModuleInit {
           `SELECT id FROM assistant_messages WHERE owner_id=? AND run_id=?
            AND payload_json LIKE '%"kind":"run_final"%' LIMIT 1`, ownerId, r.id);
         if (exists) continue;
-        const started = this.db.get<any>(
-          'SELECT id FROM assistant_messages WHERE owner_id=? AND run_id=? LIMIT 1', ownerId, r.id);
-        if (!started) continue;
         const spent = this.assistant.spentCredits(r.id);
+        const steps = this.db.all<any>(
+          'SELECT tool,status,result_json FROM assistant_steps WHERE run_id=? ORDER BY seq ASC', r.id)
+          .map((x) => ({ tool: x.tool, status: x.status, result: safeJson(x.result_json) }));
+        const verification = verifyRunOutcome(steps);
+        const levelText = verification.level === 'full' ? '验收通过'
+          : verification.level === 'degraded' ? '做完了（有降级，卡片里标明）'
+          : verification.level === 'partial' ? '做完了（部分/跳过，卡片里标明）' : '验收未通过';
         const text = r.status === 'completed'
-          ? `「${r.goal}」做完了，做到待发布（花了 ${spent} 积分），产物在上面卡片里点开就能看，发布前等你确认。`
+          ? `「${r.goal}」${levelText}，花了 ${spent} 积分，产物在上面卡片里点开就能看，发布前等你确认。`
           : r.status === 'cancelled'
             ? `「${r.goal}」已停下。`
-            : `「${r.goal}」没做成，原因在上面卡片里；说一句「重试」或换个说法我再试。`;
+            : `「${r.goal}」没做成${verification.missing.length ? `，缺：${verification.missing.join('、')}` : ''}；说一句「重试」或换个说法我再试。`;
         this.appendMessage(ownerId, 'assistant', text, {
           workspace_id: r.workspace_id ?? '', run_id: r.id,
-          payload: { kind: 'run_final', status: r.status },
+          payload: { kind: 'run_final', status: r.status, outcome_level: verification.level, verification, spent_credits: spent },
         });
+        this.db.run(
+          'UPDATE assistant_schedules SET last_result=?,updated_at=? WHERE last_run_id=?',
+          `${r.status}:${verification.level}`, now(), r.id);
       }
     } catch { /* 对账失败不阻断对话读取 */ }
   }
@@ -519,7 +537,7 @@ export class PersonalAgentService implements OnModuleInit {
     return {
       schedules: this.db.all<any>(
         'SELECT * FROM assistant_schedules WHERE owner_id=? ORDER BY created_at DESC', principal.id)
-        .map((r) => ({ ...r, enabled: !!r.enabled })),
+        .map((r) => ({ ...r, enabled: !!r.enabled, next_run_at: r.enabled ? nextRunAt({ cadence: r.cadence, time: r.time, weekday: r.weekday, last_run_date: r.last_run_date ?? '', now: new Date() }) : null })),
     };
   }
   createSchedule(req: any, body: any = {}) {
@@ -561,6 +579,36 @@ export class PersonalAgentService implements OnModuleInit {
     return { ok: true, schedules: this.listSchedules(principal).schedules };
   }
 
+  /** 对话定时：建/停/开/列，回复报清下次运行与预算封顶 */
+  private handleScheduleSpeech(req: any, principal: AssistantPrincipal, speech: any, workspaceId: string): string {
+    const fmtNext = (r: any) => {
+      const n = nextRunAt({ cadence: r.cadence, time: r.time, weekday: r.weekday, last_run_date: r.last_run_date ?? '', now: new Date() });
+      return n ? new Date(n).toLocaleString('zh-CN', { hour12: false }) : '待定';
+    };
+    if (speech.action === 'list') {
+      const list = this.listSchedules(principal).schedules;
+      if (!list.length) return '现在没有定时活。跟我说一句「每天早上8点半给我10个健身选题」我就建好。';
+      return `有 ${list.length} 个定时：${list.map((r: any) => `「${r.title || r.keyword || r.template}」${r.cadence === 'weekly' ? '每周' : '每天'} ${r.time}${r.enabled ? `，下次 ${fmtNext(r)}` : '（已停）'}`).join('；')}。`;
+    }
+    if (speech.action === 'stop' || speech.action === 'start') {
+      const list = this.listSchedules(principal).schedules
+        .filter((r: any) => speech.action === 'stop' ? r.enabled : !r.enabled);
+      if (!list.length) return speech.action === 'stop' ? '没有正在跑的定时，不用停。' : '没有停着的定时。';
+      for (const r of list) this.updateSchedule(req, r.id, { enabled: speech.action === 'start' });
+      return speech.action === 'stop'
+        ? `好，已停掉 ${list.length} 个定时，不会再自动跑。`
+        : `好，已开启 ${list.length} 个定时，下次 ${fmtNext(list[0])}。`;
+    }
+    const budget = speech.budget_credits ?? (speech.template === 'scheduled_draft' ? 50 : 20);
+    const created = this.createSchedule(req, {
+      template: speech.template, title: speech.goal || '定时委托', keyword: speech.goal,
+      cadence: speech.cadence, time: speech.time, weekday: speech.weekday,
+      budget_credits: budget, workspace_id: workspaceId,
+    });
+    const r = created.schedules[0];
+    return `好，定时建好了：${speech.cadence === 'weekly' ? '每周' : '每天'} ${speech.time} 做「${speech.goal || '定时委托'}」，单次预算封顶 ${budget} 积分，下次运行 ${fmtNext(r)}。到点我做完会把结果带回这段对话并验收，发布前仍等你确认；说「停掉定时」随时停。`;
+  }
+
   /** 到点建 run：预批准预算封顶（schedule 本身即服务端授权），免打扰顺延，全局暂停不跑 */
   async runDueSchedules(nowDate = new Date()) {
     this.assistant.ensureTables();
@@ -576,7 +624,13 @@ export class PersonalAgentService implements OnModuleInit {
         now: nowDate,
       });
       if (!due.due) continue;
-      const plan = scheduleTemplatePlan(r.template, r.keyword);
+      // 先抢占再建 run，防崩溃/多实例重复触发重复扣费
+      this.db.run(
+        `UPDATE assistant_schedules SET last_run_date=?,updated_at=? WHERE id=? AND (last_run_date IS NULL OR last_run_date<>?)`,
+        due.today, now(), r.id, due.today);
+      const claimed: any = this.db.get('SELECT last_run_date FROM assistant_schedules WHERE id=?', r.id);
+      if (claimed?.last_run_date !== due.today) continue;
+      const plan = scheduleTemplatePlan(r.template, r.keyword || r.title);
       try {
         const created: any = await this.assistant.createRun(
           { surface: 'user', id: r.owner_id },
@@ -592,9 +646,14 @@ export class PersonalAgentService implements OnModuleInit {
         this.db.run(
           `UPDATE assistant_schedules SET last_run_date=?,last_run_id=?,last_result=?,updated_at=? WHERE id=?`,
           due.today, created.run.id, created.run.status, now(), r.id);
+        this.appendMessage(r.owner_id, 'assistant',
+          created.run.status === 'awaiting_approval'
+            ? `定时活「${plan.goal}」到点了，预计 ${created.quote?.total_credits ?? 0} 积分超过封顶 ${r.budget_credits}，等你批准预算我再做。`
+            : `定时活「${plan.goal}」到点了，我开始做，做完带结果回来验收。`,
+          { workspace_id: r.workspace_id ?? '', run_id: created.run.id, payload: { kind: 'schedule_started', schedule_id: r.id } });
         this.assistant.addInboxItem({
           owner_id: r.owner_id, workspace_id: r.workspace_id ?? '',
-          type: 'schedule_result', title: `定时委托已启动：${plan.goal}`,
+          type: 'schedule_result', title: created.run.status === 'awaiting_approval' ? `定时委托等你批准预算：${plan.goal}` : `定时委托已启动：${plan.goal}`,
           reason: `预算封顶 ${r.budget_credits} 积分，状态 ${created.run.status}`,
           target_type: 'run', target_id: created.run.id, run_id: created.run.id,
           action: { open: 'task' }, quote_credits: created.quote?.total_credits ?? 0,
@@ -602,9 +661,13 @@ export class PersonalAgentService implements OnModuleInit {
         });
         ran++;
       } catch (e: any) {
+        // 失败回滚抢占以便下个周期重试，并回对话明示（不静默）
         this.db.run(
           'UPDATE assistant_schedules SET last_run_date=?,last_result=?,updated_at=? WHERE id=?',
-          due.today, `failed:${String(e?.message ?? e).slice(0, 200)}`, now(), r.id);
+          r.last_run_date ?? '', `failed:${String(e?.message ?? e).slice(0, 200)}`, now(), r.id);
+        this.appendMessage(r.owner_id, 'assistant',
+          `定时活「${plan.goal}」这次没启动成：${String(e?.message ?? e).slice(0, 120)}。未扣费，下个周期我再试。`,
+          { workspace_id: r.workspace_id ?? '', payload: { kind: 'schedule_failed', schedule_id: r.id } });
       }
     }
     return { ran };

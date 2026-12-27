@@ -384,3 +384,147 @@ export function clientVerificationKind(tool: string): 'self_report' | 'verify_wr
   return ['client.navigate', 'client.set_filter', 'client.toggle_theme', 'client.copy_url', 'client.refresh']
     .includes(tool) ? 'self_report' : 'verify_write';
 }
+
+/* ---------------- 验收（执行与验收分离，确定性查证） ---------------- */
+
+export type VerifyLevel = 'full' | 'degraded' | 'partial' | 'failed';
+export interface VerifyOutcome { ok: boolean; level: VerifyLevel; missing: string[]; warnings: string[] }
+
+const hasText = (v: unknown, min = 1) => String(v ?? '').trim().length >= min;
+const arrLen = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+
+/**
+ * 单步产物验收：外部任务报 success 不算完成，产物字段齐全才算。
+ * result 为步骤 result_json，detail 为业务回查详情（可空，缺则按 result 判并记 warning）。
+ */
+export function verifyStepOutcome(tool: string, result: any = {}, detail: any = null): VerifyOutcome {
+  const missing: string[] = []; const warnings: string[] = [];
+  const r = result ?? {}; const d = detail ?? {};
+  if (r.partial === true || d.partial === true) warnings.push('partial_result');
+  if (r.degraded === true || d.degraded === true) warnings.push('degraded_result');
+  switch (tool) {
+    case 'user.topics': {
+      const n = Math.max(arrLen(r.topic_ids), arrLen(r.topics),
+        Number(r.candidate_count ?? r.topic_count ?? 0),
+        Number(r.added_count ?? r.added ?? 0) + Number(r.updated_count ?? r.updated ?? 0));
+      if (!(n > 0) && !warnings.includes('degraded_result')) missing.push('topics_candidates');
+      break;
+    }
+    case 'user.draft':
+      if (!hasText(r.content_id ?? d.content_id ?? d.id)) missing.push('draft_content_id');
+      if (!hasText(r.title ?? d.title)) warnings.push('draft_title_unverified');
+      if (!hasText(r.body ?? d.body, 20)) warnings.push('draft_body_unverified');
+      break;
+    case 'user.production':
+      if (!hasText(r.output_url ?? d.output_url ?? d.video_url)) missing.push('production_output_url');
+      break;
+    case 'user.cover':
+      if (!(arrLen(r.images) > 0 || hasText(r.image_url ?? d.image_url) || arrLen(d.images) > 0)) missing.push('cover_image');
+      break;
+    case 'user.repurpose': {
+      if (!hasText(r.output_id ?? d.output_id ?? d.id)) missing.push('repurpose_output_id');
+      const format = String(r.format ?? d.format ?? '');
+      if (format === 'wechat' || format === '公众号') {
+        if (!hasText(d.summary ?? d.digest ?? r.summary ?? r.digest)) missing.push('wechat_summary');
+        if (!hasText(d.cover_prompt ?? r.cover_prompt)) missing.push('wechat_cover_prompt');
+      } else if (format === 'xiaohongshu' || format === '小红书') {
+        if (!hasText(d.caption ?? r.caption)) missing.push('xiaohongshu_caption');
+      }
+      break;
+    }
+    case 'user.publish':
+      if (r.published !== true && d.published !== true) missing.push('publish_receipt');
+      if (r.partial === true) missing.push('publish_partial');
+      break;
+    case 'user.publish_preview':
+      warnings.push('preview_only_not_published');
+      break;
+    default:
+      break;
+  }
+  if (missing.length) return { ok: false, level: 'failed', missing, warnings };
+  const level: VerifyLevel = warnings.includes('partial_result') ? 'partial'
+    : warnings.includes('degraded_result') ? 'degraded' : 'full';
+  return { ok: true, level, missing, warnings };
+}
+
+/** run 级验收：全步 full 才 completed；含降级/部分/跳过核心步为 partial 口径 */
+export function verifyRunOutcome(steps: Array<{ tool: string; status: string; result?: any }>): VerifyOutcome {
+  const missing: string[] = []; const warnings: string[] = [];
+  let level: VerifyLevel = 'full';
+  for (const s of steps ?? []) {
+    if (s.status === 'skipped') { warnings.push(`skipped:${s.tool}`); if (level === 'full') level = 'partial'; continue; }
+    if (s.status !== 'succeeded') continue;
+    const v = verifyStepOutcome(s.tool, s.result ?? {});
+    missing.push(...v.missing.map((m) => `${s.tool}:${m}`));
+    warnings.push(...v.warnings.map((w) => `${s.tool}:${w}`));
+    if (v.level === 'partial') level = 'partial';
+    else if (v.level === 'degraded' && level === 'full') level = 'degraded';
+  }
+  if (missing.length) return { ok: false, level: 'failed', missing, warnings };
+  return { ok: true, level, missing, warnings };
+}
+
+/* ---------------- 定时话术解析 / 下次运行 ---------------- */
+
+export interface ScheduleSpeech {
+  action: 'create' | 'stop' | 'list' | 'start';
+  cadence: 'daily' | 'weekly';
+  time: string; weekday: number | null;
+  goal: string; template: ScheduleTemplate; budget_credits: number | null;
+}
+
+/** 对话定时解析：每天/每周X HH:MM 做什么；停/开/列定时。解析不出返回 null 走澄清，不猜。 */
+export function parseScheduleSpeech(message: string): ScheduleSpeech | null {
+  const q = String(message ?? '').trim();
+  if (!q) return null;
+  const isScheduleWord = /(定时|每天|每日|每周|每星期|晨间|早上\s*\d|晚上\s*\d)/.test(q);
+  if (/(有哪些|列出|查看).{0,6}定时|定时.{0,4}(有哪些|列表)/.test(q)) {
+    return { action: 'list', cadence: 'daily', time: '08:00', weekday: null, goal: '', template: 'daily_briefing', budget_credits: null };
+  }
+  if (/(停掉|停止|暂停|取消|关掉).{0,10}(定时|晨间|每日|每周)|定时.{0,6}(停|暂停|取消)/.test(q)) {
+    return { action: 'stop', cadence: 'daily', time: '08:00', weekday: null, goal: q, template: 'daily_briefing', budget_credits: null };
+  }
+  if (/(开启|恢复|打开).{0,10}定时/.test(q)) {
+    return { action: 'start', cadence: 'daily', time: '08:00', weekday: null, goal: q, template: 'daily_briefing', budget_credits: null };
+  }
+  if (!isScheduleWord) return null;
+  const timeM = /(\d{1,2})[:：](\d{2})/.exec(q) ?? /(早上|上午|中午|下午|晚上)?\s*(\d{1,2})\s*点(?:(\d{1,2})\s*分?)?/.exec(q);
+  let hour = 8; let minute = 0;
+  if (timeM) {
+    if (timeM[0].includes(':') || timeM[0].includes('：')) { hour = Number(timeM[1]); minute = Number(timeM[2]); }
+    else {
+      hour = Number(timeM[2]); minute = /点半/.test(q) ? 30 : Number(timeM[3] ?? 0);
+      if ((timeM[1] === '下午' || timeM[1] === '晚上') && hour < 12) hour += 12;
+    }
+  }
+  if (hour > 23 || minute > 59) return null;
+  const time = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  const weekdayMap: Record<string, number> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+  const wdM = /每(?:周|星期)([日天一二三四五六])/.exec(q);
+  const cadence = wdM ? 'weekly' : 'daily';
+  const weekday = wdM ? weekdayMap[wdM[1]] : null;
+  const budgetM = /预算\s*(\d+)\s*(积分|分)?/.exec(q);
+  const goal = q.replace(/(每天|每日|每周[日天一二三四五六]?|每星期[日天一二三四五六]?|定时|早上|上午|下午|晚上|\d{1,2}[:：]\d{2}|\d{1,2}\s*点(\d{1,2}\s*分?)?|预算\s*\d+\s*(积分|分)?|帮我|给我|请)/g, ' ')
+    .replace(/\s+/g, ' ').trim().slice(0, 120);
+  const template: ScheduleTemplate = /(复盘|下周计划)/.test(q) ? 'weekly_review'
+    : /(备稿|成稿|做成|待发布|流水线)/.test(q) ? 'scheduled_draft'
+    : /(盯守|热点|监控)/.test(q) ? 'topic_watch' : 'daily_briefing';
+  return { action: 'create', cadence, time, weekday, goal, template, budget_credits: budgetM ? Number(budgetM[1]) : null };
+}
+
+/** 下次运行时刻（服务器本地时区口径，展示用；触发判定仍走 scheduleDue） */
+export function nextRunAt(input: { cadence: string; time: string; weekday?: number | null; last_run_date?: string; now: Date }): string | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(input.time ?? '').trim());
+  if (!m) return null;
+  const p = (n: number) => String(n).padStart(2, '0');
+  for (let add = 0; add < 8; add += 1) {
+    const d = new Date(input.now.getFullYear(), input.now.getMonth(), input.now.getDate() + add, Number(m[1]), Number(m[2]));
+    const dateStr = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    if (d.getTime() <= input.now.getTime()) continue;
+    if (input.last_run_date === dateStr) continue;
+    if (input.cadence === 'weekly' && input.weekday !== null && input.weekday !== undefined && d.getDay() !== Number(input.weekday)) continue;
+    return d.toISOString();
+  }
+  return null;
+}

@@ -20,7 +20,7 @@ import { AiService } from '../common/ai.service';
 import { runtimeConfigBool, runtimeConfigNumber, runtimeConfigValue } from '../config-center/runtime-config';
 import {
   authorizationDecision, clientVerificationKind, modeForAutonomy, normalizeAutonomyLevel,
-  normalizeMemoryLayer, stepNeedsConfirmation, type AutonomyLevel,
+  normalizeMemoryLayer, stepNeedsConfirmation, verifyRunOutcome, type AutonomyLevel,
 } from './agent-policy';
 import {
   ASSISTANT_SUBAGENTS, ASSISTANT_TOOLS, AssistantMemoryRecord, AssistantSurface,
@@ -1318,15 +1318,44 @@ export class AssistantService implements OnModuleInit {
       "SELECT COUNT(*) AS n FROM assistant_steps WHERE run_id=? AND status='failed_final'", runId);
     if (!left && !failed) {
       const spent = this.spentCredits(runId);
+      // 验收闸门：步骤全终态不等于完成，产物不全不报完成
+      const verifySteps = this.db.all<any>(
+        'SELECT tool,status,result_json FROM assistant_steps WHERE run_id=? ORDER BY idx', runId)
+        .map((x) => ({ tool: x.tool, status: x.status, result: safeJson(x.result_json) }));
+      const verification = verifyRunOutcome(verifySteps);
+      if (!verification.ok) {
+        this.db.run("UPDATE assistant_runs SET status='failed',spent_credits=?,updated_at=? WHERE id=? AND status<>'cancelled'",
+          spent, now(), runId);
+        this.emitEvent(principal, runId, 'run.verification_failed', {
+          spentCredits: spent, spent_credits: spent, verification,
+        });
+        if (principal.surface === 'user') {
+          this.addInboxItem({
+            owner_id: principal.id, workspace_id: run.workspace_id ?? '',
+            type: 'task_failed', title: `委托验收未通过：${String(run.goal ?? '').slice(0, 60)}`,
+            reason: `缺：${verification.missing.join('、')}；实际花费 ${spent} 积分，可重试`,
+            target_type: 'run', target_id: runId, run_id: runId,
+            action: { open: 'task' }, quote_credits: spent,
+            dedupe_key: `run_verification_failed:${runId}`,
+          });
+        }
+        return;
+      }
       const res: any = this.db.run(
         "UPDATE assistant_runs SET status='completed',spent_credits=?,updated_at=? WHERE id=? AND status<>'cancelled'",
         spent, now(), runId);
       if (res?.changes) {
-        this.emitEvent(principal, runId, 'run.completed', { spentCredits: spent, spent_credits: spent });
+        this.emitEvent(principal, runId, 'run.completed', {
+          spentCredits: spent, spent_credits: spent,
+          outcome_level: verification.level, verification,
+        });
         if (principal.surface === 'user') {
           this.addInboxItem({
             owner_id: principal.id, workspace_id: run.workspace_id ?? '',
-            type: 'task_completed', title: `委托已推进到待发布/完成：${String(run.goal ?? '').slice(0, 60)}`,
+            type: 'task_completed',
+            title: verification.level === 'full'
+              ? `委托已验收完成：${String(run.goal ?? '').slice(0, 60)}`
+              : `委托已完成（${verification.level === 'degraded' ? '有降级' : '部分/跳过'}）：${String(run.goal ?? '').slice(0, 60)}`,
             reason: `实际花费 ${spent} 积分，产物可点开检查，发布前等你确认`,
             target_type: 'run', target_id: runId, run_id: runId,
             action: { open: 'task' }, quote_credits: spent,
@@ -2385,6 +2414,19 @@ export class AssistantService implements OnModuleInit {
       artifactRefId = String(enriched.project_id ?? artifactRefId);
     } else if (step.tool === 'user.repurpose') {
       if (jobResult?.output_id) enriched.output_id = jobResult.output_id;
+      enriched.format = prev?.format ?? enriched.format ?? 'wechat';
+      // 验收回查：摘要/封面提示词/发布文案以产物 payload 为准，不自报
+      try {
+        const oid = String(enriched.output_id ?? '');
+        if (oid && this.tableExists('repurpose_outputs')) {
+          const row: any = this.db.get('SELECT payload_json FROM repurpose_outputs WHERE id=?', oid);
+          const payload = safeJson(row?.payload_json);
+          enriched.digest = payload.digest ?? '';
+          enriched.summary = payload.digest ?? '';
+          enriched.caption = payload.caption ?? '';
+          enriched.cover_prompt = payload.cover?.prompt ?? payload.cover_prompt ?? '';
+        }
+      } catch { /* 回查失败由验收层判缺项，不假成功 */ }
       summary = `一稿多吃完成（${prev?.format ?? ''}）`;
       artifactRefId = String(enriched.output_id ?? artifactRefId);
     } else if (step.tool === 'user.production') {
