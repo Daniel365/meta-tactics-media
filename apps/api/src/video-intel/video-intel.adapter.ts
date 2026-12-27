@@ -30,6 +30,8 @@ export interface VideoItem {
   fetched_at: string;
   /** 发布时间（gateway ContentItem.published_at）；上游不给时为 null，不拿抓取时间冒充 */
   published_at?: string | null;
+  /** 失效/下架/违规原因；有值表示这条不该进选题池，采集过滤时计数明示 */
+  unavailable_reason?: string | null;
 }
 
 export interface CollectorAdapter {

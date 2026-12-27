@@ -55,7 +55,7 @@ export const createSourcesFilters = (): SourcesFilterState => ({
   source: '全部',
   kind: '全部',
   days: '全部',
-  sort: 'heat',
+  sort: 'new', // 默认最新发布在前（2026-12-28 定版）
   keywords: 'AI 写作, 自媒体',
   limit: 10,
 });
@@ -232,7 +232,11 @@ export function useSourcesFilter(items: Ref<any[]>) {
       if (rb === null) return -1;
       return rb - ra;
     });
-    else list.sort((a, b) => (a.hours ?? 9999) - (b.hours ?? 9999));
+    else list.sort((a, b) => {
+      // 最新发布在前：按 published_at 精确排（hours 是取整小时，同小时内会乱序）
+      const ts = (v: any) => { const t = new Date(v ?? '').getTime(); return Number.isFinite(t) ? t : -Infinity; };
+      return ts(b.published_at) - ts(a.published_at) || ts(b.created_at) - ts(a.created_at);
+    });
 
     return list;
   });

@@ -3,7 +3,7 @@ import { StorageService, DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
-import { toVideoItems } from '../collect/gateway-item';
+import { toVideoItems, unavailableReasonOf } from '../collect/gateway-item';
 import { TO_GATEWAY } from '../collect/gateway-platform';
 import { quote } from '../common/pricing';
 import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
@@ -272,7 +272,9 @@ export class SourcesService {
       const k = q.keyword.toLowerCase();
       out = out.filter((r) => (r.title + r.author + (r.fulltext ?? '')).toLowerCase().includes(k));
     }
-    return out;
+    // 排序按最新发布在前（2026-12-28 定版）；发布时间缺失/无效排最后，同刻按入库时间
+    const ts = (v: any) => { const t = new Date(v ?? '').getTime(); return Number.isFinite(t) ? t : -Infinity; };
+    return [...out].sort((a, b) => ts(b.published_at) - ts(a.published_at) || ts(b.created_at) - ts(a.created_at));
   }
 
   async stats(workspaceId: string) {
@@ -1745,17 +1747,17 @@ export class SourcesService {
 
         const stats = {
           fetched: 0, kept: 0, added: 0, updated: 0,
-          filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0, unknown_time: 0, unknown_metric: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0,
+          filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0, filtered_unavailable: 0, unknown_time: 0, unknown_metric: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0,
         };
         const errors: string[] = [];
-        const perPlatform: Record<string, { fetched: number; kept: number; added: number; updated: number; filtered_exclude: number; filtered_min_likes: number; filtered_min_reads: number; filtered_days: number }> = {};
+        const perPlatform: Record<string, { fetched: number; kept: number; added: number; updated: number; filtered_exclude: number; filtered_min_likes: number; filtered_min_reads: number; filtered_days: number; filtered_unavailable: number }> = {};
         const topicIds: string[] = [];
 
         // 分平台门槛过滤：抖音看点赞 1000、小红书看点赞 100、公众号看阅读 1000。
         // 旧版全局 min_likes 套所有平台是「换 500 赞也没有数据」的根因。
         const applyFilters = (items: VideoItem[], platform: string) => {
           const kept: VideoItem[] = [];
-          const filtered = { filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0 };
+          const filtered = { filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0, filtered_unavailable: 0 };
           const seen = new Set<string>();
           const cut = r.days > 0 ? Date.now() - r.days * 864e5 : 0;
           const isWechat = platform === 'wechat' || platform === 'wechat_mp';
@@ -1765,6 +1767,10 @@ export class SourcesService {
             const key = v.url || v.aweme_id;
             if (key && seen.has(key)) { stats.duplicates++; continue; }
             if (key) seen.add(key);
+            // 失效/下架/违规作品直接过滤并计数，不进选题池（网关已滤一层，这里兜旧缓存/直连）
+            if (v.unavailable_reason || unavailableReasonOf(v.title)) {
+              stats.filtered_unavailable++; filtered.filtered_unavailable++; continue;
+            }
             const hay = `${v.title ?? ''} ${v.author?.nickname ?? ''} ${(v.hashtags ?? []).join(' ')}`.toLowerCase();
             if (r.exclude.some((w) => w && hay.includes(w.toLowerCase()))) { stats.filtered_exclude++; filtered.filtered_exclude++; continue; }
             if (isWechat) {
@@ -1783,9 +1789,13 @@ export class SourcesService {
             }
             kept.push(v);
           }
-          kept.sort((a, b) => isWechat
-            ? Number(b.stats?.reads ?? 0) - Number(a.stats?.reads ?? 0) || Number(b.stats?.likes ?? 0) - Number(a.stats?.likes ?? 0)
-            : Number(b.stats?.likes ?? 0) - Number(a.stats?.likes ?? 0));
+          // 排序按最新发布在前（2026-12-28 定版），每平台截断也先留最新的；
+          // 同刻/无发布时间再比阅读/点赞，无发布时间排最后不冒充新作。
+          const pubTs = (v: VideoItem) => { const t = v.published_at ? new Date(v.published_at).getTime() : NaN; return Number.isFinite(t) ? t : -Infinity; };
+          kept.sort((a, b) => pubTs(b) - pubTs(a)
+            || (isWechat
+              ? Number(b.stats?.reads ?? 0) - Number(a.stats?.reads ?? 0) || Number(b.stats?.likes ?? 0) - Number(a.stats?.likes ?? 0)
+              : Number(b.stats?.likes ?? 0) - Number(a.stats?.likes ?? 0)));
           return { kept, filtered };
         };
 
@@ -1845,14 +1855,14 @@ export class SourcesService {
         }
 
         const total = this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0;
-        const filteredTotal = stats.filtered_exclude + stats.filtered_min_likes + stats.filtered_min_reads + stats.filtered_days;
+        const filteredTotal = stats.filtered_exclude + stats.filtered_min_likes + stats.filtered_min_reads + stats.filtered_days + stats.filtered_unavailable;
         if (stats.added + stats.updated === 0) {
           // 分清三种「没数据」：通道全挂 / 通道有返回但被规则滤光 / 通道返回 0 条。
           // 采集免费无退分；partial 仅作降级标记（jobs 层 credits=0 不退分）。
           const reason = errors.length && stats.fetched === 0
             ? `采集通道调用失败：${errors.slice(0, 3).join('；')}`
             : stats.fetched > 0
-              ? `通道返回 ${stats.fetched} 条，但被规则全部过滤（排除词 ${stats.filtered_exclude}、低于分平台点赞门槛 ${stats.filtered_min_likes}、低于公众号阅读门槛 ${stats.filtered_min_reads}、超出近 ${r.days} 天 ${stats.filtered_days}）。可放宽对应平台门槛/时间范围或删减排除词后重试。`
+              ? `通道返回 ${stats.fetched} 条，但被规则全部过滤（失效/下架/违规 ${stats.filtered_unavailable}、排除词 ${stats.filtered_exclude}、低于分平台点赞门槛 ${stats.filtered_min_likes}、低于公众号阅读门槛 ${stats.filtered_min_reads}、超出近 ${r.days} 天 ${stats.filtered_days}）。可放宽对应平台门槛/时间范围或删减排除词后重试。`
               : '采集通道返回 0 条：关键词可能太窄，或该平台供给账号/额度未开通，请换宽一点的关键词或联系管理员检查网关采集供给。';
           this.logger.warn(`选题采集无入库(${workspaceId}, ${mode}): ${reason}`);
           this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'degraded' });
@@ -1944,7 +1954,10 @@ export class SourcesService {
     }
     // 门槛来自工作台规则：卡片上的「未达 1000 门槛」和数据分析的判定必须同一套数
     const rules = this.rules(workspaceId);
-    return this.ensureSeed(workspaceId).map((r) => this.decorate(r, workspaceId, rules));
+    // 存量失效/下架占位行不再展示（不删数据；用户收藏过的保留，由用户自己决定）
+    return this.ensureSeed(workspaceId)
+      .filter((r: any) => r.saved || !unavailableReasonOf(r.title))
+      .map((r) => this.decorate(r, workspaceId, rules));
   }
 
   private ensureSeed(workspaceId: string, force = false, allowed?: Set<string>) {

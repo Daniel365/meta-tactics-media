@@ -26,6 +26,35 @@ import type { VideoItem, VideoSource } from '../video-intel/video-intel.adapter'
  *   - plays / follower_count：搜索接口不返回时这里折成 0（VideoItem 类型是 number），
  *     入库层（upsertRealSources）把 0 按「未取得」存 NULL，卡片显示「—」不显示 0。
  */
+
+/**
+ * 失效 / 下架 / 违规识别（与网关 Hub 同口径，梦媒侧再加一道防线：
+ * 旧缓存、直连通道、网关未标记的条目都在这里兜住）。
+ * 只认明确信号：availability_status、platform_fields 明确标记、
+ * 整句占位标题（「该作品已失效」）；正常标题带「违规」二字不误杀。
+ */
+const PLACEHOLDER_TITLE = /^(该|此)?(作品|视频|笔记|内容|文章|帖子)?(已|被)?(失效|下架|删除|被删除|违规下架|违规|封禁|不存在|无法查看|不可见)[。！!？?]?$/;
+const UNAVAILABLE_WORDS = new Set(['deleted', 'delete', 'offline', 'removed', 'unavailable', 'invalid', 'violation', 'violated', 'banned', 'blocked', 'hidden', 'private', '失效', '下架', '已删除', '违规', '封禁']);
+
+export function unavailableReasonOf(title: unknown, pf: Record<string, any> = {}, explicit?: any): string | null {
+  if (explicit?.availability_status === 'unavailable') return String(explicit.unavailable_reason || '作品已失效/下架');
+  if (pf.radar_review_excluded === true || pf.review_excluded === true) return '上游审核排除（违规/下架）';
+  for (const k of ['is_deleted', 'deleted', 'is_delete', 'unavailable', 'is_unavailable', 'offline', 'is_offline', 'removed', 'is_removed', 'violation', 'is_violation']) {
+    if (pf[k] === true) return '作品已失效/下架/违规';
+  }
+  for (const k of ['valid', 'is_valid', 'available', 'is_available', 'visible', 'is_visible']) {
+    if (pf[k] === false) return '作品已失效/下架/违规';
+  }
+  const st = pf.status;
+  if (st && typeof st === 'object' && (st.is_delete === true || st.deleted === true)) return '作品已删除';
+  for (const v of [pf.status, pf.state, pf.availability_status, pf.work_status, pf.note_status]) {
+    if (typeof v === 'string' && UNAVAILABLE_WORDS.has(v.trim().toLowerCase())) return '作品已失效/下架/违规';
+  }
+  const t = String(title ?? '').trim();
+  if (t.length <= 20 && PLACEHOLDER_TITLE.test(t)) return `作品已失效/下架（${t}）`;
+  return null;
+}
+
 export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoItem> = {}): VideoItem {
   const media: any[] = Array.isArray(c.media) ? c.media : [];
   const stats = c.stats ?? {};
@@ -77,6 +106,7 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
     // 入库还会拿抓取时间冒充发布时间，旧作看起来像新作。
     published_at: c.published_at ? String(c.published_at) : null,
     fetched_at: String(c.fetched_at ?? new Date().toISOString()),
+    unavailable_reason: unavailableReasonOf(c.title, (c.platform_fields ?? {}) as Record<string, any>, c),
     ...extra,
   };
 }

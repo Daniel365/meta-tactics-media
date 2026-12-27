@@ -938,8 +938,9 @@ const collect = async (mode: 'rules' | 'hot' = 'rules') => {
       notify('本次采集没有新数据，原因见页面提示');
       return;
     }
-    const filtered = Number(r.filtered_exclude ?? 0) + Number(r.filtered_min_likes ?? 0) + Number(r.filtered_min_reads ?? 0) + Number(r.filtered_days ?? 0);
+    const filtered = Number(r.filtered_exclude ?? 0) + Number(r.filtered_min_likes ?? 0) + Number(r.filtered_min_reads ?? 0) + Number(r.filtered_days ?? 0) + Number(r.filtered_unavailable ?? 0);
     const parts = [`采集完成：新增 ${r.added ?? 0} 条、更新 ${r.updated ?? 0} 条（通道返回 ${r.fetched ?? 0} 条`];
+    if (Number(r.filtered_unavailable ?? 0)) parts.push(`失效/下架/违规过滤 ${r.filtered_unavailable} 条`);
     if (filtered) parts.push(`规则过滤 ${filtered} 条`);
     if (r.errors?.length) parts.push(`部分失败：${r.errors.slice(0, 2).join('；')}`);
     collectStatus.value = { kind: 'success', text: `${parts.join('，')}）。` };
