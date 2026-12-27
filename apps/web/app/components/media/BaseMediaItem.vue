@@ -69,8 +69,8 @@
         >{{ initial }}</span>
         <span v-else class="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-2 text-center" data-cover-unavailable>
           <ImageOff class="h-4 w-4 text-white/75" stroke-width="1.75" />
-          <span class="text-[10.5px] font-medium leading-tight text-white/90">原作已失效</span>
-          <span class="text-[9.5px] leading-tight text-white/55">平台已停止下发</span>
+          <span class="text-[10.5px] font-medium leading-tight text-white/90">封面未取到</span>
+          <span class="text-[9.5px] leading-tight text-white/55">点击查看原作</span>
         </span>
       </div>
 

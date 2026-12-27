@@ -226,7 +226,8 @@ export class SourcesService {
       cover: workspaceId && hasCover ? `/api/workspaces/${workspaceId}/sources/${r.id}/cover` : '',
       // gateway 没有旧「稳定上游 id」概念，字段保留给旧前端形状
       upstream_id: '',
-      video_ready: Boolean(r.aweme_id || r.video_url),
+      // aweme_id 列存各平台条目 id，只有抖音的才是可播视频 id
+      video_ready: Boolean(r.video_url || (r.platform === 'douyin' && r.aweme_id)),
       /** 视频时长（秒）；优先素材行自存的 duration，老行回落 video_intel。缺就是 null，不补 0 */
       duration: this.durationOf(r),
       /** 这条到底有没有正文，前端「提取全文 / 查看全文」靠它切文案 */
@@ -316,13 +317,16 @@ export class SourcesService {
 
   private coverRef(row: any): { url?: string } {
     const raw = String(row?.cover_url ?? '').trim();
-    // 直链（douyinpic 等）直接用
-    if (/^https?:\/\//.test(raw) && !/\/video-intel\/cover\//.test(raw)) return { url: raw };
+    // 直链（douyinpic 等）直接用；小红书 heif 浏览器解不了，换 webp 同图
+    if (/^https?:\/\//.test(raw) && !/\/video-intel\/cover\//.test(raw)) {
+      return { url: /xhscdn/i.test(raw) ? raw.replace('format/heif', 'format/webp') : raw };
+    }
 
-    // 其它形状（含旧 shunchi 代理地址）：一律按 aweme_id 走 gateway 封面代理。
-    // 项目约定：封面只从 gateway 取，不在本站直连任何上游。
+    // 其它形状（含旧 shunchi 代理地址）：只有抖音能按 aweme_id 走 gateway 封面代理。
+    // aweme_id 列实际存的是各平台条目 id（公众号哈希/小红书笔记 id），
+    // 非抖音拿它去拉抖音封面必然失败，前端还会误报「原作已失效」。
     const aweme = String(row?.aweme_id ?? '').trim();
-    if (aweme && this.gateway.configured) {
+    if (row?.platform === 'douyin' && aweme && this.gateway.configured) {
       try {
         return { url: this.gateway.mediaCoverUrl('douyin', aweme) };
       } catch { /* 平台不支持等：当没有封面 */ }
@@ -349,6 +353,8 @@ export class SourcesService {
     };
     if (/douyin|douyinpic|douyinvod|zjcdn/i.test(url)) headers.referer = 'https://www.douyin.com/';
     else if (/bilibili|hdslb|b23/i.test(url)) headers.referer = 'https://www.bilibili.com/';
+    else if (/xhscdn|xiaohongshu/i.test(url)) headers.referer = 'https://www.xiaohongshu.com/';
+    else if (/qpic\.cn|weixin|wechat/i.test(url)) headers.referer = 'https://mp.weixin.qq.com/';
     return headers;
   }
 

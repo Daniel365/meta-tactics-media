@@ -65,7 +65,9 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
   const duration = pos(c.duration_s)
     ?? pos(media.find((x) => x?.type === 'video')?.duration_s)
     ?? pos(media.find((x) => pos(x?.duration_s) != null)?.duration_s);
-  const cover = media.map((x) => x?.cover_url || x?.url).find((u) => typeof u === 'string' && u) ?? '';
+  const rawCover = media.map((x) => x?.cover_url || x?.url).find((u) => typeof u === 'string' && u) ?? '';
+  // 小红书封面常给 heif，浏览器解不了会误报失效；同图换 webp
+  const cover = /xhscdn/i.test(rawCover) ? rawCover.replace('format/heif', 'format/webp') : rawCover;
 
   return {
     aweme_id: String(c.id ?? ''),
