@@ -1,6 +1,6 @@
 <template>
   <div class="page-stack">
-    <PageHeader :eyebrow="todayLabel" title="内容线" description="全部内容线与产物视图。日常委托去「我的 Agent」，这里细改单条线。" size="lg">
+    <PageHeader :eyebrow="todayLabel" title="今天从哪开始" description="主路径看下方工作台流程条，按一条线往下走；左导航去任意页面，右上「新建」开新线。" size="lg">
       <template #actions>
         <Button variant="primary" size="lg" :disabled="creating" @click="startNewPipeline"><Plus class="h-4 w-4" />{{ creating ? '新建中…' : '新建流水线' }}</Button>
       </template>

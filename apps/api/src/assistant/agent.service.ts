@@ -90,9 +90,49 @@ export class PersonalAgentService implements OnModuleInit {
     if (!message) throw new BadRequestException('message 必填');
     const workspaceId = String(body?.workspace_id ?? body?.workspaceId ?? '').trim();
     const threadId = String(body?.thread_id ?? body?.threadId ?? body?.content_id ?? '').trim();
-    const autonomy = normalizeAutonomyLevel(
-      body?.autonomy_level ?? body?.autonomyLevel, body?.mode);
+    // 对话式默认：说一句话就半自动跑到待发布（确认一次报价，发布前再问）；
+    // 用户保存过自主等级偏好则用保存的；显式传 companion 才逐阶段确认。
+    const savedRow: any = this.db.get(
+      'SELECT autonomy_level FROM assistant_agent_state WHERE owner_id=?', principal.id);
+    const autonomy = body?.autonomy_level ?? body?.autonomyLevel ?? body?.mode
+      ? normalizeAutonomyLevel(body?.autonomy_level ?? body?.autonomyLevel, body?.mode)
+      : savedRow?.autonomy_level
+        ? normalizeAutonomyLevel(savedRow.autonomy_level)
+        : 'semi_auto';
     this.appendMessage(principal.id, 'user', message, { workspace_id: workspaceId });
+
+    // 对话式操作：记住/忘掉/查进度靠说话，不走管理页
+    const remember = message.match(/^(?:记住|记一下|以后记住|帮我记住)[:：\s]*(.+)$/s);
+    if (remember && remember[1].trim().length >= 2) {
+      const value = remember[1].trim().slice(0, 500);
+      this.assistant.createMemory(principal, {
+        scope: 'preference', layer: 'preference', source: 'explicit',
+        key: value.slice(0, 40), value, workspaceId,
+      });
+      const answer = `记住了：${value}。以后做内容我会按这个来，想改随时跟我说。`;
+      this.appendMessage(principal.id, 'assistant', answer, { workspace_id: workspaceId });
+      return { kind: 'answer', answer, plan_source: 'chat_memory', intent: 'remember', run: null, quote: null };
+    }
+    const forget = message.match(/^(?:忘掉|别记了?|删掉记忆)[:：\s]*(.+)$/s);
+    if (forget && forget[1].trim().length >= 2) {
+      const kw = forget[1].trim();
+      const hits = this.assistant.listMemory(principal, { workspaceId })
+        .filter((m: any) => String(m.key).includes(kw) || JSON.stringify(m.value).includes(kw));
+      for (const m of hits) this.assistant.deleteMemory(principal, m.id);
+      const answer = hits.length ? `好，已经忘掉 ${hits.length} 条相关记忆。` : '没找到相关的记忆，不用删。';
+      this.appendMessage(principal.id, 'assistant', answer, { workspace_id: workspaceId });
+      return { kind: 'answer', answer, plan_source: 'chat_memory', intent: 'forget', run: null, quote: null };
+    }
+    if (/^(做到哪|进度|好了吗|怎么样了|现在什么情况)/.test(message)) {
+      const tasks = this.listTasks(principal, { limit: 5 }).tasks;
+      const active = tasks.filter((t: any) => !['completed', 'failed', 'cancelled'].includes(t.status));
+      const answer = active.length
+        ? `有 ${active.length} 件在做：${active.map((t: any) => `「${t.goal}」${t.status === 'awaiting_approval' ? '等你确认' : '进行中'}`).join('；')}。`
+        : tasks.length ? `最近一件「${tasks[0].goal}」已经${tasks[0].status === 'completed' ? '做完了，在对话里点产物就能看' : '结束了'}，现在没在跑的活。`
+        : '现在没在跑的活，交代一句我就开做。';
+      this.appendMessage(principal.id, 'assistant', answer, { workspace_id: workspaceId });
+      return { kind: 'answer', answer, plan_source: 'chat_status', intent: 'status', run: null, quote: null };
+    }
 
     // Planner 真消费记忆（身份/目标/偏好层）+ 目标 + 技能
     const memories = this.assistant.listMemory(principal, { workspaceId })
@@ -124,10 +164,10 @@ export class PersonalAgentService implements OnModuleInit {
     });
     const run = created.run;
     const reply = run.status === 'awaiting_approval'
-      ? `已拆解委托（${plan.plan_source}），后端报价 ${created.quote.total_credits} 积分。批准预算后我按${autonomy === 'companion' ? '陪跑逐阶段确认' : '半自动预算内连跑'}推进到待发布，发布前等你确认。`
+      ? `好，我来做「${plan.goal}」。预计 ${created.quote.total_credits} 积分，确认后${autonomy === 'companion' ? '我每一步先问你' : '我自己跑到待发布'}，发布前再问你。`
       : run.status === 'awaiting_clarify'
-        ? '还差几个关键信息，回答确认卡后我继续推进。'
-        : `已开始推进（${plan.plan_source}，报价 ${created.quote.total_credits} 积分），到待发布停下等你确认发布。`;
+        ? '还差几个关键信息，回答下面的问题我继续做。'
+        : `好，我开始做「${plan.goal}」（预计 ${created.quote.total_credits} 积分），做到待发布停下等你确认发布。`;
     this.appendMessage(principal.id, 'assistant', reply, {
       workspace_id: workspaceId, run_id: run.id,
       payload: { plan_source: plan.plan_source, quote_credits: created.quote.total_credits },
@@ -142,6 +182,7 @@ export class PersonalAgentService implements OnModuleInit {
   conversation(req: any, query: any = {}) {
     const principal = this.principal(req);
     this.assistant.ensureTables();
+    this.reconcileRunFinalMessages(principal.id);
     const limit = Math.max(1, Math.min(200, Math.floor(Number(query?.limit) || 50)));
     const before = String(query?.before ?? '');
     const rows = before
@@ -158,6 +199,35 @@ export class PersonalAgentService implements OnModuleInit {
       })),
       agent: this.agentState(principal.id),
     };
+  }
+
+  /** run 完成/失败回到同一段对话：终态 run 若无完成消息，补一条（幂等） */
+  private reconcileRunFinalMessages(ownerId: string) {
+    try {
+      const runs = this.db.all<any>(
+        `SELECT id,goal,status,workspace_id FROM assistant_runs
+         WHERE surface='user' AND owner_id=? AND status IN ('completed','failed','cancelled')
+         ORDER BY created_at DESC LIMIT 20`, ownerId);
+      for (const r of runs) {
+        const exists = this.db.get<any>(
+          `SELECT id FROM assistant_messages WHERE owner_id=? AND run_id=?
+           AND payload_json LIKE '%"kind":"run_final"%' LIMIT 1`, ownerId, r.id);
+        if (exists) continue;
+        const started = this.db.get<any>(
+          'SELECT id FROM assistant_messages WHERE owner_id=? AND run_id=? LIMIT 1', ownerId, r.id);
+        if (!started) continue;
+        const spent = this.assistant.spentCredits(r.id);
+        const text = r.status === 'completed'
+          ? `「${r.goal}」做完了，做到待发布（花了 ${spent} 积分），产物在上面卡片里点开就能看，发布前等你确认。`
+          : r.status === 'cancelled'
+            ? `「${r.goal}」已停下。`
+            : `「${r.goal}」没做成，原因在上面卡片里；说一句「重试」或换个说法我再试。`;
+        this.appendMessage(ownerId, 'assistant', text, {
+          workspace_id: r.workspace_id ?? '', run_id: r.id,
+          payload: { kind: 'run_final', status: r.status },
+        });
+      }
+    } catch { /* 对账失败不阻断对话读取 */ }
   }
 
   /* ---------------- 今日 / 任务 ---------------- */

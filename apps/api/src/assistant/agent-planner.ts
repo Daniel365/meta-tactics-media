@@ -145,7 +145,15 @@ export class AgentPlanner {
         }
       } catch { /* 模型不可用落规则兜底，不冒充 */ }
     }
-    // 3) 规则兜底
+    // 3) 规则兜底：只有像委托的话才兜底成流水线；闲聊/问答直答，绝不冒充委托花钱
+    const delegationLike = /(做|写|生成|推进|跑|出|剪|改|找|采集|发布|复盘|委托|帮我|给我|来一|弄)/.test(message);
+    if (!delegationLike) {
+      return {
+        plan_source: 'rule_answer', intent: 'answer', goal: message.slice(0, 120),
+        steps: [], quote: null, validation_errors: [],
+        answer: '在的。直接交代就行：找选题、成稿、成片，或者「做一条小红书+公众号，做到待发布」整条交给我。',
+      };
+    }
     const fb = fallbackPlan(message);
     const v = this.validate(fb.steps, member);
     return {

@@ -19,7 +19,7 @@
           class="relative flex h-[90vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-popover text-popover-foreground shadow-[0_24px_80px_-12px_rgba(0,0,0,0.6)] sm:h-auto sm:max-h-[82vh] sm:max-w-[820px] sm:rounded-2xl"
           role="dialog"
           aria-modal="true"
-          aria-label="全局 Agentic Copilot"
+          aria-label="AI 助手"
           @keydown="onDialogKeydown"
         >
           <header class="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
@@ -27,10 +27,10 @@
               <Sparkles class="h-[18px] w-[18px]" aria-hidden="true" />
             </div>
             <div class="grid min-w-0 flex-1 gap-0.5">
-              <h2 class="truncate text-[14px] font-semibold leading-tight">元弈梦媒 · Agentic Copilot</h2>
+              <h2 class="truncate text-[14px] font-semibold leading-tight">AI 助手</h2>
               <div class="flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
                 <span class="truncate">当前：{{ currentTitle || currentPath }}</span>
-                <span v-if="copilot.planId.value" class="font-mono">· {{ copilot.planId.value.slice(-8) }}</span>
+                <span v-if="chat.waitingRuns.length">· {{ chat.waitingRuns.length }} 件等你确认</span><span v-else-if="chat.activeRuns.length">· {{ chat.activeRuns.length }} 件正在做</span>
               </div>
             </div>
 
@@ -40,7 +40,7 @@
                 class="rounded-md px-2.5 py-1 text-[11.5px] transition-colors"
                 :class="copilot.mode.value === 'chat' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
                 @click="setMode('chat')"
-              >Agent</button>
+              >对话</button>
               <button
                 type="button"
                 class="rounded-md px-2.5 py-1 text-[11.5px] transition-colors"
@@ -52,7 +52,7 @@
             <button
               type="button"
               class="grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-              aria-label="关闭副驾"
+              aria-label="关闭助手"
               title="关闭"
               @click="copilot.close()"
             >
@@ -60,8 +60,8 @@
             </button>
           </header>
 
-          <!-- Agent 对话：助手 run 也在同一线程里呈现，过程默认收起 -->
-          <CopilotSurface
+          <!-- 对话：说话它就做，过程折叠，确认内嵌 -->
+          <AssistantChatSurface
             v-if="copilot.mode.value === 'chat'"
             ref="surfaceRef"
             class="min-h-0 flex-1"
@@ -131,7 +131,7 @@
           </template>
 
           <div class="flex shrink-0 items-center justify-center gap-1 border-t border-border bg-secondary/20 py-1.5 sm:hidden">
-            <button type="button" class="rounded-md px-3 py-1 text-[11px]" :class="copilot.mode.value === 'chat' ? 'bg-background text-foreground' : 'text-muted-foreground'" @click="setMode('chat')">Agent</button>
+            <button type="button" class="rounded-md px-3 py-1 text-[11px]" :class="copilot.mode.value === 'chat' ? 'bg-background text-foreground' : 'text-muted-foreground'" @click="setMode('chat')">对话</button>
             <button type="button" class="rounded-md px-3 py-1 text-[11px]" :class="copilot.mode.value === 'commands' ? 'bg-background text-foreground' : 'text-muted-foreground'" @click="setMode('commands')">命令</button>
           </div>
         </div>
@@ -144,10 +144,12 @@
 import { Search, Sparkles, X } from 'lucide-vue-next';
 import type { AppCommand } from '~/composables/useCommands';
 import { useCommandPalette, groupedCommands } from '~/composables/useCommandPalette';
-import { copilotStageTitle, useAgenticCopilot } from '~/composables/useAgenticCopilot';
+import { stageTitleFor, useCopilot } from '~/composables/useCopilot';
+import { useAssistantChatStore } from '~/stores/assistant-chat';
 import { useVoiceAssistant } from '~/composables/useVoiceAssistant';
 
-const copilot = useAgenticCopilot();
+const copilot = useCopilot();
+const chat = useAssistantChatStore();
 const voice = useVoiceAssistant();
 const palette = useCommandPalette();
 const route = useRoute();
@@ -156,7 +158,7 @@ const commandInputRef = ref<HTMLInputElement | null>(null);
 const commandListRef = ref<HTMLElement | null>(null);
 
 const currentPath = computed(() => String(route?.path ?? '/'));
-const currentTitle = computed(() => copilotStageTitle(currentPath.value));
+const currentTitle = computed(() => stageTitleFor(currentPath.value));
 const flatCommands = computed(() => groupedCommands.value.flatMap((g) => g.items));
 const flatCount = computed(() => flatCommands.value.length);
 

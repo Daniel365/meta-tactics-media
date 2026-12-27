@@ -7,7 +7,7 @@
       :data-state="expanded ? 'open' : 'pill'"
       :data-position="position"
       role="region"
-      aria-label="创作副驾"
+      aria-label="AI 助手"
       @focusout="onFocusOut"
     >
       <!-- 展开态：完整 surface（与胶囊共用同一外壳，不重建 DOM 之外的 textarea 之外的东西） -->
@@ -17,9 +17,9 @@
         :style="{ height: `${panelHeight}px` }"
         role="dialog"
         aria-modal="false"
-        aria-label="创作副驾面板"
+        aria-label="AI 助手对话"
       >
-        <CopilotSurface
+        <AssistantChatSurface
           ref="surfaceRef"
           variant="dock"
           :autofocus="true"
@@ -30,9 +30,9 @@
 
       <CopilotPill
         v-else
-        :turn="copilot.lastTurn.value"
-        :queued-count="copilot.queuedCount.value"
-        :phase="copilot.phase.value"
+        :text="chat.pillText"
+        :waiting="chat.waitingRuns.length > 0"
+        :running="chat.activeRuns.length > 0 || chat.sending_count > 0"
         @expand="expand()"
       />
     </div>
@@ -40,7 +40,7 @@
 </template>
 
 <script setup lang="ts">
-import { useAgenticCopilot } from '~/composables/useAgenticCopilot';
+import { useAssistantChatStore } from '~/stores/assistant-chat';
 
 type DockPosition = 'center' | 'right' | 'docked';
 
@@ -50,7 +50,7 @@ const props = withDefaults(defineProps<{
   height?: number;
 }>(), { position: 'center', height: 560 });
 
-const copilot = useAgenticCopilot();
+const chat = useAssistantChatStore();
 const dockRef = ref<HTMLElement | null>(null);
 const surfaceRef = ref<any>(null);
 
@@ -59,13 +59,7 @@ const panelHeight = ref(props.height);
 const coarsePointer = ref(false);
 
 /** 收起条件（文档 §5.6）：空闲、无草稿、无队列、无待答交互 */
-const canCollapse = computed(() =>
-  copilot.phase.value === 'idle'
-  && !copilot.state.input.trim()
-  && copilot.queue.value.length === 0
-  && !copilot.awaitingConfirm.value
-  && copilot.clarifyOptions.value.length === 0,
-);
+const canCollapse = computed(() => !chat.draft.trim() && chat.waitingRuns.length === 0);
 
 const containerStyle = computed(() => {
   const base = { bottom: 'calc(env(safe-area-inset-bottom) + 12px)' };
@@ -90,9 +84,9 @@ function collapse() {
   expanded.value = false;
 }
 
-/* 运行中强制展开，避免「有任务却只有小胶囊」 */
-watch(() => copilot.phase.value, (p) => {
-  if (p !== 'idle' && p !== 'stopped' && !expanded.value) void expand(false);
+/* 等你确认时展开；只是运行中不抢屏，胶囊一行状态就够 */
+watch(() => chat.waitingRuns.length, (n, prev) => {
+  if (n > 0 && n !== prev && !expanded.value) void expand(false);
 });
 
 /* 失焦收起：只处理「焦点真的移到了面板外的可聚焦元素」（键盘 Tab 场景）。

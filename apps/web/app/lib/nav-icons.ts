@@ -17,7 +17,6 @@ import {
   Gem,
   History,
   Images,
-  Inbox,
   Library,
   Package,
   PenTool,
@@ -48,7 +47,6 @@ const NAV_ICONS: Record<string, Component> = {
   'user-round': UserRound,
   library: Library,
   star: Star,
-  inbox: Inbox,
   // 创作流程 01-07
   compass: Compass,
   'pen-tool': PenTool,

@@ -7,12 +7,8 @@
  */
 import { computed, reactive, shallowRef } from 'vue';
 import { notify } from './useSession';
-import { openAgent } from './useAgentEntry';
-import { useAgentStore } from '~/stores/agent';
-
-/** 语音定稿统一进个人 Agent：回填草稿或直接委托，后端分流 */
-const setAgentDraft = (text: string) => { useAgentStore().draft = text; };
-const sendAgentMessage = (text: string) => useAgentStore().sendMessage(text); 
+import { openCopilot } from './useCopilot';
+import { useAssistantChatStore } from '~/stores/assistant-chat';
 import { bindSmartInputFocus, getActiveSmartInput } from './useSmartInputTargets';
 import { useRemoteTranscribe, remoteTranscribeSupported, configureRemoteTranscribe } from './useRemoteTranscribe';
 
@@ -270,8 +266,8 @@ function bindRecognition(r: any, seq: number, resolveReady: () => void, rejectRe
         settleStop(text);
       } else {
         if (!deliverTranscript(text).handled) {
-          setAgenticCopilotInput(text);
-          openAgenticCopilot('chat');
+          useAssistantChatStore().draft = text;
+          openCopilot('chat');
         }
         state.finalText = '';
         state.interim = '';
@@ -444,7 +440,7 @@ async function retry(): Promise<void> {
   await wake('button');
 }
 
-/** 确认：把定稿文本交给唯一提交口 sendAgenticCopilot */
+/** 确认：把定稿文本交给对话助手 */
 async function confirm(): Promise<void> {
   const text = state.finalText.trim();
   if (!text) {
@@ -464,11 +460,10 @@ async function confirm(): Promise<void> {
     setPhase('idle');
     return;
   }
-  // 否则进我的 Agent 并发送委托
-  setAgentDraft(text);
+  // 否则进同一段对话并发送
+  openCopilot('chat');
   try {
-    await sendAgentMessage(text);
-    void openAgent('chat'); 
+    await useAssistantChatStore().send(text);
     // P1 接口位：turnDone → speaking（TTS 开关开启时）
     setPhase('idle');
   } catch (e) {
@@ -492,8 +487,8 @@ async function toggle(source: VoiceSource = 'button'): Promise<void> {
     // tap-to-record：点一下开始、再点一下停止，文字回填输入框但不自动发送（对齐 ChatGPT/Claude）
     if (text && !state.pushToTalk) {
       if (!deliverTranscript(text).handled) {
-        setAgentDraft(text);
-        void openAgent('chat');
+        useAssistantChatStore().draft = text;
+        openCopilot('chat');
       }
       state.finalText = '';
       state.interim = '';
@@ -521,8 +516,8 @@ async function finishTap(): Promise<void> {
     return;
   }
   if (!deliverTranscript(final).handled) {
-    setAgentDraft(final);
-    void openAgent('chat');
+    useAssistantChatStore().draft = final;
+    openCopilot('chat');
   }
   state.finalText = '';
   state.interim = '';

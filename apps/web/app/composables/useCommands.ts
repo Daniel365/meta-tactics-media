@@ -192,11 +192,11 @@ const toolCommands: AppCommand[] = [
 const aiCommands: AppCommand[] = [
   {
     id: 'ai.assistant',
-    title: '打开我的 Agent',
-    subtitle: '交代一句委托，推进到待发布',
+    title: '打开创作助手',
+    subtitle: '不知道下一步做什么时，从引导开始',
     group: 'AI助手',
     icon: Sparkles,
-    keywords: ['我的Agent', 'Agent', 'AI助手', '委托', 'assistant'],
+    keywords: ['创作助手', 'AI助手', 'assistant', '引导'],
     run: () => getCommandBridge().openAssistant(),
   },
 ];

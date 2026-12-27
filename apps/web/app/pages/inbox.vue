@@ -1,9 +1,11 @@
-<template>
-  <div class="grid gap-3 py-20 text-center">
-    <p class="text-[12.5px] text-muted-foreground">正在打开收件箱…</p>
-  </div>
-</template>
+<template><div /></template>
 
 <script setup lang="ts">
-await navigateTo('/agent?tab=inbox', { replace: true });
+import { openCopilot } from '~/composables/useCopilot';
+
+// 旧工作台链接兼容：AI 助手已回归对话，落回今日页并打开对话。
+onMounted(async () => {
+  await navigateTo('/today', { replace: true });
+  openCopilot('chat');
+});
 </script>
