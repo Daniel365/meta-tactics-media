@@ -97,7 +97,7 @@ const finish = async (res?: any) => {
   }
   // 登录后重新拉会话，写入 me/workspace，再回跳来源页
   await loadSession();
-  const redirect = String(route.query.redirect ?? '/today');
+  const redirect = String(route.query.redirect ?? '/agent?tab=today');
   await navigateTo(redirect, { replace: true });
 };
 

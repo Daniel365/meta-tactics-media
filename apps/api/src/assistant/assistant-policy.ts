@@ -8,11 +8,21 @@ import { quote } from '../common/pricing';
 export type AssistantSurface = 'user' | 'admin';
 export type ToolRisk = 'read' | 'low' | 'medium' | 'high';
 
+export type ToolKind = 'server' | 'client' | 'expert' | 'proposal';
+
 export interface AssistantToolDef {
   name: string;
   surface: AssistantSurface;
   title: string;
   risk: ToolRisk;
+  /** 统一工具契约（个人 Agent 注册表）：四类 + schema/报价/幂等/超时/失败语义 */
+  tool_kind?: ToolKind;
+  input_schema?: Record<string, string>;
+  output_schema?: Record<string, string>;
+  quote_kind?: string;
+  idempotency?: string;
+  timeout_ms?: number;
+  failure_semantics?: string;
   /** 写操作/扣费/高风险必须经确认卡；read 自动执行 */
   confirmRequired: boolean;
   /** 报价 kind（pricing.quote），无则不扣费 */
@@ -49,6 +59,16 @@ export const ASSISTANT_TOOLS: AssistantToolDef[] = [
   { name: 'expert.visual_director', surface: 'user', title: '视觉导演专家', risk: 'read', confirmRequired: false, requiredArgs: [], kind: 'expert', expertId: 'visual_director', role: '视觉导演', description: '数字人、音色、分镜、封面建议', inputSchema: { title: 'string?', avatar_id: 'string?', voice: 'string?' }, outputSchema: { avatar: 'string', voice: 'string', storyboard: 'string[]', cover: 'string' }, costCredits: 0, readOnly: true },
   { name: 'expert.distribution_operator', surface: 'user', title: '分发运营专家', risk: 'read', confirmRequired: false, requiredArgs: [], kind: 'expert', expertId: 'distribution_operator', role: '分发运营', description: '平台适配、标题、话题、发布时间建议（不发布）', inputSchema: { title: 'string?', platforms: 'string[]?' }, outputSchema: { platformTips: 'object[]', title: 'string', tags: 'string[]', timing: 'string' }, costCredits: 0, readOnly: true },
   { name: 'expert.review_analyst', surface: 'user', title: '复盘分析专家', risk: 'read', confirmRequired: false, requiredArgs: [], kind: 'expert', expertId: 'review_analyst', role: '复盘分析', description: '数据归因、下一轮假设建议', inputSchema: { days: 'number?' }, outputSchema: { findings: 'string[]', hypotheses: 'string[]', nextActions: 'string[]' }, costCredits: 0, readOnly: true },
+  // client 工具：下发前端执行，回填须后端验真（导航类可自报，写操作回查业务真相）
+  { name: 'client.navigate', surface: 'user', title: '前端导航到页面', risk: 'read', confirmRequired: false, requiredArgs: ['path'], tool_kind: 'client', input_schema: { path: 'string' }, output_schema: { path: 'string' } },
+  { name: 'client.set_filter', surface: 'user', title: '前端设置选题筛选', risk: 'read', confirmRequired: false, requiredArgs: [], tool_kind: 'client', input_schema: { platforms: 'string[]?', keyword: 'string?' }, output_schema: { applied: 'boolean' } },
+  { name: 'client.toggle_theme', surface: 'user', title: '前端切换亮暗主题', risk: 'read', confirmRequired: false, requiredArgs: [], tool_kind: 'client', input_schema: { theme: 'string?' }, output_schema: { theme: 'string' } },
+  { name: 'client.copy_url', surface: 'user', title: '前端复制链接', risk: 'read', confirmRequired: false, requiredArgs: [], tool_kind: 'client', input_schema: { url: 'string?' }, output_schema: { copied: 'boolean' } },
+  { name: 'client.save_topic', surface: 'user', title: '前端收藏选题（回查验真）', risk: 'low', confirmRequired: true, requiredArgs: ['source_id'], tool_kind: 'client', input_schema: { source_id: 'string' }, output_schema: { source_id: 'string', saved: 'boolean' } },
+  // proposal 工具：只生成确认卡提议，批准后宿主执行，永不直写
+  { name: 'proposal.config_change', surface: 'user', title: '配置变更提议（确认后宿主执行）', risk: 'medium', confirmRequired: true, requiredArgs: [], tool_kind: 'proposal', input_schema: { key: 'string?', value: 'unknown?' }, output_schema: { proposal_id: 'string' } },
+  { name: 'proposal.plugin_invocation', surface: 'user', title: '插件工具提议（逐项确认权限）', risk: 'medium', confirmRequired: true, requiredArgs: ['plugin_tool_id'], tool_kind: 'proposal', input_schema: { plugin_tool_id: 'string' }, output_schema: { invocation_id: 'string' } },
+  { name: 'proposal.memory_candidate', surface: 'user', title: '候选记忆提议（确认后写入）', risk: 'low', confirmRequired: true, requiredArgs: [], tool_kind: 'proposal', input_schema: { key: 'string?', value: 'unknown?' }, output_schema: { memory_id: 'string' } },
   // 管理端：只读巡检/研判 + 退分提议闭环（高风险永不预授权）
   { name: 'admin.inspect', surface: 'admin', title: '只读巡检（服务/任务/账本聚合）', risk: 'read', confirmRequired: false, requiredArgs: [] },
   { name: 'admin.failures', surface: 'admin', title: '失败任务研判（聚合）', risk: 'read', confirmRequired: false, requiredArgs: [] },
@@ -58,6 +78,44 @@ export const ASSISTANT_TOOLS: AssistantToolDef[] = [
 
 export function toolFor(surface: AssistantSurface, name: string): AssistantToolDef | null {
   return ASSISTANT_TOOLS.find((t) => t.surface === surface && t.name === name) ?? null;
+}
+
+/** 工具种类归一：expert/publish 旧 kind 映射到四类契约 */
+export function toolKindOf(tool: AssistantToolDef): ToolKind {
+  if (tool.tool_kind) return tool.tool_kind;
+  if (tool.kind === 'expert' || tool.name.startsWith('expert.')) return 'expert';
+  if (tool.name.startsWith('client.')) return 'client';
+  if (tool.name.startsWith('proposal.') || tool.name === 'admin.refund_execute') return 'proposal';
+  return 'server';
+}
+
+/** 对外注册表契约（字段全下划线）：新工具接入只登记此契约，不改 Kernel */
+export function toolContract(tool: AssistantToolDef) {
+  const kind = toolKindOf(tool);
+  return {
+    name: tool.name,
+    surface: tool.surface,
+    title: tool.title,
+    tool_kind: kind,
+    risk: tool.risk,
+    confirm_required: tool.confirmRequired,
+    input_schema: tool.input_schema ?? tool.inputSchema
+      ?? Object.fromEntries(tool.requiredArgs.map((k) => [k, 'string'])),
+    output_schema: tool.output_schema ?? tool.outputSchema ?? { summary: 'string', ref_id: 'string?' },
+    quote_kind: tool.quote_kind ?? tool.quoteKind ?? null,
+    idempotency: tool.idempotency
+      ?? (kind === 'server' ? 'step_idempotency_key_plus_attempt' : kind === 'client' ? 'client_result_once_cas' : 'confirmation_cas_args_hash'),
+    timeout_ms: tool.timeout_ms ?? (kind === 'expert' ? 60_000 : kind === 'client' ? 120_000 : 900_000),
+    failure_semantics: tool.failure_semantics
+      ?? (kind === 'proposal' ? 'rejected_or_expired_no_write'
+        : kind === 'client' ? 'unverified_or_timeout_failed_retryable'
+        : 'failed_final_retryable_no_fake_success'),
+    read_only: tool.readOnly ?? tool.risk === 'read',
+  };
+}
+
+export function toolRegistry(surface: AssistantSurface) {
+  return ASSISTANT_TOOLS.filter((t) => t.surface === surface).map(toolContract);
 }
 
 /** 校验模型/前端提出的工具调用：表外工具、跨 surface、缺参一律拒绝（防注入越权） */
@@ -352,6 +410,9 @@ export function matchExternalRef(
   if (stored.kind === 'production') {
     return (event.kind === 'job' && event.jobKind === 'production') || event.kind === 'production';
   }
+  if (stored.kind === 'publish') {
+    return (event.kind === 'job' && event.jobKind === 'publish') || event.kind === 'publish';
+  }
   return stored.kind === event.kind;
 }
 
@@ -457,6 +518,9 @@ export interface AssistantMemoryRecord {
   id: string; surface: string; ownerId: string; workspaceId: string;
   scope: MemoryScope; key: string; value: unknown; source: string;
   expiresAt: string | null; createdAt: string; updatedAt: string;
+  layer?: string; confidence?: number; status?: string;
+  workspace_id?: string; owner_id?: string; expires_at?: string | null;
+  created_at?: string; updated_at?: string; last_used_at?: string | null;
 }
 
 /** 记忆写入归一化：只接受显式来源；采集/稿件/技能等自动来源一律拒绝（禁止偷学） */
@@ -480,8 +544,13 @@ export function normalizeMemoryInput(input: any): {
   if (value === undefined) throw new Error('value 必填（或传 content 自由文本）');
   if (JSON.stringify(value).length > 8192) throw new Error('value 过大（≤8KB）');
   const source = String(input?.source ?? 'explicit').trim() || 'explicit';
-  if (!['explicit', 'confirmation'].includes(source)) {
+  // 推测/复盘来源只许进候选记忆（收件箱确认后才生效），不偷学直写 active
+  const candidateOnly = ['inferred', 'review', 'schedule', 'proactive'].includes(source);
+  if (!['explicit', 'confirmation'].includes(source) && !candidateOnly) {
     throw new Error(`记忆来源 ${source} 不允许自动写入：仅显式设置或确认卡可写（不偷学）`);
+  }
+  if (candidateOnly && input?.status !== 'candidate') {
+    throw new Error(`记忆来源 ${source} 只能写候选记忆（status=candidate），确认后才生效`);
   }
   let expiresAt: string | null = null;
   const rawExpires = input?.expiresAt ?? input?.expires_at;

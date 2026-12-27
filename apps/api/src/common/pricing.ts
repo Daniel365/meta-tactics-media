@@ -1,3 +1,5 @@
+import { runtimeConfigValue } from '../config-center/runtime-config';
+
 export const PRICES = {
   rewrite: 4,
   original: 4,
@@ -18,6 +20,41 @@ export const PRICES = {
 } as const;
 
 export type PriceKey = keyof typeof PRICES;
+
+/**
+ * 价格进配置中心后台可调（pricing.<key>），未配置回落代码默认值。
+ * 后端定价唯一依据；前端/模型报价只核对。0 是合法价格（免费），不能用 >0 判断。
+ */
+export function priceOf(key: PriceKey): number {
+  try {
+    const v = runtimeConfigValue(`pricing.${key}`);
+    if (v !== null && v !== undefined && v !== '') {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    }
+  } catch { /* 配置未就绪回落默认 */ }
+  return PRICES[key];
+}
+export function memberPriceOf(): number {
+  try {
+    const v = runtimeConfigValue('pricing.member_writing');
+    if (v !== null && v !== undefined && v !== '') {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    }
+  } catch { /* 回落 */ }
+  return MEMBER_PRICE;
+}
+export function memberDigitalHumanPriceOf(): number {
+  try {
+    const v = runtimeConfigValue('pricing.member_digital_human');
+    if (v !== null && v !== undefined && v !== '') {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    }
+  } catch { /* 回落 */ }
+  return MEMBER_DIGITAL_HUMAN_PRICE;
+}
 
 export const MEMBER_PRICE = 2;
 
@@ -56,7 +93,7 @@ export function quote(
     case 'original':
     case 'continuation':
     case 'writing': {
-      const credits = member ? MEMBER_PRICE : PRICES.rewrite;
+      const credits = member ? memberPriceOf() : priceOf('rewrite');
       return {
         kind: 'writing',
         credits,
@@ -66,13 +103,13 @@ export function quote(
     case 'rewrite_variants':
       return {
         kind,
-        credits: PRICES.rewrite_variants,
-        breakdown: [{ label: '三版口播', credits: PRICES.rewrite_variants }],
+        credits: priceOf('rewrite_variants'),
+        breakdown: [{ label: '三版口播', credits: priceOf('rewrite_variants') }],
       };
     case 'deep_article': {
-      const body = member ? MEMBER_PRICE : PRICES.deep_article;
+      const body = member ? memberPriceOf() : priceOf('deep_article');
       const images = clamp(num(params.images), 0, 6);
-      const imgCredits = images * PRICES.image;
+      const imgCredits = images * priceOf('image');
       return {
         kind,
         credits: body + imgCredits,
@@ -87,15 +124,15 @@ export function quote(
       const blocks = Math.max(1, Math.ceil(seconds / 300));
       return {
         kind,
-        credits: blocks * PRICES.transcription,
+        credits: blocks * priceOf('transcription'),
         breakdown: [
-          { label: `转写 ${blocks} × 5 分钟`, credits: blocks * PRICES.transcription },
+          { label: `转写 ${blocks} × 5 分钟`, credits: blocks * priceOf('transcription') },
         ],
       };
     }
     case 'knowledge_analysis': {
       const count = num(params.count);
-      const credits = clamp(count * PRICES.knowledge_analysis, 5, 60);
+      const credits = clamp(count * priceOf('knowledge_analysis'), 5, 60);
       return {
         kind,
         credits,
@@ -108,11 +145,11 @@ export function quote(
     case 'video_cover':
       return {
         kind,
-        credits: PRICES.video_cover,
-        breakdown: [{ label: '封面生图 × 1', credits: PRICES.video_cover }],
+        credits: priceOf('video_cover'),
+        breakdown: [{ label: '封面生图 × 1', credits: priceOf('video_cover') }],
       };
     case 'digital_human': {
-      const credits = member ? MEMBER_DIGITAL_HUMAN_PRICE : PRICES.digital_human;
+      const credits = member ? memberDigitalHumanPriceOf() : priceOf('digital_human');
       return {
         kind,
         credits,
@@ -122,7 +159,7 @@ export function quote(
     case 'production': {
       // 成片计价口径：数字人画面会员 15 / 非会员 18；文稿画面是本机合成，不扣积分。
       if (params.avatar) {
-        const credits = member ? MEMBER_DIGITAL_HUMAN_PRICE : PRICES.digital_human;
+        const credits = member ? memberDigitalHumanPriceOf() : priceOf('digital_human');
         return {
           kind,
           credits,
@@ -134,16 +171,16 @@ export function quote(
     case 'ai_review':
       return {
         kind,
-        credits: PRICES.ai_review,
-        breakdown: [{ label: 'AI 复盘诊断', credits: PRICES.ai_review }],
+        credits: priceOf('ai_review'),
+        breakdown: [{ label: 'AI 复盘诊断', credits: priceOf('ai_review') }],
       };
     case 'topic_daily':
       return { kind, credits: 0, breakdown: [{ label: '每日选题推荐', credits: 0 }] };
     case 'analysis':
       return {
         kind,
-        credits: PRICES.analysis,
-        breakdown: [{ label: '爆款拆解', credits: PRICES.analysis }],
+        credits: priceOf('analysis'),
+        breakdown: [{ label: '爆款拆解', credits: priceOf('analysis') }],
       };
     default:
       return { kind, credits: 0, breakdown: [] };

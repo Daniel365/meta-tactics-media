@@ -102,7 +102,7 @@ export class AiService {
     workspaceId = '',
     /** 用户显式选的模型 key（副驾输入区的下拉）；空 = 走 routeKey 的继承链 */
     modelKey = '',
-    opts: { timeoutMs?: number } = {},
+    opts: { timeoutMs?: number; temperature?: number } = {},
   ): Promise<string> {
     const out = await this.chatWithMeta(prompt, system, routeKey, picked, workspaceId, modelKey, opts);
     return out.text;
@@ -116,7 +116,7 @@ export class AiService {
     picked: string[] = [],
     workspaceId = '',
     modelKey = '',
-    opts: { timeoutMs?: number } = {},
+    opts: { timeoutMs?: number; temperature?: number } = {},
   ): Promise<{ text: string; modelId: string; error?: string }> {
     // 技能注入由路由键的能力声明决定，不再靠 isSkillSurface() 静默兜底
     if (ROUTE_KEY_SPEC[routeKey]?.skillInjected !== false) {
@@ -127,7 +127,7 @@ export class AiService {
       workspaceId,
       system,
       prompt,
-      temperature: 0.8,
+      temperature: opts.temperature !== undefined && Number.isFinite(opts.temperature) ? opts.temperature : 0.8,
       ...(modelKey ? { modelKey } : {}),
       ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
     });

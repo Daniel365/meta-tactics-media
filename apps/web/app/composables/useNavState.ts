@@ -17,8 +17,10 @@ export const useNavState = () => {
     }
   };
 
-  /** 默认展开：没有记录（或不是 false）就当作展开 */
-  const isOpen = (key: string) => openMap.value[key] !== false;
+  /** 资源/账户组默认折叠二级，其余默认展开；用户显式展开/折叠后记住 */
+  const DEFAULT_CLOSED = new Set(['resources', 'studio']);
+  const isOpen = (key: string) =>
+    key in openMap.value ? openMap.value[key] !== false : !DEFAULT_CLOSED.has(key);
 
   const setOpen = (key: string, next: boolean) => {
     openMap.value = { ...openMap.value, [key]: next };

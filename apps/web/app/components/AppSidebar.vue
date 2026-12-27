@@ -48,6 +48,10 @@
           <span class="truncate">{{ item.label }}</span>
           <small v-if="termHint(item)" class="truncate text-[10px] font-normal text-muted-foreground">{{ termHint(item) }}</small>
         </span>
+        <span
+          v-if="!collapsed && badgeText(item)"
+          class="ml-auto rounded-full bg-destructive px-1.5 font-mono text-[10px] leading-4 text-white"
+        >{{ badgeText(item) }}</span>
       </button>
       <template v-for="group in navSections" :key="group.key">
         <!-- 组标题：点标题折叠 / 展开；收起态没有组标题，折叠状态不可见也不可操作 -->
@@ -197,6 +201,9 @@ import { cn } from '~/lib/utils';
 import { NAV_TREE, navNodeMatches, type NavNode } from '~/lib/nav-config';
 import { navIcon } from '~/lib/nav-icons';
 import { useNavState } from '~/composables/useNavState';
+import { useAgentStore } from '~/stores/agent';
+
+const agentStore = useAgentStore();
 
 defineProps<{ open?: boolean; collapsed?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
@@ -263,7 +270,8 @@ const groupHint = (group: NavNode): string => {
 };
 
 /* 插件中心在用户端（/plugins，资源组）：系统提供生态与安装入口、不代装，管理端不管插件 */
-const badgeText = (_item: NavNode) => '';
+const badgeText = (item: NavNode) =>
+  item.key === 'inbox' && agentStore.pending_count ? String(agentStore.pending_count) : '';
 const actions: Record<string, () => unknown> = {};
 const accountOpen = ref(false);
 const accountMode = ref<'profile' | 'wechat'>('profile');

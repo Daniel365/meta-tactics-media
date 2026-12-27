@@ -1,4 +1,7 @@
 /**
+ * @deprecated 旧 Copilot 前端 tool loop：保留兼容一版，不再默认挂载/走此路径。
+ * 默认入口统一「我的 Agent」（stores/agent.ts → POST /api/agent/messages 后端分流）。
+ *
  * Agentic Copilot 单例 store（P0+P1）
  *
  * 发送话术 → POST /copilot/agent/run → 逐个 dispatch tool_calls 到 Action Registry

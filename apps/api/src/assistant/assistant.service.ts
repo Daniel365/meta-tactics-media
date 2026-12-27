@@ -16,6 +16,12 @@ import { RepurposeService } from '../repurpose/repurpose.service';
 import { ReviewService } from '../review/review.service';
 import { JobsService } from '../tasks/jobs.service';
 import { PublishService } from '../publish/publish.service';
+import { AiService } from '../common/ai.service';
+import { runtimeConfigBool, runtimeConfigNumber, runtimeConfigValue } from '../config-center/runtime-config';
+import {
+  authorizationDecision, clientVerificationKind, modeForAutonomy, normalizeAutonomyLevel,
+  normalizeMemoryLayer, stepNeedsConfirmation, type AutonomyLevel,
+} from './agent-policy';
 import {
   ASSISTANT_SUBAGENTS, ASSISTANT_TOOLS, AssistantMemoryRecord, AssistantSurface,
   ClarificationQuestion, PlanStepInput, PublishPreauth,
@@ -23,7 +29,7 @@ import {
   defaultCompanionPlan, detectClarification, effectivePublishArgs, expertToolViolation,
   matchExternalRef, memoryVisibleTo, normalizeMemoryInput, normalizePlanSlots,
   normalizePublishPreauth, pricePlan, publishPreauthDecision,
-  summarizeParams, toolFor, validateClarificationAnswers, validateToolCall,
+  summarizeParams, toolFor, toolKindOf, toolRegistry, validateClarificationAnswers, validateToolCall,
 } from './assistant-policy';
 
 /**
@@ -82,6 +88,7 @@ export class AssistantService implements OnModuleInit {
     @Optional() private readonly review?: ReviewService,
     @Optional() private readonly jobs?: JobsService,
     @Optional() private readonly publish?: PublishService,
+    @Optional() private readonly ai?: AiService,
   ) {}
 
   onModuleInit() {
@@ -92,6 +99,13 @@ export class AssistantService implements OnModuleInit {
     };
     this.events?.on('job.updated', wake('job'));
     this.events?.on('pipeline.updated', wake('pipeline'));
+    // 启动扫描对账 + 每分钟租约回收/等待对账（单实例自有状态机，无 Redis）
+    setTimeout(() => { void this.recoverStaleSteps().catch(() => {}); }, 3000).unref?.();
+    this.realtime.registerTask?.({
+      id: 'agent-step-recovery', title: '个人 Agent 步骤租约回收与对账',
+      intervalMs: 60_000, enabled: true,
+      run: () => this.recoverStaleSteps(),
+    });
   }
 
   ensureTables() {
@@ -145,6 +159,74 @@ export class AssistantService implements OnModuleInit {
       addCol('assistant_runs', 'publish_preauth_json', "publish_preauth_json TEXT DEFAULT ''");
       addCol('assistant_steps', 'subagent_role', "subagent_role TEXT DEFAULT ''");
       addCol('assistant_steps', 'result_summary', "result_summary TEXT DEFAULT ''");
+      // 个人 Agent 化增量列：run 绑内容线/来源/自主等级/已花，step 种类/租约/尝试
+      addCol('assistant_runs', 'thread_id', "thread_id TEXT DEFAULT ''");
+      addCol('assistant_runs', 'source', "source TEXT DEFAULT 'manual'");
+      addCol('assistant_runs', 'autonomy_level', "autonomy_level TEXT DEFAULT 'companion'");
+      addCol('assistant_runs', 'spent_credits', 'spent_credits INTEGER DEFAULT 0');
+      addCol('assistant_runs', 'plan_source', "plan_source TEXT DEFAULT ''");
+      addCol('assistant_runs', 'authorization_id', "authorization_id TEXT DEFAULT ''");
+      addCol('assistant_steps', 'tool_kind', "tool_kind TEXT DEFAULT 'server'");
+      addCol('assistant_steps', 'lease_until', 'lease_until TEXT');
+      addCol('assistant_steps', 'attempt', 'attempt INTEGER DEFAULT 1');
+      addCol('assistant_artifacts', 'href', "href TEXT DEFAULT ''");
+      addCol('assistant_memories', 'layer', "layer TEXT DEFAULT 'fact'");
+      addCol('assistant_memories', 'confidence', 'confidence REAL DEFAULT 1');
+      addCol('assistant_memories', 'status', "status TEXT DEFAULT 'active'");
+      addCol('assistant_memories', 'last_used_at', 'last_used_at TEXT');
+      this.db.db.exec(`
+        CREATE TABLE IF NOT EXISTS assistant_messages (
+          id TEXT PRIMARY KEY, conversation_id TEXT DEFAULT '', surface TEXT DEFAULT 'user',
+          owner_id TEXT, workspace_id TEXT DEFAULT '', role TEXT, content TEXT DEFAULT '',
+          run_id TEXT DEFAULT '', payload_json TEXT DEFAULT '{}', created_at TEXT);
+        CREATE INDEX IF NOT EXISTS idx_assistant_messages_owner
+          ON assistant_messages(surface, owner_id, created_at);
+        CREATE TABLE IF NOT EXISTS assistant_goals (
+          id TEXT PRIMARY KEY, owner_id TEXT, workspace_id TEXT DEFAULT '',
+          title TEXT, layer TEXT DEFAULT 'period', period TEXT DEFAULT 'weekly',
+          target_count INTEGER DEFAULT 0, current_count INTEGER DEFAULT 0,
+          platform TEXT DEFAULT '', period_start TEXT, period_end TEXT,
+          status TEXT DEFAULT 'active', created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS assistant_schedules (
+          id TEXT PRIMARY KEY, owner_id TEXT, workspace_id TEXT DEFAULT '',
+          template TEXT DEFAULT 'daily_briefing', title TEXT DEFAULT '', keyword TEXT DEFAULT '',
+          cadence TEXT DEFAULT 'daily', time TEXT DEFAULT '08:30', weekday INTEGER,
+          budget_credits INTEGER DEFAULT 0, autonomy_level TEXT DEFAULT 'semi_auto',
+          enabled INTEGER DEFAULT 1, last_run_date TEXT DEFAULT '', last_run_id TEXT DEFAULT '',
+          last_result TEXT DEFAULT '', created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS assistant_inbox_items (
+          id TEXT PRIMARY KEY, owner_id TEXT, workspace_id TEXT DEFAULT '',
+          type TEXT, title TEXT DEFAULT '', reason TEXT DEFAULT '',
+          target_type TEXT DEFAULT '', target_id TEXT DEFAULT '', run_id TEXT DEFAULT '',
+          action_json TEXT DEFAULT '{}', quote_credits INTEGER DEFAULT 0,
+          status TEXT DEFAULT 'pending', dedupe_key TEXT DEFAULT '',
+          decided_by TEXT DEFAULT '', decided_at TEXT, created_at TEXT, updated_at TEXT);
+        CREATE INDEX IF NOT EXISTS idx_assistant_inbox_owner
+          ON assistant_inbox_items(owner_id, status, created_at DESC);
+        CREATE TABLE IF NOT EXISTS assistant_authorizations (
+          id TEXT PRIMARY KEY, owner_id TEXT, action_type TEXT, object_scope TEXT DEFAULT '',
+          budget_cap_credits INTEGER, daily_cap_credits INTEGER,
+          autonomy_level TEXT DEFAULT 'semi_auto', enabled INTEGER DEFAULT 1,
+          expires_at TEXT, revoked_at TEXT, created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS assistant_agent_state (
+          owner_id TEXT PRIMARY KEY, paused INTEGER DEFAULT 0,
+          autonomy_level TEXT DEFAULT 'companion', agent_name TEXT DEFAULT '梦媒搭档',
+          updated_at TEXT);
+      `);
+      // 事件 seq 唯一约束（存量重复先去重保留最早一条，再建唯一索引）
+      try {
+        this.db.db.exec(`DELETE FROM assistant_events WHERE rowid NOT IN
+          (SELECT MIN(rowid) FROM assistant_events GROUP BY run_id, seq)`);
+        this.db.db.exec(
+          'CREATE UNIQUE INDEX IF NOT EXISTS idx_assistant_events_run_seq ON assistant_events(run_id, seq)');
+      } catch { /* 唯一索引建失败不阻断，emitEvent 仍做冲突重试 */ }
+      // 记忆合并：preferences → memories(layer=preference)，幂等不覆盖新值
+      try {
+        this.db.db.exec(`INSERT OR IGNORE INTO assistant_memories
+          (id,surface,owner_id,workspace_id,scope,key,value_json,source,layer,confidence,status,created_at,updated_at)
+          SELECT id,surface,owner_id,'','preference',key,value_json,source,'preference',1,'active',created_at,updated_at
+          FROM assistant_preferences`);
+      } catch { /* 旧表缺失时跳过 */ }
       this.tableReady = true;
     } catch { /* DB 未就绪时下次调用重试 */ }
   }
@@ -204,6 +286,81 @@ export class AssistantService implements OnModuleInit {
       'SELECT member_sku,member_expires_at FROM balances WHERE user_id=?', userId);
     return isMember(bal ? { sku: bal.member_sku, expires_at: bal.member_expires_at } : null);
   }
+
+  /* ---------------- 个人 Agent：授权 / 暂停 / 收件箱（服务端策略） ---------------- */
+
+  cfgNumber(key: string, fallback: number): number {
+    const n = Number(runtimeConfigValue(key));
+    return Number.isFinite(n) ? n : fallback;
+  }
+  cfgBool(key: string, fallback: boolean): boolean {
+    return runtimeConfigBool(key, fallback);
+  }
+
+  agentPaused(ownerId: string): boolean {
+    this.ensureTables();
+    try {
+      const r: any = this.db.get('SELECT paused FROM assistant_agent_state WHERE owner_id=?', ownerId);
+      return !!r?.paused;
+    } catch { return false; }
+  }
+
+  setAgentPaused(ownerId: string, paused: boolean) {
+    this.ensureTables();
+    this.db.run(
+      `INSERT INTO assistant_agent_state (owner_id,paused,updated_at) VALUES (?,?,?)
+       ON CONFLICT(owner_id) DO UPDATE SET paused=excluded.paused,updated_at=excluded.updated_at`,
+      ownerId, paused ? 1 : 0, now());
+    return { paused };
+  }
+
+  listAuthorizations(ownerId: string) {
+    this.ensureTables();
+    try {
+      return this.db.all<any>(
+        'SELECT * FROM assistant_authorizations WHERE owner_id=? ORDER BY created_at DESC', ownerId)
+        .map((r) => ({ ...r, enabled: !!r.enabled && !r.revoked_at }));
+    } catch { return []; }
+  }
+
+  /** 今日已花（本用户全部 run 的实际花费，按 run 创建日归集） */
+  spentTodayCredits(ownerId: string): number {
+    try {
+      const rows = this.db.all<any>(
+        `SELECT id FROM assistant_runs WHERE surface='user' AND owner_id=?
+         AND date(created_at)=date('now','localtime')`, ownerId);
+      return rows.reduce((sum, r) => sum + this.spentCredits(r.id), 0);
+    } catch { return 0; }
+  }
+
+  /** 收件箱统一待办写入（dedupe_key 防重复刷屏；只进收件箱不直接花钱） */
+  addInboxItem(input: {
+    owner_id: string; workspace_id?: string; type: string; title: string; reason?: string;
+    target_type?: string; target_id?: string; run_id?: string;
+    action?: Record<string, any>; quote_credits?: number; dedupe_key?: string;
+  }): string {
+    this.ensureTables();
+    try {
+      if (input.dedupe_key) {
+        const dup: any = this.db.get(
+          "SELECT id FROM assistant_inbox_items WHERE owner_id=? AND dedupe_key=? AND status='pending'",
+          input.owner_id, input.dedupe_key);
+        if (dup) return String(dup.id);
+      }
+      const id = uid();
+      this.db.run(
+        `INSERT INTO assistant_inbox_items
+         (id,owner_id,workspace_id,type,title,reason,target_type,target_id,run_id,action_json,quote_credits,status,dedupe_key,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)`,
+        id, input.owner_id, input.workspace_id ?? '', input.type, input.title.slice(0, 200),
+        String(input.reason ?? '').slice(0, 1000), input.target_type ?? '', input.target_id ?? '',
+        input.run_id ?? '', JSON.stringify(input.action ?? {}),
+        Math.max(0, Math.floor(Number(input.quote_credits) || 0)),
+        input.dedupe_key ?? '', now(), now());
+      this.realtime.emitToPrincipal?.('user', input.owner_id, 'agent:inbox', { id, type: input.type });
+      return id;
+    } catch { return ''; }
+  }
   /* ---------------- ContextPack ---------------- */
 
   contextPack(principal: AssistantPrincipal, workspaceId = '') {
@@ -230,9 +387,31 @@ export class AssistantService implements OnModuleInit {
     const workspaces = this.db.all(
       `SELECT w.id,w.name,m.role FROM workspaces w JOIN members m ON m.workspace_id=w.id
        WHERE m.user_id=? ORDER BY w.created_at`, principal.id);
+    // 资产计数按 owner 修正：平台共享（workspace 空）+ 本人工作台；模型平台 + 本人 BYOK
+    const wsIds = (workspaces as any[]).map((w) => String(w.id));
+    const wsPh = wsIds.length ? wsIds.map(() => '?').join(',') : "''";
     const assetCount = (tables: string[]) => {
       for (const t of tables) if (this.tableExists(t)) return this.countSafe(`SELECT COUNT(*) AS n FROM ${t}`);
       return 0;
+    };
+    const ownedAssets = {
+      digitalHumans: this.tableExists('digital_humans')
+        ? this.countSafe(
+          `SELECT COUNT(*) AS n FROM digital_humans WHERE workspace_id='' OR workspace_id IN (${wsPh})`, ...wsIds)
+        : assetCount(['avatars']),
+      voices: this.tableExists('tts_voices')
+        ? this.countSafe(
+          `SELECT COUNT(*) AS n FROM tts_voices WHERE workspace_id='' OR workspace_id IN (${wsPh})`, ...wsIds)
+        : assetCount(['voices']),
+      skills: this.tableExists('skills')
+        ? this.countSafe(
+          `SELECT COUNT(*) AS n FROM skills WHERE COALESCE(owner_workspace_id,'')='' OR owner_workspace_id IN (${wsPh})`, ...wsIds)
+        : assetCount(['user_skills']),
+      models: this.tableExists('llm_models')
+        ? this.countSafe(
+          `SELECT COUNT(*) AS n FROM llm_models WHERE owner_type='platform' OR (owner_type='user' AND owner_user_id=?)`,
+          principal.id)
+        : assetCount(['models']),
     };
     return {
       principal: { surface: 'user', id: principal.id },
@@ -242,12 +421,8 @@ export class AssistantService implements OnModuleInit {
         balance: Number(bal?.credits ?? 0),
         member: isMember(bal ? { sku: bal.member_sku, expires_at: bal.member_expires_at } : null),
       },
-      assets: {
-        digitalHumans: assetCount(['digital_humans', 'avatars']),
-        voices: assetCount(['voices', 'tts_voices']),
-        skills: assetCount(['skills', 'user_skills']),
-        models: assetCount(['llm_models', 'models']),
-      },
+      assets: ownedAssets,
+      tool_registry: toolRegistry('user'),
       runningJobs: this.realtime.runningJobsForUser(principal.id),
       preferences: this.listPreferences(principal),
       // P1 项目记忆注入：仅本人显式记忆（账号定位/受众/风格/禁用词/默认项），按工作台过滤
@@ -284,6 +459,16 @@ export class AssistantService implements OnModuleInit {
        ON CONFLICT(surface,owner_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`,
       uid(), principal.surface, principal.id, k, JSON.stringify(value ?? {}), now(), now(),
     );
+    // 记忆合并：偏好同步进 memories 分层（layer=preference），Planner 只消费一份记忆
+    try {
+      this.db.run(
+        `INSERT INTO assistant_memories
+           (id,surface,owner_id,workspace_id,scope,key,value_json,source,layer,confidence,status,created_at,updated_at)
+         VALUES (?,?,?,'','preference',?,?,'explicit','preference',1,'active',?,?)
+         ON CONFLICT(surface,owner_id,workspace_id,scope,key) DO UPDATE SET
+           value_json=excluded.value_json,layer='preference',status='active',updated_at=excluded.updated_at`,
+        uid(), principal.surface, principal.id, k, JSON.stringify(value ?? {}), now(), now());
+    } catch { /* 合并失败不阻断偏好写入 */ }
     return { ok: true, preferences: this.listPreferences(principal) };
   }
 
@@ -304,11 +489,18 @@ export class AssistantService implements OnModuleInit {
       // content 与前端自由文本契约对齐：字符串 value 原样回显，结构化 value 不冒充文本
       key: String(r.key), value, content: typeof value === 'string' ? value : '',
       source: String(r.source ?? 'explicit'),
-      expiresAt: r.expires_at ?? null, createdAt: String(r.created_at ?? ''), updatedAt: String(r.updated_at ?? ''),
+      layer: normalizeMemoryLayer(r.layer, r.scope),
+      confidence: Number(r.confidence ?? 1),
+      status: r.status === 'candidate' ? 'candidate' : 'active',
+      workspace_id: String(r.workspace_id ?? ''), owner_id: String(r.owner_id),
+      expiresAt: r.expires_at ?? null, expires_at: r.expires_at ?? null,
+      createdAt: String(r.created_at ?? ''), created_at: String(r.created_at ?? ''),
+      updatedAt: String(r.updated_at ?? ''), updated_at: String(r.updated_at ?? ''),
+      last_used_at: r.last_used_at ?? null,
     };
   }
 
-  listMemory(principal: AssistantPrincipal, opts: { workspaceId?: string; scope?: string } = {}) {
+  listMemory(principal: AssistantPrincipal, opts: { workspaceId?: string; scope?: string; status?: string; layer?: string } = {}) {
     this.ensureTables();
     const workspaceId = String(opts.workspaceId ?? '').trim();
     if (workspaceId && principal.surface === 'user') this.assertWorkspaceMember(principal.id, workspaceId);
@@ -318,7 +510,9 @@ export class AssistantService implements OnModuleInit {
         principal.surface, principal.id,
       ).map((r) => this.presentMemory(r))
         .filter((m) => memoryVisibleTo(m, principal, workspaceId))
-        .filter((m) => !opts.scope || m.scope === opts.scope);
+        .filter((m) => !opts.scope || m.scope === opts.scope)
+        .filter((m) => (opts.status ? (m as any).status === opts.status : (m as any).status === 'active'))
+        .filter((m) => !opts.layer || (m as any).layer === opts.layer);
     } catch { return []; }
   }
 
@@ -352,16 +546,28 @@ export class AssistantService implements OnModuleInit {
        WHERE surface=? AND owner_id=? AND workspace_id=? AND scope=? AND key=?`,
       principal.surface, principal.id, normalized.workspaceId, normalized.scope, normalized.key);
     const id = existing?.id ?? uid();
+    const layer = normalizeMemoryLayer((input as any)?.layer, normalized.scope);
+    const status = (input as any)?.status === 'candidate' ? 'candidate' : 'active';
+    const confidence = Math.max(0, Math.min(1, Number((input as any)?.confidence ?? 1) || 0));
     this.db.run(
       `INSERT INTO assistant_memories
-         (id,surface,owner_id,workspace_id,scope,key,value_json,source,expires_at,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)
+         (id,surface,owner_id,workspace_id,scope,key,value_json,source,expires_at,layer,confidence,status,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(surface,owner_id,workspace_id,scope,key) DO UPDATE SET
          value_json=excluded.value_json,source=excluded.source,
-         expires_at=excluded.expires_at,updated_at=excluded.updated_at`,
+         expires_at=excluded.expires_at,layer=excluded.layer,
+         confidence=excluded.confidence,status=excluded.status,updated_at=excluded.updated_at`,
       id, principal.surface, principal.id, normalized.workspaceId, normalized.scope,
       normalized.key, JSON.stringify(normalized.value ?? {}), normalized.source,
-      normalized.expiresAt, now(), now());
+      normalized.expiresAt, layer, confidence, status, now(), now());
+    if (status === 'candidate' && principal.surface === 'user') {
+      this.addInboxItem({
+        owner_id: principal.id, workspace_id: normalized.workspaceId,
+        type: 'memory_candidate', title: `候选记忆：${normalized.key}`,
+        reason: '推测记忆需你确认后才生效', target_type: 'memory', target_id: id,
+        action: { decide: 'approve_or_reject' }, dedupe_key: `memory_candidate:${id}`,
+      });
+    }
     const memory = this.presentMemory(this.db.get('SELECT * FROM assistant_memories WHERE id=?', id));
     return { ok: true, memory, memories: this.listMemory(principal, { workspaceId: normalized.workspaceId }) };
   }
@@ -502,11 +708,37 @@ export class AssistantService implements OnModuleInit {
     return { preauth, eff, decision };
   }
 
-  async createRun(principal: AssistantPrincipal, body: any = {}) {
+  /**
+   * 建委托 run。修预算自授：请求体 budget_credits 只作期望上限核对，
+   * 自动连跑（semi/full/one_shot）必须命中服务端授权策略或内部已批准入口
+   * （opts.server_authorized 只能由服务端代码传，HTTP 层不透传），
+   * 否则预算未批准、发确认卡。陪跑逐阶段确认，预算卡批准后才连跑读步。
+   */
+  async createRun(
+    principal: AssistantPrincipal, body: any = {},
+    opts: { server_authorized?: boolean; budget_cap_credits?: number } = {},
+  ) {
     this.ensureTables();
-    const workspaceId = principal.surface === 'user' ? String(body?.workspaceId ?? '') : '';
+    const workspaceId = principal.surface === 'user'
+      ? String(body?.workspace_id ?? body?.workspaceId ?? '') : '';
     if (workspaceId) this.assertWorkspaceMember(principal.id, workspaceId);
-    const mode = body?.mode === 'one_shot' ? 'one_shot' : 'companion';
+    const autonomyLevel: AutonomyLevel = principal.surface === 'user'
+      ? normalizeAutonomyLevel(body?.autonomy_level ?? body?.autonomyLevel, body?.mode)
+      : 'companion';
+    const mode = modeForAutonomy(autonomyLevel);
+    const source = ['manual', 'schedule', 'event', 'goal', 'batch', 'api'].includes(String(body?.source ?? ''))
+      ? String(body.source) : 'manual';
+    const threadId = String(body?.thread_id ?? body?.threadId ?? body?.content_id ?? '').trim();
+    if (threadId && workspaceId && this.tableExists('content_threads')) {
+      const th: any = this.db.get(
+        'SELECT id FROM content_threads WHERE id=? AND workspace_id=?', threadId, workspaceId);
+      if (!th) throw new BadRequestException('thread_id 不属于当前工作台');
+    }
+    // 全局暂停：停定时与主动行为；用户手动委托仍可建（确认卡把关）
+    if (principal.surface === 'user' && source !== 'manual' && source !== 'api'
+      && this.agentPaused(principal.id)) {
+      throw new ForbiddenException('我的 Agent 已全局暂停，定时/主动委托未启动');
+    }
     const rawGoal = String(body?.goal ?? body?.message ?? body?.title ?? '').trim();
     const stepsInputRaw: PlanStepInput[] = Array.isArray(body?.steps) && body.steps.length
       ? body.steps.map((s: any) => ({ tool: String(s?.tool ?? ''), args: s?.args ?? {} }))
@@ -541,8 +773,9 @@ export class AssistantService implements OnModuleInit {
     const questions = detectClarification({
       surface: principal.surface, goal, steps: stepsInput, workspaceId, workspaces,
     });
-    const budget = body?.budgetCredits === undefined || body?.budgetCredits === null
-      ? null : Math.max(0, Math.floor(Number(body.budgetCredits) || 0));
+    const requestedBudget = (body?.budget_credits ?? body?.budgetCredits) === undefined
+      || (body?.budget_credits ?? body?.budgetCredits) === null
+      ? null : Math.max(0, Math.floor(Number(body?.budget_credits ?? body?.budgetCredits) || 0));
     const member = principal.surface === 'user' ? this.memberOf(principal.id) : false;
 
     // 澄清优先：缺关键槽位时先建 run（awaiting_clarify）+ 一张合并澄清卡，
@@ -568,6 +801,44 @@ export class AssistantService implements OnModuleInit {
       pricedSteps = priced.steps;
       totalCredits = priced.totalCredits;
     }
+    // 服务端授权判定（预算自授修复）：自动连跑需授权命中单 run/单日封顶
+    let budget: number | null = null;
+    let authorizationId = '';
+    let authorizationReason = 'awaiting_budget_approval';
+    if (principal.surface === 'admin') {
+      budget = requestedBudget; // 管理端只读/退分确认卡把关，高风险永不预授权
+      authorizationReason = 'admin_confirmation_gated';
+    } else if (opts.server_authorized) {
+      const cap = opts.budget_cap_credits !== undefined
+        ? Math.max(0, Math.floor(opts.budget_cap_credits))
+        : (requestedBudget ?? totalCredits);
+      if (totalCredits <= cap) {
+        budget = cap;
+        authorizationReason = 'server_internal_approved';
+      } else authorizationReason = 'server_cap_exceeded';
+    } else if (autonomyLevel !== 'companion' || totalCredits === 0) {
+      const decision = authorizationDecision({
+        rules: this.listAuthorizations(principal.id),
+        action_type: 'run_pipeline', total_credits: totalCredits,
+        spent_today_credits: this.spentTodayCredits(principal.id),
+        autonomy_level: autonomyLevel === 'companion' ? 'semi_auto' : autonomyLevel,
+      });
+      if (decision.allowed) {
+        budget = Math.min(
+          decision.budget_cap_credits ?? totalCredits,
+          requestedBudget ?? Number.MAX_SAFE_INTEGER,
+        );
+        if (budget < totalCredits) { budget = null; authorizationReason = 'requested_budget_below_quote'; }
+        else {
+          authorizationId = decision.rule_id ?? '';
+          authorizationReason = decision.reason;
+        }
+      } else authorizationReason = decision.reason;
+      // 0 积分只读计划无需预算批准即可跑（不花钱、不对外）
+      if (budget === null && totalCredits === 0) {
+        budget = 0; authorizationReason = 'zero_credit_read_only';
+      }
+    }
     const gate = budgetGate(totalCredits, budget);
     const conversationId = uid();
     const runId = uid();
@@ -583,19 +854,30 @@ export class AssistantService implements OnModuleInit {
         conversationId, principal.surface, principal.id, effectiveWorkspaceId,
         (goal || '待澄清').slice(0, 80), now(), now());
       this.db.run(
-        `INSERT INTO assistant_runs (id,conversation_id,surface,owner_id,workspace_id,goal,mode,status,budget_credits,total_credits,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO assistant_runs
+           (id,conversation_id,surface,owner_id,workspace_id,goal,mode,status,budget_credits,total_credits,
+            thread_id,source,autonomy_level,spent_credits,plan_source,authorization_id,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         runId, conversationId, principal.surface, principal.id, effectiveWorkspaceId, goal, mode,
-        status, budget, totalCredits, now(), now());
+        status, budget, totalCredits, threadId, source, autonomyLevel, 0,
+        String(body?.plan_source ?? body?.planSource ?? ''), authorizationId, now(), now());
       pricedSteps.forEach((s, idx) => {
+        const tool = toolFor(principal.surface, s.tool);
         this.db.run(
-          `INSERT INTO assistant_steps (id,run_id,idx,tool,args_json,args_hash,risk,credits,status,idempotency_key,created_at,updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO assistant_steps
+             (id,run_id,idx,tool,args_json,args_hash,risk,credits,status,idempotency_key,tool_kind,attempt,created_at,updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           uid(), runId, idx, s.tool, JSON.stringify(s.args ?? {}), hash(s.args),
-          s.risk, s.credits, 'pending', `${runId}:${idx}:${s.tool}`, now(), now());
+          s.risk, s.credits, 'pending', `${runId}:${idx}:${s.tool}`,
+          tool ? toolKindOf(tool) : 'server', 1, now(), now());
       });
     });
-    this.emitEvent(principal, runId, 'run.started', { goal, mode, totalCredits, budget });
+    this.emitEvent(principal, runId, 'run.started', {
+      goal, mode, autonomy_level: autonomyLevel, source, thread_id: threadId,
+      plan_source: String(body?.plan_source ?? body?.planSource ?? ''),
+      totalCredits, budget, authorization_reason: authorizationReason,
+      authorization_id: authorizationId || null,
+    });
     const publishPreauth = body?.publishPreauth !== undefined && body?.publishPreauth !== null
       ? this.storePublishPreauth(principal, runId, body.publishPreauth, 'run_create')
       : null;
@@ -624,11 +906,17 @@ export class AssistantService implements OnModuleInit {
           publishPreauthDefault: false,
         }));
     } else {
-      await this.advanceRun(principal, runId);
+      this.kickAdvance(principal, runId);
     }
+    const balRow: any = principal.surface === 'user'
+      ? this.db.get('SELECT credits FROM balances WHERE user_id=?', principal.id) : null;
     return {
       run: await this.getRun(principal, runId),
-      quote: { totalCredits, steps: pricedSteps },
+      quote: { totalCredits, total_credits: totalCredits, steps: pricedSteps },
+      autonomy_level: autonomyLevel,
+      authorization: { reason: authorizationReason, authorization_id: authorizationId || null },
+      balance_credits: balRow ? Number(balRow.credits ?? 0) : null,
+      insufficient_credits: balRow ? Number(balRow.credits ?? 0) < totalCredits : false,
       publishPreauth: this.publishPreauthSummary(publishPreauth),
       confirmation: confirmation ? this.presentConfirmation(confirmation) : null,
     };
@@ -643,6 +931,16 @@ export class AssistantService implements OnModuleInit {
       id, runId, principal.surface, principal.id, type, title,
       JSON.stringify(payload ?? {}), hash(payload), expires, now());
     this.emitEvent(principal, runId, 'approval.requested', { confirmationId: id, type, title });
+    if (principal.surface === 'user') {
+      this.addInboxItem({
+        owner_id: principal.id, type: type === 'clarification' ? 'clarification' : 'confirmation',
+        title, reason: '需要你确认后 Agent 才能继续',
+        target_type: 'confirmation', target_id: id, run_id: runId,
+        action: { decide: 'approve_or_reject', confirmation_type: type },
+        quote_credits: Number(payload?.totalCredits ?? payload?.credits?.total ?? 0),
+        dedupe_key: `confirmation:${id}`,
+      });
+    }
     return this.db.get('SELECT * FROM assistant_confirmations WHERE id=?', id);
   }
 
@@ -715,6 +1013,12 @@ export class AssistantService implements OnModuleInit {
     }
     const payload = safeJson(c.payload_json);
     this.emitEvent(principal, c.run_id, 'approval.decided', { confirmationId, approved, type: c.type });
+    try {
+      this.db.run(
+        `UPDATE assistant_inbox_items SET status='handled',decided_by=?,decided_at=?,updated_at=?
+         WHERE target_type='confirmation' AND target_id=? AND status='pending'`,
+        principal.id, now(), now(), confirmationId);
+    } catch { /* 收件箱同步失败不阻断 */ }
     if (approved) this.writeMemoryFromConfirmation(principal, c.run_id, body);
     if (c.type === 'budget_approval') {
       if (approved) {
@@ -731,7 +1035,7 @@ export class AssistantService implements OnModuleInit {
         if (body?.publishPreauth !== undefined) {
           this.storePublishPreauth(principal, c.run_id, body.publishPreauth, 'plan_approval');
         }
-        await this.advanceRun(principal, c.run_id);
+        this.kickAdvance(principal, c.run_id);
       } else {
         this.db.run("UPDATE assistant_runs SET status='cancelled',cancelled_at=?,updated_at=? WHERE id=?", now(), now(), c.run_id);
         this.db.run("UPDATE assistant_steps SET status='skipped',updated_at=? WHERE run_id=? AND status IN ('pending','awaiting_confirmation')", now(), c.run_id);
@@ -742,6 +1046,26 @@ export class AssistantService implements OnModuleInit {
       if (stepId) {
         await this.confirmStepInternal(principal, c.run_id, stepId, approved, { fromConfirmation: true });
       }
+    }
+    if (c.type === 'memory_candidate' && approved) {
+      const stepArgs = payload?.params?.step ?? {};
+      const mem = this.createMemory(principal, {
+        key: stepArgs.key || payload?.key, value: stepArgs.value ?? payload?.value,
+        content: stepArgs.content ?? payload?.content, layer: stepArgs.layer ?? 'preference',
+        scope: stepArgs.scope ?? 'preference', source: 'confirmation',
+      }, 'confirmation');
+      return { ok: true, memory: mem.memory, run: await this.getRun(principal, c.run_id) };
+    }
+    if (['config_change', 'plugin_invocation'].includes(c.type)) {
+      // 提议批准只记录决定，宿主页面执行；不直写配置/不执行插件代码
+      this.emitEvent(principal, c.run_id, 'proposal.decided', {
+        confirmationId, type: c.type, approved, executed: false,
+      });
+      return {
+        ok: true, executed: false,
+        note: approved ? '提议已批准，请在宿主页面完成执行' : '提议已拒绝，未执行',
+        run: await this.getRun(principal, c.run_id),
+      };
     }
     if (c.type === 'refund_execute' && approved) {
       const result = this.executeRefund(principal, String(payload?.proposalId ?? ''));
@@ -831,7 +1155,7 @@ export class AssistantService implements OnModuleInit {
           reason: gate.reason,
         }));
     } else {
-      await this.advanceRun(principal, c.run_id);
+      this.kickAdvance(principal, c.run_id);
     }
     return {
       ok: true,
@@ -843,7 +1167,7 @@ export class AssistantService implements OnModuleInit {
 
   /* ---------------- 推进状态机（陪跑确认 / 一步到位自动 / 精确唤醒后推进） ---------------- */
 
-  private spentCredits(runId: string): number {
+  spentCredits(runId: string): number {
     const steps = this.db.all<any>(
       "SELECT credits,result_json FROM assistant_steps WHERE run_id=? AND status IN ('succeeded','waiting_external','running')",
       runId);
@@ -859,18 +1183,36 @@ export class AssistantService implements OnModuleInit {
    * waiting_external，终态精确唤醒后再调用本方法推进下一步。
    * confirmedStepId 表示用户刚确认的这一步（陪跑单步确认），只放行该步。
    */
+  /** 后台推进：委托/批准立即返回，流水线后台连跑（多流水线并发，进度走 socket/轮询/收件箱） */
+  kickAdvance(principal: AssistantPrincipal, runId: string, confirmedStepId?: string) {
+    void this.advanceRun(principal, runId, confirmedStepId).catch((e: any) => {
+      try { this.emitEvent(principal, runId, 'run.advance_error', { error: String(e?.message ?? e) }); } catch { /* ignore */ }
+    });
+  }
+
   async advanceRun(principal: AssistantPrincipal, runId: string, confirmedStepId?: string) {
     const run: any = this.db.get('SELECT * FROM assistant_runs WHERE id=?', runId);
-    if (!run || ['cancelled', 'completed', 'awaiting_clarify'].includes(run.status)) return;
+    if (!run || ['cancelled', 'completed', 'awaiting_clarify', 'paused'].includes(run.status)) return;
     const steps = this.db.all<any>('SELECT * FROM assistant_steps WHERE run_id=? ORDER BY idx', runId);
     for (const step of steps) {
       if (['succeeded', 'skipped'].includes(step.status)) continue;
+      if (step.status === 'awaiting_client') {
+        this.db.run("UPDATE assistant_runs SET status='awaiting_client',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
+          step.idx, now(), runId);
+        return;
+      }
       if (step.status === 'waiting_external' || step.status === 'running') {
         this.db.run("UPDATE assistant_runs SET status='waiting_external',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
           step.idx, now(), runId);
         return;
       }
       if (step.status === 'failed_final') {
+        // 采集步失败可降级续跑（存量失败单也救回），其余步失败才整单 failed
+        const degraded = this.degradeTopicsStep(
+          principal, run, step, safeJson(step.result_json),
+          String(safeJson(step.result_json)?.error ?? '选题采集失败'));
+        if (degraded === 'degraded') continue;
+        if (degraded === 'waiting') return;
         this.db.run("UPDATE assistant_runs SET status='failed',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
           step.idx, now(), runId);
         return;
@@ -888,10 +1230,27 @@ export class AssistantService implements OnModuleInit {
       const freshRun: any = this.db.get('SELECT * FROM assistant_runs WHERE id=?', runId) ?? run;
       const publishCheck = step.tool === 'user.publish'
         ? this.publishDecisionForStep(freshRun, args) : null;
-      const decision = autoExecuteDecision({
+      let decision = autoExecuteDecision({
         mode: run.mode, tool: v.tool, budgetApproved, withinBudget: gate.allowed, args,
         publishPreauth: publishCheck?.decision,
       });
+      // 自主三级后端强制：半自动单步超阈值停卡；全局暂停停自动连跑（手动确认仍可）
+      const autonomy = normalizeAutonomyLevel(run.autonomy_level, run.mode);
+      if (decision.auto && v.tool.confirmRequired) {
+        const threshold = Math.max(0, Math.floor(this.cfgNumber(
+          'agent.semi_auto_step_threshold_credits', 20)));
+        const stopCheck = stepNeedsConfirmation({
+          autonomy_level: autonomy, tool: step.tool, risk: v.tool.risk,
+          credits: Number(step.credits ?? 0), semi_auto_threshold_credits: threshold,
+        });
+        if (stopCheck.stop && !(step.tool === 'user.publish' && publishCheck?.decision?.allowed)) {
+          decision = { auto: false, reason: stopCheck.reason };
+        }
+        if (principal.surface === 'user' && confirmedStepId !== step.id
+          && this.agentPaused(principal.id) && String(run.source ?? 'manual') !== 'manual') {
+          decision = { auto: false, reason: 'agent_paused' };
+        }
+      }
       const userConfirmedThis = confirmedStepId === step.id;
       if (!decision.auto && !userConfirmedThis) {
         // publish 本身 0 积分：无预授权直接停发布确认卡，不先卡预算卡
@@ -958,9 +1317,23 @@ export class AssistantService implements OnModuleInit {
     const failed = this.countSafe(
       "SELECT COUNT(*) AS n FROM assistant_steps WHERE run_id=? AND status='failed_final'", runId);
     if (!left && !failed) {
+      const spent = this.spentCredits(runId);
       const res: any = this.db.run(
-        "UPDATE assistant_runs SET status='completed',updated_at=? WHERE id=? AND status<>'cancelled'", now(), runId);
-      if (res?.changes) this.emitEvent(principal, runId, 'run.completed', { spentCredits: this.spentCredits(runId) });
+        "UPDATE assistant_runs SET status='completed',spent_credits=?,updated_at=? WHERE id=? AND status<>'cancelled'",
+        spent, now(), runId);
+      if (res?.changes) {
+        this.emitEvent(principal, runId, 'run.completed', { spentCredits: spent, spent_credits: spent });
+        if (principal.surface === 'user') {
+          this.addInboxItem({
+            owner_id: principal.id, workspace_id: run.workspace_id ?? '',
+            type: 'task_completed', title: `委托已推进到待发布/完成：${String(run.goal ?? '').slice(0, 60)}`,
+            reason: `实际花费 ${spent} 积分，产物可点开检查，发布前等你确认`,
+            target_type: 'run', target_id: runId, run_id: runId,
+            action: { open: 'task' }, quote_credits: spent,
+            dedupe_key: `run_completed:${runId}`,
+          });
+        }
+      }
     } else if (!left && failed) {
       this.db.run("UPDATE assistant_runs SET status='failed',updated_at=? WHERE id=? AND status<>'cancelled'", now(), runId);
     }
@@ -993,31 +1366,139 @@ export class AssistantService implements OnModuleInit {
     });
   }
 
+  /**
+   * 选题采集降级：采集失败/无结果不整单 failed（采集本身免费、0 扣费）。
+   * 有后续步且有可用主题（委托目标/关键词优先，其次已有选题）→ 本步明示降级完成，
+   * error 保留在 result，后续成稿→成片→封面→一稿多吃→发布预览按委托主题继续；
+   * 无后续步或无主题可用 → 停在 awaiting_confirmation 等用户补选题/确认重试或跳过，
+   * 并进收件箱明示，不 failed_final。返回 null 表示不适用降级，走原失败路径。
+   */
+  private degradeTopicsStep(
+    principal: AssistantPrincipal, run: any, step: any, prev: any, error: string,
+    externalStatus?: string,
+  ): 'degraded' | 'waiting' | null {
+    if (step.tool !== 'user.topics' || principal.surface !== 'user') return null;
+    const later = this.db.all<any>(
+      "SELECT tool FROM assistant_steps WHERE run_id=? AND idx>? AND status IN ('pending','awaiting_confirmation') ORDER BY idx",
+      run.id, step.idx);
+    const args = safeJson(step.args_json);
+    const goal = String(run.goal ?? '').trim();
+    const keyword = String(prev?.keyword ?? args?.keyword ?? '').trim();
+    let existing: any[] = [];
+    try {
+      if (run.workspace_id && this.tableExists('sources')) {
+        existing = this.db.all<any>(
+          `SELECT id,platform,title,url,likes,fans,created_at FROM sources
+           WHERE workspace_id=? AND title<>'' ORDER BY created_at DESC LIMIT 5`,
+          run.workspace_id);
+      }
+    } catch { existing = []; }
+    const fallbackTitle = goal || keyword || String(existing[0]?.title ?? '').trim();
+    const fallbackSource = goal || keyword ? 'delegation_goal' : 'existing_topic';
+    const base = {
+      ...prev, degraded: true, degrade_reason: error, error, retryable: true,
+      externalStatus: externalStatus ?? prev?.externalStatus ?? null,
+      actualCredits: 0, free: true, fallback_title: fallbackTitle,
+      fallback_source: fallbackTitle ? fallbackSource : '',
+      topics: existing, topic_ids: existing.map((t: any) => String(t.id)),
+      added: 0, updated: 0,
+    };
+    if (!later.length || !fallbackTitle) {
+      const claim: any = this.db.run(
+        "UPDATE assistant_steps SET status='awaiting_confirmation',lease_until=NULL,result_json=?,updated_at=? WHERE id=? AND status IN ('waiting_external','running','failed_final','pending')",
+        JSON.stringify({ ...base, waiting_user: true, failedAt: now() }), now(), step.id);
+      if (!claim?.changes) return 'waiting';
+      this.db.run("UPDATE assistant_runs SET status='awaiting_step_confirmation',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
+        step.idx, now(), run.id);
+      this.addInboxItem({
+        owner_id: principal.id, workspace_id: run.workspace_id ?? '', type: 'suggestion',
+        title: '选题采集失败，等待你补选题',
+        reason: `${error.slice(0, 200)}。请在选题池补一条选题，或确认重试/跳过采集步；委托未失败、未扣费。`,
+        target_type: 'step', target_id: step.id, run_id: run.id,
+        action: { retry: true, skip: true }, dedupe_key: `topics_waiting:${step.id}`,
+      });
+      this.emitEvent(principal, run.id, 'step.degraded_waiting', {
+        stepId: step.id, tool: step.tool, error, waiting_user: true,
+      });
+      return 'waiting';
+    }
+    const claim: any = this.db.run(
+      "UPDATE assistant_steps SET status='succeeded',lease_until=NULL,result_json=?,updated_at=? WHERE id=? AND status IN ('waiting_external','running','failed_final','pending')",
+      JSON.stringify({ ...base, finishedAt: now() }), now(), step.id);
+    if (!claim?.changes) return 'degraded';
+    const summary = `选题采集失败已降级（${error.slice(0, 120)}）：未扣费，改用${fallbackSource === 'existing_topic' ? '已有选题' : '委托主题'}「${fallbackTitle.slice(0, 60)}」继续成稿到待发布`;
+    this.upsertArtifact(run.id, step.id, 'topics', String(prev?.refId ?? prev?.externalRef?.refId ?? ''), summary);
+    try {
+      this.db.run('UPDATE assistant_steps SET result_summary=? WHERE id=?', summary.slice(0, 500), step.id);
+    } catch { /* 旧库列未迁移时不阻断 */ }
+    this.db.run("UPDATE assistant_runs SET status='running',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
+      step.idx, now(), run.id);
+    this.addInboxItem({
+      owner_id: principal.id, workspace_id: run.workspace_id ?? '', type: 'suggestion',
+      title: '选题采集已降级，委托继续推进', reason: summary,
+      target_type: 'step', target_id: step.id, run_id: run.id,
+      action: { open: 'task' }, dedupe_key: `topics_degraded:${step.id}`,
+    });
+    this.emitEvent(principal, run.id, 'step.degraded', {
+      stepId: step.id, tool: step.tool, error, fallback_title: fallbackTitle,
+      fallback_source: fallbackSource, actualCredits: 0,
+    });
+    return 'degraded';
+  }
+
+  private inboxStepFailed(principal: AssistantPrincipal, runId: string, step: any, error: string) {
+    if (principal.surface !== 'user') return;
+    this.addInboxItem({
+      owner_id: principal.id, type: 'task_failed',
+      title: `委托步骤失败：${step.tool}`, reason: error.slice(0, 300),
+      target_type: 'step', target_id: step.id, run_id: runId,
+      action: { retry: true }, dedupe_key: `step_failed:${step.id}`,
+    });
+  }
+
   private failStep(principal: AssistantPrincipal, run: any, step: any, error: string, retryable: boolean) {
     const prev = safeJson(step.result_json);
-    this.db.run("UPDATE assistant_steps SET status='failed_final',result_json=?,updated_at=? WHERE id=?",
+    this.db.run("UPDATE assistant_steps SET status='failed_final',lease_until=NULL,result_json=?,updated_at=? WHERE id=?",
       JSON.stringify({
         ...prev, error, retryable, failedAt: now(),
-        attempt: Number(prev?.attempt ?? 1),
+        attempt: Number(prev?.attempt ?? step.attempt ?? 1),
       }), now(), step.id);
+    if (principal.surface === 'user') {
+      this.addInboxItem({
+        owner_id: principal.id, type: 'task_failed',
+        title: `委托步骤失败：${step.tool}`, reason: error.slice(0, 300),
+        target_type: 'step', target_id: step.id, run_id: run.id,
+        action: { retry: retryable }, dedupe_key: `step_failed:${step.id}:${Number(prev?.attempt ?? 1)}`,
+      });
+    }
     this.db.run("UPDATE assistant_runs SET status='failed',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
       step.idx, now(), run.id);
     this.expirePendingConfirmations(run.id, 'step_confirmation', step.id);
     this.emitEvent(principal, run.id, 'step.failed', { stepId: step.id, tool: step.tool, error, retryable });
   }
 
+  private artifactHref(kind: string, refId: string): string {
+    const q = refId ? `?content=${encodeURIComponent(refId)}` : '';
+    const map: Record<string, string> = {
+      topics: '/sources', draft: `/writing${q}`, production: `/production${q}`,
+      cover: `/cover${q}`, repurpose: `/repurpose${q}`, publish: '/distribute',
+      publish_preview: '/distribute', review: '/publish',
+    };
+    return map[kind] ?? '';
+  }
   private upsertArtifact(runId: string, stepId: string, kind: string, refId: string, summary: string) {
+    const href = this.artifactHref(kind, refId);
     const existing: any = this.db.get(
       'SELECT id FROM assistant_artifacts WHERE run_id=? AND step_id=? ORDER BY created_at DESC LIMIT 1', runId, stepId);
     if (existing) {
-      this.db.run('UPDATE assistant_artifacts SET kind=?,ref_id=?,summary=? WHERE id=?',
-        kind, refId, summary, existing.id);
+      this.db.run('UPDATE assistant_artifacts SET kind=?,ref_id=?,summary=?,href=? WHERE id=?',
+        kind, refId, summary, href, existing.id);
       return existing.id;
     }
     const id = uid();
     this.db.run(
-      'INSERT INTO assistant_artifacts (id,run_id,step_id,kind,ref_id,summary,created_at) VALUES (?,?,?,?,?,?,?)',
-      id, runId, stepId, kind, refId, summary, now());
+      'INSERT INTO assistant_artifacts (id,run_id,step_id,kind,ref_id,summary,href,created_at) VALUES (?,?,?,?,?,?,?,?)',
+      id, runId, stepId, kind, refId, summary, href, now());
     return id;
   }
 
@@ -1043,7 +1524,7 @@ export class AssistantService implements OnModuleInit {
       if (!out.source_id && draft?.content_id) out.source_id = draft.content_id;
     }
     if (step.tool === 'user.cover') {
-      if (!out.title) out.title = draft?.title ?? run.goal ?? '';
+      if (!out.title) out.title = draft?.title ?? topics?.fallback_title ?? run.goal ?? '';
       if (!out.script) out.script = draft?.body ?? '';
       if (!out.content_id && draft?.content_id) out.content_id = draft.content_id;
     }
@@ -1051,7 +1532,8 @@ export class AssistantService implements OnModuleInit {
       if (!out.content_id && draft?.content_id) out.content_id = draft.content_id;
       if (!out.format) out.format = 'wechat';
     }
-    if (step.tool === 'user.draft' && !out.title) out.title = run.goal ?? '';
+    // 采集降级时成稿主题取降级回填的委托主题/已有选题，不因采集失败缺主题整单停摆
+    if (step.tool === 'user.draft' && !out.title) out.title = topics?.fallback_title ?? run.goal ?? '';
     if (step.tool === 'user.topics' && !out.keyword) out.keyword = run.goal ?? '';
     if (step.tool === 'user.publish') {
       // 来源回填：成片优先，其次一稿多吃、成稿；平台/账号未指定时用预授权限定值
@@ -1165,11 +1647,50 @@ export class AssistantService implements OnModuleInit {
       }
     }
     const prev = safeJson(step.result_json);
-    const attempt = Number(prev?.attempt ?? 1);
-    // CAS 抢占：只有一个执行者能把步骤从 pending/awaiting_confirmation 推到 running
+    const attempt = Number(step.attempt ?? prev?.attempt ?? 1);
+    // client 工具：下发前端执行，step 停 awaiting_client，回填验真后才推进
+    if (tool && toolKindOf(tool) === 'client') {
+      const claimClient: any = this.db.run(
+        `UPDATE assistant_steps SET status='awaiting_client',attempt=?,lease_until=?,result_json=?,updated_at=?
+         WHERE id=? AND status IN ('pending','awaiting_confirmation')`,
+        attempt, new Date(Date.now() + 120_000).toISOString(),
+        JSON.stringify({ ...prev, attempt, client_action: { tool: step.tool, args }, dispatched_at: now() }),
+        now(), step.id);
+      if (!claimClient?.changes) return 'waiting';
+      this.db.run("UPDATE assistant_runs SET status='awaiting_client',current_step=?,updated_at=? WHERE id=?",
+        step.idx, now(), run.id);
+      this.emitEvent(principal, run.id, 'step.awaiting_client', {
+        stepId: step.id, tool: step.tool, args,
+        verification: clientVerificationKind(step.tool),
+      });
+      return 'waiting';
+    }
+    // proposal 工具：只生成确认卡提议，不直写；批准后由宿主/收件箱处理
+    if (tool && toolKindOf(tool) === 'proposal' && step.tool !== 'admin.refund_execute') {
+      const claimP: any = this.db.run(
+        "UPDATE assistant_steps SET status='running',attempt=?,updated_at=? WHERE id=? AND status IN ('pending','awaiting_confirmation')",
+        attempt, now(), step.id);
+      if (!claimP?.changes) return 'waiting';
+      const confirmation = this.createConfirmation(principal, run.id, step.tool.replace('proposal.', ''),
+        `提议：${tool.title}`, this.confirmationPayload(run,
+          [{ tool: step.tool, args, credits: 0 }],
+          { title: `提议：${tool.title}`, kind: step.tool, stepId: step.id, params: { step: summarizeParams(args) } }));
+      this.db.run(
+        "UPDATE assistant_steps SET status='succeeded',lease_until=NULL,result_json=?,updated_at=? WHERE id=?",
+        JSON.stringify({ proposal: true, confirmation_id: confirmation.id, executed: false, attempt, finishedAt: now() }),
+        now(), step.id);
+      this.upsertArtifact(run.id, step.id, 'proposal', confirmation.id, `已生成提议确认卡，未直写（${tool.title}）`);
+      this.emitEvent(principal, run.id, 'step.completed', {
+        stepId: step.id, tool: step.tool, proposal: true, confirmationId: confirmation.id,
+      });
+      return 'succeeded';
+    }
+    const leaseSeconds = Math.max(30, Math.floor(this.cfgNumber('agent.step_lease_seconds', 900)));
+    const leaseUntil = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+    // CAS 抢占：只有一个执行者能把步骤从 pending/awaiting_confirmation 推到 running（带租约）
     const claim: any = this.db.run(
-      "UPDATE assistant_steps SET status='running',updated_at=? WHERE id=? AND status IN ('pending','awaiting_confirmation')",
-      now(), step.id);
+      "UPDATE assistant_steps SET status='running',attempt=?,lease_until=?,updated_at=? WHERE id=? AND status IN ('pending','awaiting_confirmation')",
+      attempt, leaseUntil, now(), step.id);
     if (!claim?.changes) return 'waiting';
     this.expirePendingConfirmations(run.id, 'step_confirmation', step.id);
     this.db.run("UPDATE assistant_runs SET status='running',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
@@ -1183,7 +1704,8 @@ export class AssistantService implements OnModuleInit {
       if (freshRun?.status === 'cancelled') return 'failed';
       if (outcome.externalRef) {
         // 异步：只落 waiting_external + ref，终态事件精确唤醒前不报完成
-        this.db.run("UPDATE assistant_steps SET status='waiting_external',result_json=?,updated_at=? WHERE id=? AND status='running'",
+        this.db.run("UPDATE assistant_steps SET status='waiting_external',lease_until=?,result_json=?,updated_at=? WHERE id=? AND status='running'",
+          new Date(Date.now() + Math.max(60, this.cfgNumber('agent.step_lease_seconds', 900)) * 1000).toISOString(),
           JSON.stringify({
             ...outcome.result,
             externalRef: outcome.externalRef,
@@ -1202,7 +1724,7 @@ export class AssistantService implements OnModuleInit {
         });
         return 'waiting';
       }
-      this.db.run("UPDATE assistant_steps SET status='succeeded',result_json=?,updated_at=? WHERE id=? AND status='running'",
+            this.db.run("UPDATE assistant_steps SET status='succeeded',lease_until=NULL,result_json=?,updated_at=? WHERE id=? AND status='running'",
         JSON.stringify({
           ...outcome.result,
           refId: outcome.artifactRefId,
@@ -1222,12 +1744,20 @@ export class AssistantService implements OnModuleInit {
           stepId: step.id, tool: step.tool, role: subagentRole, summary: outcome.summary,
         });
       }
+      try {
+        this.db.run('UPDATE assistant_runs SET spent_credits=?,updated_at=? WHERE id=?',
+          this.spentCredits(run.id), now(), run.id);
+      } catch { /* spent 同步失败不阻断 */ }
       this.emitEvent(principal, run.id, 'step.completed', {
         stepId: step.id, tool: step.tool, refId: outcome.artifactRefId, actualCredits: outcome.actualCredits,
       });
       return 'succeeded';
     } catch (e: any) {
       const message = String(e?.message ?? e ?? '执行失败');
+      // 采集同步抛错同样降级续跑/停等补选题，不整单 failed
+      const degraded = this.degradeTopicsStep(principal, run, step, { ...prev, attempt }, message);
+      if (degraded === 'degraded') return 'succeeded';
+      if (degraded === 'waiting') return 'waiting';
       this.failStep(principal, run, { ...step, result_json: JSON.stringify({ attempt }) }, message, true);
       return 'failed';
     }
@@ -1424,6 +1954,8 @@ export class AssistantService implements OnModuleInit {
           preauthReason: decision.reason,
         });
         return {
+          // 发布等回执终态才 succeeded：建 job 只进 waiting_external
+          externalRef: { kind: 'publish', refId: jobId },
           artifactKind: 'publish', artifactRefId: jobId,
           summary: mode === 'auto'
             ? `发布任务已创建（${eff.platforms.join('/')}，${decision.allowed ? '本次预授权放行' : '用户确认放行'}），等待浏览器扩展执行与回执，尚未确认发布成功`
@@ -1486,7 +2018,7 @@ export class AssistantService implements OnModuleInit {
       case 'expert.visual_director':
       case 'expert.distribution_operator':
       case 'expert.review_analyst':
-        return this.executeExpert(principal, run, step, args);
+        return await this.executeExpert(principal, run, step, args);
       case 'admin.inspect':
         return read({ aggregates: (this.contextPack(principal) as any).aggregates }, '只读巡检完成');
       case 'admin.failures':
@@ -1502,9 +2034,9 @@ export class AssistantService implements OnModuleInit {
    * 子 agent-as-tool 执行：结构化只读建议（结合 ContextPack 项目记忆与前序产物），
    * 不写业务、不发布、不扣费；参数引用管理员/写工具一律拒绝（防越权）。
    */
-  private executeExpert(
+  private async executeExpert(
     principal: AssistantPrincipal, run: any, step: any, args: Record<string, any>,
-  ): StepOutcome {
+  ): Promise<StepOutcome> {
     if (principal.surface !== 'user') throw new ForbiddenException('专家仅用户端，不能越 surface');
     const violation = expertToolViolation(args);
     if (violation) throw new ForbiddenException(violation);
@@ -1595,13 +2127,41 @@ export class AssistantService implements OnModuleInit {
         break;
       }
     }
-    const summary = `${def.role}建议已生成（只读，未写业务/未发布/0 积分）：${recommendations[0] ?? ''}`;
+    // 专家改角色提示词真调模型（只读）：模型不可用才回落模板并明示来源，不冒充模型
+    let expertSource = 'fallback_template';
+    if (this.ai && this.cfgBool('agent.planner_enabled', true)) {
+      try {
+        const memoryText = JSON.stringify({
+          positioning: memory.positioning, audience: memory.audience, style: memory.style,
+        }).slice(0, 800);
+        const text = await Promise.race([
+          this.ai.chat(
+            `目标：${goal || title}\n标题：${title}\n记忆：${memoryText}\n前序产物：${JSON.stringify(args._priors ?? []).slice(0, 600)}\n选题候选：${JSON.stringify(args._topics ?? []).slice(0, 600)}\n只输出 JSON：{"output":{},"recommendations":["..."]}`,
+            `你是元弈梦媒的${def.role}专家（${def.description}）。只给只读建议，不执行、不发布、不扣费。结合用户记忆与真实前序产物，不要编造数据。`,
+            'agentic' as any, [], String(run.workspace_id ?? ''), '',
+            { temperature: Math.max(0.2, Math.min(0.4, this.cfgNumber('agent.planner_temperature', 0.3))) },
+          ),
+          new Promise<string>((_r, reject) => setTimeout(
+            () => reject(new Error('expert_timeout')),
+            Math.max(1000, this.cfgNumber('agent.model_timeout_ms', 20000)))),
+        ]);
+        const parsed = safeJson(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+        if (parsed && (parsed.output || Array.isArray(parsed.recommendations))) {
+          if (parsed.output && typeof parsed.output === 'object') output = { ...output, ...parsed.output };
+          if (Array.isArray(parsed.recommendations) && parsed.recommendations.length) {
+            recommendations = parsed.recommendations.map(String).slice(0, 5);
+          }
+          expertSource = 'model';
+        }
+      } catch { /* 模型不可用回落模板，明示 source */ }
+    }
+    const summary = `${def.role}建议已生成（只读，未写业务/未发布/0 积分，来源 ${expertSource}）：${recommendations[0] ?? ''}`;
     return {
       artifactKind: step.tool, artifactRefId: '', summary, actualCredits: 0,
       result: {
         subagent: { id: def.id, role: def.role, tool: def.tool },
         input: summarizeParams(args), output, recommendations,
-        readOnly: true, costCredits: 0,
+        readOnly: true, costCredits: 0, source: expertSource, expert_source: expertSource,
       },
     };
   }
@@ -1639,7 +2199,7 @@ export class AssistantService implements OnModuleInit {
       }
       return { ok: true };
     }
-    if (['succeeded', 'waiting_external', 'running'].includes(step.status)) {
+    if (['succeeded', 'waiting_external', 'running', 'awaiting_client'].includes(step.status)) {
       return { ok: true, alreadyExecuted: true, status: step.status };
     }
     if (step.status === 'skipped') throw new BadRequestException('该步骤已跳过，不能再执行');
@@ -1647,8 +2207,8 @@ export class AssistantService implements OnModuleInit {
       const prev = safeJson(step.result_json);
       const attempt = Number(prev?.attempt ?? 1) + 1;
       const res: any = this.db.run(
-        "UPDATE assistant_steps SET status='pending',result_json=?,updated_at=? WHERE id=? AND status='failed_final'",
-        JSON.stringify({ attempt, retryOf: prev?.error ?? '' }), now(), stepId);
+        "UPDATE assistant_steps SET status='pending',attempt=?,lease_until=NULL,result_json=?,updated_at=? WHERE id=? AND status='failed_final'",
+        attempt, JSON.stringify({ attempt, retryOf: prev?.error ?? '' }), now(), stepId);
       if (!res?.changes) return { ok: false, alreadyDecided: true };
       this.emitEvent(principal, runId, 'step.retry', { stepId, tool: step.tool, attempt });
     }
@@ -1672,7 +2232,7 @@ export class AssistantService implements OnModuleInit {
       "SELECT * FROM assistant_steps WHERE run_id=? AND status='waiting_external'", runId);
     this.db.tx(() => {
       this.db.run("UPDATE assistant_runs SET status='cancelled',cancelled_at=?,updated_at=? WHERE id=?", now(), now(), runId);
-      this.db.run("UPDATE assistant_steps SET status='skipped',updated_at=? WHERE run_id=? AND status IN ('pending','awaiting_confirmation','waiting_external')", now(), runId);
+      this.db.run("UPDATE assistant_steps SET status='skipped',lease_until=NULL,updated_at=? WHERE run_id=? AND status IN ('pending','awaiting_confirmation','waiting_external','awaiting_client')", now(), runId);
       this.db.run("UPDATE assistant_confirmations SET status='expired',version=version+1 WHERE run_id=? AND status='pending'", runId);
     });
     // 外部任务尽力真取消（失败不回滚取消状态，终态事件回来也匹配不到已跳过步骤）
@@ -1693,7 +2253,8 @@ export class AssistantService implements OnModuleInit {
    * 无 ref/不匹配一律忽略（不串单）；成功回填产物并自动推进，失败 failed_final 可重试。
    */
   private async onExternalTerminal(kind: string, p: Record<string, any>) {
-    const status = String(p?.status ?? '');
+    const rawStatus = String(p?.status ?? '');
+    const status = rawStatus === 'done' || rawStatus === 'partial' ? 'success' : rawStatus;
     if (![...TERMINAL_OK, ...TERMINAL_BAD].includes(status)) return;
     const refId = String(p?.jobId ?? p?.productionJobId ?? p?.refId ?? p?.id ?? '');
     if (!refId) return;
@@ -1735,30 +2296,40 @@ export class AssistantService implements OnModuleInit {
         try { detailError = String(this.production.detail(run.workspace_id, String(ref.refId))?.error ?? detailError); } catch { /* 忽略 */ }
       }
       const error = detailError || (status === 'cancelled' ? '外部任务已取消' : '外部任务失败');
+      // 采集失败降级：明示失败、0 扣费，用委托主题/已有选题继续后续步，不整单 failed
+      const degraded = this.degradeTopicsStep(principal, run, step, prev, error, status);
+      if (degraded === 'degraded') { await this.advanceRun(principal, step.run_id); return; }
+      if (degraded === 'waiting') return;
       // CAS：只结算仍在 waiting_external 的步骤，重复终态事件不重复处理
       const claim: any = this.db.run(
-        "UPDATE assistant_steps SET status='failed_final',result_json=?,updated_at=? WHERE id=? AND status='waiting_external'",
+        "UPDATE assistant_steps SET status='failed_final',lease_until=NULL,result_json=?,updated_at=? WHERE id=? AND status='waiting_external'",
         JSON.stringify({ ...prev, error, retryable: true, externalStatus: status, failedAt: now() }),
         now(), step.id);
       if (!claim?.changes) return;
       this.db.run("UPDATE assistant_runs SET status='failed',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
         step.idx, now(), step.run_id);
+      this.inboxStepFailed(principal, step.run_id, step, error);
       this.emitEvent(principal, step.run_id, 'step.failed', {
         stepId: step.id, tool: step.tool, error, retryable: true, externalStatus: status,
       });
       return;
     }
-    // 降级交付（partial）不算完成承诺：无入库的采集明确标失败可重试
+    // 采集无入库结果（partial 零新增）：明示降级用委托主题/已有选题继续，不整单 failed
     if (jobResult?.partial && step.tool === 'user.topics'
       && Number(jobResult.added ?? 0) + Number(jobResult.updated ?? 0) === 0) {
       const error = String(jobResult.reason ?? '采集未返回可用选题');
+      const degraded = this.degradeTopicsStep(
+        principal, run, step, { ...prev, ...jobResult }, error, status);
+      if (degraded === 'degraded') { await this.advanceRun(principal, step.run_id); return; }
+      if (degraded === 'waiting') return;
       const claim: any = this.db.run(
-        "UPDATE assistant_steps SET status='failed_final',result_json=?,updated_at=? WHERE id=? AND status='waiting_external'",
+        "UPDATE assistant_steps SET status='failed_final',lease_until=NULL,result_json=?,updated_at=? WHERE id=? AND status='waiting_external'",
         JSON.stringify({ ...prev, ...jobResult, error, retryable: true, externalStatus: status, failedAt: now() }),
         now(), step.id);
       if (!claim?.changes) return;
       this.db.run("UPDATE assistant_runs SET status='failed',current_step=?,updated_at=? WHERE id=? AND status<>'cancelled'",
         step.idx, now(), step.run_id);
+      this.inboxStepFailed(principal, step.run_id, step, error);
       this.emitEvent(principal, step.run_id, 'step.failed', {
         stepId: step.id, tool: step.tool, error, retryable: true, externalStatus: status,
       });
@@ -1768,17 +2339,38 @@ export class AssistantService implements OnModuleInit {
     let summary = '';
     let artifactRefId = String(prev?.refId ?? ref.refId ?? '');
     if (step.tool === 'user.topics') {
+      // 选题结算只算本次：只认本次 job 回传的 topic_ids，不读整个工作台冒充本次成果
+      const topicIds: string[] = Array.isArray(jobResult?.topic_ids) ? jobResult.topic_ids.map(String)
+        : Array.isArray(jobResult?.topicIds) ? jobResult.topicIds.map(String) : [];
       let topics: any[] = [];
-      try {
-        const ws = this.resolveWorkspace(principal, run);
-        const out: any = this.sources ? await this.sources.topics(ws) : null;
-        topics = Array.isArray(out?.topics) ? out.topics : [];
-        enriched.topics = topics;
-        enriched.track = out?.track ?? '';
-      } catch (e: any) {
-        enriched.topicsWarning = String(e?.message ?? e);
+      if (topicIds.length && this.tableExists('sources')) {
+        const ph = topicIds.map(() => '?').join(',');
+        topics = this.db.all<any>(
+          `SELECT id,platform,title,url,likes,fans,created_at FROM sources
+           WHERE workspace_id=? AND id IN (${ph}) ORDER BY likes DESC LIMIT 20`,
+          run.workspace_id, ...topicIds);
       }
-      summary = `选题采集完成：新增 ${Number(jobResult?.added ?? 0)}、更新 ${Number(jobResult?.updated ?? 0)}，候选 ${topics.length} 条`;
+      enriched.topics = topics;
+      enriched.topic_ids = topicIds;
+      enriched.added = Number(jobResult?.added ?? 0);
+      enriched.updated = Number(jobResult?.updated ?? 0);
+      summary = `选题采集完成：本次新增 ${enriched.added}、更新 ${enriched.updated}，本次候选 ${topics.length} 条`;
+      artifactRefId = String(ref.refId);
+    } else if (step.tool === 'user.publish') {
+      // 发布回执终态：done 全成功 / partial 部分成功（明示）才算结算
+      let detail: any = null;
+      try {
+        if (this.publish && run.workspace_id) detail = this.publish.jobDetail(run.workspace_id, String(ref.refId));
+      } catch { /* detail 失败以事件状态为准 */ }
+      const jobStatus = String(detail?.status ?? status);
+      enriched.publish_job_id = String(ref.refId);
+      enriched.job_status = jobStatus;
+      enriched.published = jobStatus === 'done' || jobStatus === 'success' || status === 'success';
+      enriched.partial = jobStatus === 'partial';
+      enriched.platforms = detail?.platforms ?? prev?.platforms ?? [];
+      summary = enriched.partial
+        ? `发布部分成功（回执 partial），请到发布页核对各平台结果`
+        : `发布完成（回执 ${jobStatus}）`;
       artifactRefId = String(ref.refId);
     } else if (step.tool === 'user.draft') {
       if (jobResult?.content_id) enriched.content_id = jobResult.content_id;
@@ -1813,7 +2405,7 @@ export class AssistantService implements OnModuleInit {
       summary = `${step.tool} 完成`;
     }
     const claim: any = this.db.run(
-      "UPDATE assistant_steps SET status='succeeded',result_json=?,updated_at=? WHERE id=? AND status='waiting_external'",
+      "UPDATE assistant_steps SET status='succeeded',lease_until=NULL,result_json=?,updated_at=? WHERE id=? AND status='waiting_external'",
       JSON.stringify({ ...enriched, refId: artifactRefId, externalStatus: status, finishedAt: now() }),
       now(), step.id);
     if (!claim?.changes) return;
@@ -1847,6 +2439,13 @@ export class AssistantService implements OnModuleInit {
           if (detail && [...TERMINAL_OK, ...TERMINAL_BAD].includes(String(detail.status))) {
             await this.settleExternalStep(step, String(detail.status));
           }
+        } else if (ref.kind === 'publish' && this.publish && run.workspace_id) {
+          const detail: any = this.publish.jobDetail(run.workspace_id, String(ref.refId));
+          const st = String(detail?.status ?? '');
+          if (st === 'done') await this.settleExternalStep(step, 'success');
+          else if (st === 'partial') await this.settleExternalStep(step, 'success');
+          else if (st === 'failed') await this.settleExternalStep(step, 'failed');
+          // pending/sent = 等回执，不假成功
         }
       } catch { /* 对账失败不阻断快照返回 */ }
     }
@@ -1863,7 +2462,7 @@ export class AssistantService implements OnModuleInit {
     return run;
   }
 
-  async getRun(principal: AssistantPrincipal, runId: string) {
+  async getRun(principal: AssistantPrincipal, runId: string, detail: 'summary' | 'detail' = 'detail') {
     this.ensureTables();
     this.ownedRun(principal, runId);
     await this.reconcileWaiting(principal, runId);
@@ -1873,13 +2472,22 @@ export class AssistantService implements OnModuleInit {
       ...runRest,
       publishPreauth: this.publishPreauthSummary(this.parsePublishPreauth(run)),
       spentCredits: this.spentCredits(runId),
+      spent_credits: this.spentCredits(runId),
+      budget_credits: run.budget_credits ?? null,
       steps: this.db.all<any>('SELECT * FROM assistant_steps WHERE run_id=? ORDER BY idx', runId)
-        .map((s) => ({
-          ...s,
-          title: toolFor(run.surface, s.tool)?.title ?? s.tool,
-          args: safeJson(s.args_json),
-          result: s.result_json ? safeJson(s.result_json) : null,
-        })),
+        .map((s) => {
+          const result = s.result_json ? safeJson(s.result_json) : null;
+          const slim = detail === 'summary' && result
+            ? { ...result, body: undefined, topics: Array.isArray(result.topics) ? result.topics.slice(0, 3) : result.topics }
+            : result;
+          return {
+            ...s,
+            title: toolFor(run.surface, s.tool)?.title ?? s.tool,
+            tool_kind: s.tool_kind || (toolFor(run.surface, s.tool) ? toolKindOf(toolFor(run.surface, s.tool)!) : 'server'),
+            args: safeJson(s.args_json),
+            result: slim,
+          };
+        }),
       confirmations: this.db.all<any>(
         "SELECT * FROM assistant_confirmations WHERE run_id=? AND status='pending' ORDER BY created_at", runId)
         .map((c) => this.presentConfirmation(c)),
@@ -1908,14 +2516,143 @@ export class AssistantService implements OnModuleInit {
   }
 
   private emitEvent(principal: AssistantPrincipal, runId: string, type: string, payload: any) {
-    try {
-      const seq = Number(this.db.get<any>(
-        'SELECT COALESCE(MAX(seq),0)+1 AS n FROM assistant_events WHERE run_id=?', runId)?.n ?? 1);
-      this.db.run('INSERT INTO assistant_events (id,run_id,seq,type,payload_json,created_at) VALUES (?,?,?,?,?,?)',
-        uid(), runId, seq, type, JSON.stringify(payload ?? {}), now());
-      this.realtime.emitToPrincipal(principal.surface, principal.id, 'assistant:event',
-        { runId, seq, type, payload });
-    } catch { /* 事件落库失败不拖垮主流程，HTTP 快照仍为准 */ }
+    // seq 唯一约束下冲突重试（并发 emit 不丢事件、不重号）
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const seq = Number(this.db.get<any>(
+          'SELECT COALESCE(MAX(seq),0)+1 AS n FROM assistant_events WHERE run_id=?', runId)?.n ?? 1);
+        this.db.run('INSERT INTO assistant_events (id,run_id,seq,type,payload_json,created_at) VALUES (?,?,?,?,?,?)',
+          uid(), runId, seq, type, JSON.stringify(payload ?? {}), now());
+        this.realtime.emitToPrincipal(principal.surface, principal.id, 'assistant:event',
+          { runId, seq, type, payload });
+        this.realtime.emitToPrincipal(principal.surface, principal.id, 'agent:event',
+          { run_id: runId, seq, type, payload });
+        return;
+      } catch (e: any) {
+        if (!String(e?.message ?? e).includes('UNIQUE')) break;
+      }
+    }
+    /* 事件落库失败不拖垮主流程，HTTP 快照仍为准 */
+  }
+
+  /* ---------------- 恢复 / client 验真 / 暂停重试 ---------------- */
+
+  /** 启动与周期恢复：running 租约过期回收、waiting_external 全量对账、awaiting_client 超时回收 */
+  async recoverStaleSteps() {
+    this.ensureTables();
+    if (!this.tableReady) return { recovered: 0, reconciled: 0 };
+    let recovered = 0;
+    const stale = this.db.all<any>(
+      `SELECT s.*,r.surface,r.owner_id,r.workspace_id,r.goal FROM assistant_steps s
+       JOIN assistant_runs r ON r.id=s.run_id
+       WHERE s.status IN ('running','awaiting_client')
+         AND s.lease_until IS NOT NULL AND s.lease_until < ?
+         AND r.status<>'cancelled'`, now());
+    for (const step of stale) {
+      const principal: AssistantPrincipal = { surface: step.surface, id: step.owner_id };
+      const run: any = this.db.get('SELECT * FROM assistant_runs WHERE id=?', step.run_id);
+      if (!run) continue;
+      this.failStep(principal, run, step,
+        step.status === 'awaiting_client'
+          ? '前端动作回填超时，未验真不报成功，可重试'
+          : '步骤租约过期（进程中断），已回收为可重试失败', true);
+      recovered++;
+    }
+    let reconciled = 0;
+    const waitingRuns = this.db.all<any>(
+      `SELECT DISTINCT s.run_id,r.surface,r.owner_id FROM assistant_steps s
+       JOIN assistant_runs r ON r.id=s.run_id
+       WHERE s.status='waiting_external' AND r.status<>'cancelled' LIMIT 100`);
+    for (const w of waitingRuns) {
+      await this.reconcileWaiting({ surface: w.surface, id: w.owner_id }, w.run_id);
+      reconciled++;
+    }
+    return { recovered, reconciled };
+  }
+
+  /**
+   * client 工具回填验真：导航类可自报（verified=false 明示）；
+   * 写操作（save_topic）回查业务真相，查不到不报成功。
+   */
+  async submitClientResult(
+    principal: AssistantPrincipal, runId: string, stepId: string, body: any = {},
+  ) {
+    this.ensureTables();
+    const run = this.ownedRun(principal, runId);
+    const step: any = this.db.get(
+      'SELECT * FROM assistant_steps WHERE id=? AND run_id=?', stepId, runId);
+    if (!step) throw new NotFoundException('步骤不存在');
+    if (step.status !== 'awaiting_client') {
+      return { ok: false, already_decided: true, status: step.status, run: await this.getRun(principal, runId) };
+    }
+    const args = safeJson(step.args_json);
+    const claimedOk = body?.ok !== false && body?.status !== 'failed';
+    const kind = clientVerificationKind(step.tool);
+    let verified = false;
+    let verifyNote = '';
+    if (claimedOk && kind === 'verify_write') {
+      if (step.tool === 'client.save_topic') {
+        const sourceId = String(args.source_id ?? body?.source_id ?? '');
+        const row: any = sourceId && this.tableExists('sources')
+          ? this.db.get('SELECT id,saved,workspace_id FROM sources WHERE id=?', sourceId) : null;
+        verified = !!row && Number(row.saved) === 1
+          && (!run.workspace_id || String(row.workspace_id) === String(run.workspace_id));
+        verifyNote = verified ? '已回查 sources.saved=1' : '回查未确认收藏（sources.saved≠1 或不属本工作台）';
+      } else {
+        verifyNote = '该 client 写操作无后端验真路径，不报成功';
+      }
+      if (!verified) {
+        this.failStep(principal, run, step, `client 回填未验真：${verifyNote}`, true);
+        return { ok: false, verified: false, note: verifyNote, run: await this.getRun(principal, runId) };
+      }
+    }
+    if (!claimedOk) {
+      this.failStep(principal, run, step,
+        String(body?.error ?? '前端动作执行失败'), true);
+      return { ok: false, verified: false, run: await this.getRun(principal, runId) };
+    }
+    const prev = safeJson(step.result_json);
+    const claim: any = this.db.run(
+      `UPDATE assistant_steps SET status='succeeded',lease_until=NULL,result_json=?,updated_at=?
+       WHERE id=? AND status='awaiting_client'`,
+      JSON.stringify({
+        ...prev, client_result: body?.result ?? body ?? {}, verified,
+        verification: kind, verify_note: verifyNote || '导航类自报，未做业务验真',
+        finishedAt: now(),
+      }), now(), stepId);
+    if (!claim?.changes) return { ok: false, already_decided: true, run: await this.getRun(principal, runId) };
+    this.upsertArtifact(runId, stepId, step.tool, '', `${step.tool} 前端已执行（${verified ? '已验真' : '自报'}）`);
+    this.emitEvent(principal, runId, 'step.completed', {
+      stepId, tool: step.tool, verified, verification: kind,
+    });
+    this.db.run("UPDATE assistant_runs SET status='running',updated_at=? WHERE id=? AND status='awaiting_client'",
+      now(), runId);
+    this.kickAdvance(principal, runId);
+    return { ok: true, verified, run: await this.getRun(principal, runId) };
+  }
+
+  async pauseRun(principal: AssistantPrincipal, runId: string) {
+    this.ensureTables();
+    const run = this.ownedRun(principal, runId);
+    if (['completed', 'cancelled'].includes(run.status)) {
+      return { ok: true, run: await this.getRun(principal, runId) };
+    }
+    this.db.run("UPDATE assistant_runs SET status='paused',updated_at=? WHERE id=?", now(), runId);
+    this.emitEvent(principal, runId, 'run.paused', {});
+    return { ok: true, run: await this.getRun(principal, runId) };
+  }
+
+  async retryRun(principal: AssistantPrincipal, runId: string) {
+    this.ensureTables();
+    const run = this.ownedRun(principal, runId);
+    const failed: any = this.db.get(
+      "SELECT * FROM assistant_steps WHERE run_id=? AND status='failed_final' ORDER BY idx LIMIT 1", runId);
+    this.db.run(
+      "UPDATE assistant_runs SET status='running',updated_at=? WHERE id=? AND status IN ('paused','failed','awaiting_approval','awaiting_step_confirmation')",
+      now(), runId);
+    if (failed) return this.confirmStep(principal, runId, failed.id, true);
+    this.kickAdvance(principal, runId);
+    return { ok: true, run: await this.getRun(principal, runId) };
   }
   /* ---------------- 管理端：研判 / 退分闭环 ---------------- */
 

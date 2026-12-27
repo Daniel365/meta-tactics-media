@@ -32,7 +32,7 @@
                   v-model="palette.query"
                   type="text"
                   class="h-14 bg-transparent text-[15px] placeholder:text-muted-foreground/70"
-                  placeholder="搜索命令、导航到任意页面…"
+                  placeholder="命令：搜索命令、导航到任意页面…（⌘K 是我的 Agent）"
                   role="combobox"
                   aria-expanded="true"
                   aria-controls="cmdk-listbox"

@@ -32,11 +32,11 @@
       <button
         type="button"
         class="flex h-9 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 text-[12.5px] text-primary transition-colors hover:bg-primary/10"
-        :aria-label="`打开创作副驾（${isMac ? '⌘K' : 'Ctrl+K'}）`"
-        @click="openCopilot('chat')"
+        :aria-label="`打开我的 Agent（${isMac ? '⌘K' : 'Ctrl+K'}）`"
+        @click="openAgent('chat')"
       >
         <Sparkles class="h-3.5 w-3.5 shrink-0" />
-        <span class="hidden truncate md:inline">问助手</span>
+        <span class="hidden truncate md:inline">我的 Agent</span>
         <kbd class="hidden shrink-0 rounded border border-primary/25 px-1 py-0.5 font-mono text-[10px] lg:inline">{{ isMac ? '⌘K' : 'Ctrl K' }}</kbd>
       </button>
 
@@ -108,7 +108,7 @@
   </header>
 
   <!-- 全局创作流水线：顶栏下方居中的悬浮胶囊，展示全部配置环节，替代侧栏「创作流程」菜单 -->
-  <div class="pointer-events-none sticky top-14 z-[114] flex justify-center px-1 pt-2 min-[360px]:px-2 sm:px-4">
+  <div v-if="route.query.content" class="pointer-events-none sticky top-14 z-[114] flex justify-center px-1 pt-2 min-[360px]:px-2 sm:px-4">
     <PipelineContextBar />
   </div>
 
@@ -210,9 +210,8 @@
 
 <script setup lang="ts">
 import { ChevronRight, Menu, Mic, MicOff, PanelLeftClose, PanelLeftOpen, Plus, Sparkles } from 'lucide-vue-next';
-import { openCopilot } from '~/composables/useCopilot';
+import { openAgent } from '~/composables/useAgentEntry';
 import { usePipeline } from '~/composables/usePipeline';
-import { registerAgenticVoiceBridge } from '~/composables/useAgenticCopilot';
 import { useVoiceAssistant, disposeVoiceAssistant } from '~/composables/useVoiceAssistant';
 import VoiceOverlay from '~/components/voice/VoiceOverlay.vue';
 
@@ -479,7 +478,6 @@ const onVisibility = () => {
 
 onMounted(() => {
   isMac.value = /Mac|iPhone|iPad/.test(navigator.platform);
-  registerAgenticVoiceBridge(voice.bridge);
   // 捕获阶段监听：副驾 composer 在输入框内对 keydown 调 stopPropagation，
   // 冒泡阶段收不到 ⌘/Ctrl+Shift+K；捕获阶段先于 composer 处理，保证全局热键在输入框聚焦时也可用。
   window.addEventListener('keydown', onKey, true);
@@ -490,7 +488,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey, true);
   window.removeEventListener('keyup', onKeyUp, true);
   document.removeEventListener('visibilitychange', onVisibility);
-  registerAgenticVoiceBridge(null);
   disposeVoiceAssistant();
 });
 watch(searchOpen, (v) => {

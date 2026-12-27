@@ -1,6 +1,8 @@
 import { computed, reactive } from 'vue';
 import { useRoute } from 'vue-router';
 import { allCommands, type AppCommand } from './useCommands';
+import { openAgent } from './useAgentEntry';
+import { useAgentStore } from '~/stores/agent';
 
 export type CopilotMode = 'chat' | 'commands';
 export type CopilotMessage = { role: 'user' | 'assistant'; content: string };
@@ -94,9 +96,10 @@ ${commands}
 /** 模块级入口：供全局快捷键 / 命令面板等无 setup 上下文处调用 */
 export const copilotIsOpen = computed(() => state.open);
 export function openCopilot(nextMode: CopilotMode = 'chat') {
-  state.open = true;
+  // 兼容入口：旧副驾不再打开弹窗，统一进我的 Agent 同一面
   state.mode = nextMode;
   state.error = '';
+  void openAgent('chat');
 }
 export function closeCopilot() {
   state.open = false;
@@ -128,17 +131,9 @@ export function useCopilot() {
     state.loading = true;
     state.error = '';
 
-    const routePath = String(route?.path ?? '/');
-    const history = state.messages.slice(0, -1).slice(-12);
-
     try {
-      const res = await api.post<{ answer?: string }>('/copilot/chat', {
-        message: question,
-        history,
-        system: systemPrompt(routePath),
-        route: routePath,
-        title: stageTitleFor(routePath),
-      });
+      // 统一走个人 Agent 消息入口，后端分流直答/建委托；不再走旧副驾问答
+      const res = await useAgentStore().sendMessage(question); 
       state.messages.push({
         role: 'assistant',
         content: String(res?.answer ?? '暂时没有拿到回答，请稍后再试。'),

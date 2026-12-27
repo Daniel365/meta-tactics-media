@@ -7,6 +7,8 @@ import { StorageService } from '../storage/storage.service';
 import { AssistantService } from '../assistant/assistant.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { DynamicConfigService } from '../config-center/dynamic-config.service';
+import { BillingService } from '../billing/billing.service';
+import { aggregateBatchStatus } from '../assistant/agent-policy';
 import {
   mediaUnderstandingDecision, quoteBatch, seqIntegrity,
   topicScheduleDue, validatePluginToolManifest,
@@ -32,6 +34,7 @@ export class AssistantP2Service implements OnModuleInit {
     private readonly assistant: AssistantService,
     @Optional() private readonly realtime?: RealtimeService,
     @Optional() private readonly config?: DynamicConfigService,
+    @Optional() private readonly billing?: BillingService,
   ) {}
 
   onModuleInit() {
@@ -124,19 +127,39 @@ export class AssistantP2Service implements OnModuleInit {
 
   listPluginTools(principal: any) {
     this.ensureTables();
+    // owner 校验：只看自己注册的插件工具，不串他人
     return this.db.all<any>(
-      'SELECT * FROM assistant_plugin_tools WHERE surface=? ORDER BY created_at', principal.surface)
-      .map((r) => ({ ...JSON.parse(r.manifest_json), enabled: !!r.enabled, owner_id: r.owner_id }));
+      'SELECT * FROM assistant_plugin_tools WHERE surface=? AND owner_id=? ORDER BY created_at',
+      principal.surface, principal.id)
+      .map((r) => ({
+        ...JSON.parse(r.manifest_json), enabled: !!r.enabled, owner_id: r.owner_id,
+        permissions: JSON.parse(r.manifest_json).permissions ?? [],
+      }));
+  }
+
+  private ownedPluginTool(principal: any, id: string) {
+    const row = this.db.get<any>(
+      'SELECT * FROM assistant_plugin_tools WHERE id=? AND surface=? AND owner_id=?',
+      id, principal.surface, principal.id);
+    if (!row) throw new NotFoundException('插件工具不存在或不属于当前用户');
+    return row;
   }
 
   setPluginToolEnabled(principal: any, id: string, body: any = {}) {
     this.ensureTables();
-    const row = this.db.get<any>(
-      'SELECT * FROM assistant_plugin_tools WHERE id=? AND surface=?', id, principal.surface);
-    if (!row) throw new NotFoundException('插件工具不存在');
+    const row = this.ownedPluginTool(principal, id);
     const enabled = body?.enabled === true;
-    if (enabled && body?.confirmPermissions !== true) {
-      throw new BadRequestException('启用插件工具需显式确认其声明权限（confirmPermissions=true）');
+    if (enabled) {
+      // 权限声明逐项确认：confirm_permissions 必须覆盖 manifest 全部权限
+      const manifest = JSON.parse(row.manifest_json);
+      const confirmed: string[] = Array.isArray(body?.confirm_permissions)
+        ? body.confirm_permissions.map(String)
+        : Array.isArray(body?.confirmPermissions) ? body.confirmPermissions.map(String) : [];
+      const missing = (manifest.permissions ?? []).filter((p: string) => !confirmed.includes(p));
+      if (body?.confirmPermissions !== true && missing.length) {
+        throw new BadRequestException(
+          `启用插件工具需逐项确认权限，缺少：${missing.join(', ')}（confirm_permissions 数组）`);
+      }
     }
     this.db.run('UPDATE assistant_plugin_tools SET enabled=?, updated_at=? WHERE id=?',
       enabled ? 1 : 0, now(), id);
@@ -145,9 +168,7 @@ export class AssistantP2Service implements OnModuleInit {
 
   async invokePluginTool(principal: any, id: string, args: any = {}, workspaceId = '') {
     this.ensureTables();
-    const row = this.db.get<any>(
-      'SELECT * FROM assistant_plugin_tools WHERE id=? AND surface=?', id, principal.surface);
-    if (!row) throw new NotFoundException('插件工具不存在');
+    const row = this.ownedPluginTool(principal, id);
     if (!row.enabled) throw new ForbiddenException('插件工具默认关闭，未启用不能调用');
     const manifest = JSON.parse(row.manifest_json);
     if (manifest.risk !== 'read') {
@@ -163,6 +184,34 @@ export class AssistantP2Service implements OnModuleInit {
         note: '非只读插件工具只生成提议，确认后由宿主执行；高风险永不预授权',
       };
     }
+    // 成本扣费：manifest 自报成本经后端封顶后走账本扣费（幂等 reference），余额不足明示
+    const costCap = Math.max(0, Math.floor(this.cfgNumber('assistant.plugin_tool_cost_cap_credits', 50)));
+    const cost = Math.max(0, Math.floor(Number(manifest.costCredits ?? manifest.cost_credits ?? 0) || 0));
+    if (cost > costCap) {
+      throw new BadRequestException(`插件工具成本 ${cost} 超过后端封顶 ${costCap} 积分，拒绝调用`);
+    }
+    const invocationId = uid();
+    let balanceAfter: number | null = null;
+    if (cost > 0) {
+      if (!this.billing) throw new Error('计费服务未注入，插件工具未执行（不假成功）');
+      const bal: any = this.db.get('SELECT credits FROM balances WHERE user_id=?', principal.id);
+      if (Number(bal?.credits ?? 0) < cost) {
+        const err: any = new BadRequestException(
+          `积分不足：插件工具需 ${cost} 积分，余额 ${Number(bal?.credits ?? 0)}`);
+        err.status = 402;
+        throw err;
+      }
+      balanceAfter = this.billing.charge(
+        'plugin_tool', `插件工具 ${manifest.name}`, cost,
+        `plugin_tool:${invocationId}`, workspaceId, principal.id,
+        { plugin_tool_id: id, cost_credits: cost, cap_credits: costCap });
+    }
+    this.db.run(
+      `INSERT INTO assistant_plugin_invocations
+       (id,tool_id,surface,owner_id,status,payload_json,version,created_at)
+       VALUES (?,?,?,?,?,?,1,?)`,
+      invocationId, id, principal.surface, principal.id, 'completed',
+      JSON.stringify({ cost_credits: cost, balance_after: balanceAfter }), now());
     // 只读内置 handler：复用助手 ContextPack，不执行任意代码
     const context = this.assistant.contextPack(principal, workspaceId);
     const result = manifest.handler === 'user.context' ? context
@@ -172,7 +221,8 @@ export class AssistantP2Service implements OnModuleInit {
       : context;
     return {
       status: 'completed', executed: true, handler: manifest.handler,
-      costCredits: manifest.costCredits, result,
+      invocation_id: invocationId,
+      cost_credits: cost, costCredits: cost, balance_after: balanceAfter, result,
     };
   }
 
@@ -209,11 +259,11 @@ export class AssistantP2Service implements OnModuleInit {
       } catch { return false; }
     })();
     const quote = quoteBatch({
-      titles, member, budgetCredits: body?.budgetCredits, capCredits, maxItems,
+      titles, member, budgetCredits: body?.budget_credits ?? body?.budgetCredits, capCredits, maxItems,
     });
     if (quote.ok === false) throw new BadRequestException(quote.error);
     const batchId = uid();
-    const workspaceId = String(body?.workspaceId ?? '');
+    const workspaceId = String(body?.workspace_id ?? body?.workspaceId ?? '');
     this.db.tx(() => {
       this.db.run(
         `INSERT INTO assistant_batches
@@ -243,11 +293,24 @@ export class AssistantP2Service implements OnModuleInit {
         id: i.id, idx: i.idx, title: i.title, credits: i.credits,
         status: i.status, runId: i.run_id || null, error: i.error || null,
       }));
-    const done = items.filter((i) => ['created', 'failed', 'skipped'].includes(i.status)).length;
+    // 子 run 终态聚合：建完 run 不等于批次完成（修假 completed）
+    const runStatuses = items.map((i) => {
+      if (!i.runId) return i.status === 'failed' ? 'failed' : 'pending';
+      const run: any = this.db.get('SELECT status FROM assistant_runs WHERE id=?', i.runId);
+      return run ? String(run.status) : 'failed';
+    });
+    const aggregated = b.status === 'awaiting_approval' ? b.status
+      : aggregateBatchStatus(runStatuses);
+    if (aggregated !== b.status && b.status !== 'awaiting_approval') {
+      this.db.run('UPDATE assistant_batches SET status=?,updated_at=? WHERE id=?',
+        aggregated, now(), batchId);
+      b.status = aggregated;
+    }
+    const done = runStatuses.filter((st) => ['completed', 'failed', 'cancelled'].includes(st)).length;
     return {
       id: b.id, status: b.status, workspaceId: b.workspace_id,
       totalCredits: b.total_credits, budgetCredits: b.budget_credits, capCredits: b.cap_credits,
-      progress: { total: items.length, done, failed: items.filter((i) => i.status === 'failed').length },
+      progress: { total: items.length, done, failed: runStatuses.filter((st) => ['failed', 'cancelled'].includes(st)).length, run_statuses: runStatuses },
       items, createdAt: b.created_at, updatedAt: b.updated_at,
     };
   }
@@ -267,7 +330,7 @@ export class AssistantP2Service implements OnModuleInit {
     this.ensureTables();
     const batch = this.getBatch(principal, batchId);
     if (batch.status === 'awaiting_approval') {
-      const budget = Math.max(0, Math.floor(Number(body?.budgetCredits) || 0));
+      const budget = Math.max(0, Math.floor(Number(body?.budget_credits ?? body?.budgetCredits) || 0));
       if (body?.approved !== true || budget < batch.totalCredits || batch.totalCredits > batch.capCredits) {
         throw new ConflictException(
           `整单未批准：总价 ${batch.totalCredits} 积分，封顶 ${batch.capCredits}，需 approved=true 且 budgetCredits>=总价`);
@@ -284,10 +347,10 @@ export class AssistantP2Service implements OnModuleInit {
       try {
         const created: any = await this.assistant.createRun(principal, {
           goal: item.title,
-          workspaceId: batch.workspaceId || undefined,
-          mode: 'companion',
-          budgetCredits: item.credits,
-        });
+          workspace_id: batch.workspaceId || undefined,
+          autonomy_level: 'semi_auto', source: 'batch', plan_source: 'batch',
+          budget_credits: item.credits,
+        }, { server_authorized: true, budget_cap_credits: item.credits });
         this.db.run(
           "UPDATE assistant_batch_items SET status='created', run_id=?, updated_at=? WHERE id=?",
           created?.run?.id ?? '', now(), item.id);
@@ -298,10 +361,7 @@ export class AssistantP2Service implements OnModuleInit {
           String((e as Error)?.message ?? e).slice(0, 500), now(), item.id);
       }
     }
-    const after = this.getBatch(principal, batchId);
-    const finalStatus = after.progress.failed === after.progress.total && after.progress.total > 0
-      ? 'failed' : after.progress.failed > 0 ? 'partial' : 'completed';
-    this.db.run('UPDATE assistant_batches SET status=?, updated_at=? WHERE id=?', finalStatus, now(), batchId);
+    // 不假 completed：批次状态由子 run 终态聚合（getBatch 内刷新）
     return this.getBatch(principal, batchId);
   }
 

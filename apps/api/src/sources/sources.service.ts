@@ -1712,7 +1712,7 @@ export class SourcesService {
           const added = this.ensureSeed(workspaceId, true, allowed).filter((row: any) => allowed.has(row.platform));
           const total = this.ensureSeed(workspaceId, false, allowed).filter((row: any) => allowed.has(row.platform)).length;
           this.risk?.finishCollectAttempt(usageId, { added: added.length, status: 'demo' });
-          return { added: added.length, updated: 0, total, rules: r, words, adapter: 'seed_fixture', mode, free: true, credits: 0 };
+          return { added: added.length, updated: 0, total, rules: r, words, adapter: 'seed_fixture', mode, free: true, credits: 0, topic_ids: added.map((row: any) => String(row.id)) };
         }
 
         const stats = {
@@ -1721,6 +1721,7 @@ export class SourcesService {
         };
         const errors: string[] = [];
         const perPlatform: Record<string, { fetched: number; kept: number; added: number; updated: number }> = {};
+        const topicIds: string[] = [];
 
         const applyFilters = (items: VideoItem[]) => {
           const kept: VideoItem[] = [];
@@ -1755,7 +1756,7 @@ export class SourcesService {
               const kept = applyFilters(items).slice(0, r.per_platform);
               const up = this.upsertRealSources(workspaceId, platform, kept);
               perPlatform[platform] = { fetched: items.length, kept: kept.length, added: up.added, updated: up.updated };
-              stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated;
+              stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated; topicIds.push(...(up.ids ?? []));
               for (const f of r2.failed ?? []) errors.push(`${platformLabel(platform as any)}：${f?.message ?? f?.code ?? '部分热词采集失败'}`);
             } catch (e) {
               errors.push(`${platformLabel(platform as any)}：${(e as Error).message}`);
@@ -1793,7 +1794,7 @@ export class SourcesService {
             const kept = applyFilters(all).slice(0, r.per_platform);
             const up = this.upsertRealSources(workspaceId, platform, kept);
             perPlatform[platform] = { fetched: all.length, kept: kept.length, added: up.added, updated: up.updated };
-            stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated;
+            stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated; topicIds.push(...(up.ids ?? []));
           }
         }
 
@@ -1811,7 +1812,7 @@ export class SourcesService {
           this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'degraded' });
           return {
             ...stats, total, rules: r, words, mode, adapter: 'genesis_gateway',
-            degraded: true, partial: true, free: true, credits: 0, reason, errors, per_platform: perPlatform, channel,
+            degraded: true, partial: true, free: true, credits: 0, reason, errors, per_platform: perPlatform, channel, topic_ids: [...new Set(topicIds)],
           };
         }
         // 共享池在网关：cache_hits/gateway_calls 只记运维成本账（collect_usage_log），
@@ -1822,7 +1823,7 @@ export class SourcesService {
           // 有入库但部分平台/关键词失败：如实带上，不假装全成功
           ...(errors.length ? { errors } : {}),
           ...(filteredTotal ? { filtered_total: filteredTotal } : {}),
-          per_platform: perPlatform, channel,
+          per_platform: perPlatform, channel, topic_ids: [...new Set(topicIds)],
         };
       },
     });
@@ -1840,6 +1841,7 @@ export class SourcesService {
   private upsertRealSources(workspaceId: string, platform: string, items: VideoItem[]) {
     let added = 0;
     let updated = 0;
+    const ids: string[] = [];
     for (const v of items) {
       const url = v.url || (platform === 'douyin' && v.aweme_id ? `https://www.douyin.com/video/${v.aweme_id}` : '');
       if (!url) continue;
@@ -1866,20 +1868,23 @@ export class SourcesService {
           exists.id,
         );
         updated++;
+        ids.push(String(exists.id));
         continue;
       }
       const ratio = likes !== null && fans !== null && fans > 0 ? likes / fans : null;
+      const newId = uid();
+      ids.push(newId);
       this.db.run(
         `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id,duration)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        uid(), workspaceId, platform, v.title || `${platformLabel(platform as any)}作品`, v.author?.nickname || `${platformLabel(platform as any)}用户`, url,
+        newId, workspaceId, platform, v.title || `${platformLabel(platform as any)}作品`, v.author?.nickname || `${platformLabel(platform as any)}用户`, url,
         ratio !== null && ratio >= 1 && fans! <= 10000 ? 'hot' : 'work',
         fans, likes, comments, collects, shares, plays,
         v.published_at ?? v.fetched_at ?? now(), '', 0, now(), cover, aweme, duration,
       );
       added++;
     }
-    return { added, updated };
+    return { added, updated, ids };
   }
 
   private async realRows(workspaceId: string) {

@@ -8,6 +8,7 @@
 <script setup lang="ts">
 import { useRealtimeStore } from '~/stores/realtime';
 import { usePipelinesStore } from '~/stores/pipelines';
+import { useAgentStore } from '~/stores/agent';
 const { init } = useTheme();
 const palette = usePalette();
 useHead({
@@ -48,6 +49,36 @@ watch(
 watch(
   () => String(route.query.content ?? route.query.threadId ?? ''),
   (threadId) => pipelines.setCurrentThread(threadId),
+  { immediate: true },
+);
+
+// 个人 Agent store 与 pipelines 并列单例：会话/任务/收件箱计数跨页存活，刷新按后端对账
+const agent = useAgentStore();
+watch(
+  () => [me.value?.id, workspace.value?.id] as const,
+  ([meId, wsId]) => {
+    if (meId && wsId) agent.start(String(wsId));
+    else if (!meId) agent.reset();
+  },
+  { immediate: true },
+);
+// 上下文 chip：当前内容线/阶段随路由进 Agent 对话，可在对话里摘除
+const STAGE_BY_PATH: Record<string, string> = {
+  '/sources': '选题段', '/writing': '成稿段', '/production': '成片段', '/cover': '封面段',
+  '/repurpose': '一稿多吃段', '/distribute': '发布段', '/publish': '复盘段',
+};
+watch(
+  () => [route.path, String(route.query.content ?? route.query.threadId ?? ''), pipelines.data] as const,
+  ([path, threadId, data]) => {
+    if (!threadId) return;
+    const thread: any = (data as any)?.active?.find((t: any) => t.threadId === threadId || t.contentId === threadId);
+    agent.setContext({
+      thread_id: threadId,
+      title: String(thread?.title ?? ''),
+      stage: STAGE_BY_PATH[path] ?? '',
+      href: path,
+    });
+  },
   { immediate: true },
 );
 

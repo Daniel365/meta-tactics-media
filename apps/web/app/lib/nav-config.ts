@@ -25,6 +25,8 @@ export interface NavNode {
   matchPrefix?: boolean;
   /** 置顶独立入口（侧栏最前，无分组标题） */
   pinned?: boolean;
+  /** 分组默认折叠（资源组二级，用户展开后记住） */
+  default_closed?: boolean;
   /** 二级 */
   children?: NavNode[];
   /** 命令面板里的副标题 */
@@ -35,13 +37,31 @@ export interface NavNode {
 
 export const NAV_TREE: NavNode[] = [
   {
+    key: 'agent',
+    label: '我的 Agent',
+    path: '/agent',
+    icon: 'sparkles',
+    pinned: true,
+    subtitle: '今日、对话、任务、记忆与收件箱',
+    keywords: ['我的Agent', 'Agent', '助手', '委托', 'agent', 'assistant'],
+  },
+  {
     key: 'today',
-    label: '今天从哪开始',
+    label: '内容线',
     path: '/today',
     icon: 'star',
     pinned: true,
-    subtitle: '每日总览，从选题开始或接着完成上次项目',
-    keywords: ['今天从哪开始', '最强编导', '首页', '总览', 'today', 'home'],
+    subtitle: '全部内容线与流水线产物视图',
+    keywords: ['内容线', '今天从哪开始', '首页', '总览', 'today', 'home'],
+  },
+  {
+    key: 'inbox',
+    label: '收件箱',
+    path: '/inbox',
+    icon: 'inbox',
+    pinned: true,
+    subtitle: '待确认、失败、候选与建议',
+    keywords: ['收件箱', '待处理', '通知', 'inbox'],
   },
   {
     key: 'flow',
@@ -121,16 +141,9 @@ export const NAV_TREE: NavNode[] = [
   },
   {
     key: 'studio',
-    label: '工作室',
+    label: '账户与设置',
+    default_closed: true,
     children: [
-      {
-        key: 'tasks',
-        label: '任务与成果',
-        path: '/tasks',
-        icon: 'package',
-        subtitle: '查看采集与生成任务进度',
-        keywords: ['任务', '成果', 'tasks'],
-      },
       {
         key: 'records',
         label: '生成记录',
@@ -168,6 +181,7 @@ export const NAV_TREE: NavNode[] = [
   {
     key: 'resources',
     label: '资源',
+    default_closed: true,
     children: [
       {
         key: 'library',

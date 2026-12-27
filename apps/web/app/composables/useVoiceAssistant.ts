@@ -7,7 +7,12 @@
  */
 import { computed, reactive, shallowRef } from 'vue';
 import { notify } from './useSession';
-import { openAgenticCopilot, sendAgenticCopilot, setAgenticCopilotInput } from './useAgenticCopilot';
+import { openAgent } from './useAgentEntry';
+import { useAgentStore } from '~/stores/agent';
+
+/** 语音定稿统一进个人 Agent：回填草稿或直接委托，后端分流 */
+const setAgentDraft = (text: string) => { useAgentStore().draft = text; };
+const sendAgentMessage = (text: string) => useAgentStore().sendMessage(text); 
 import { bindSmartInputFocus, getActiveSmartInput } from './useSmartInputTargets';
 import { useRemoteTranscribe, remoteTranscribeSupported, configureRemoteTranscribe } from './useRemoteTranscribe';
 
@@ -459,10 +464,11 @@ async function confirm(): Promise<void> {
     setPhase('idle');
     return;
   }
-  // 否则保持旧行为：回填副驾并发送
-  setAgenticCopilotInput(text);
+  // 否则进我的 Agent 并发送委托
+  setAgentDraft(text);
   try {
-    await sendAgenticCopilot(text);
+    await sendAgentMessage(text);
+    void openAgent('chat'); 
     // P1 接口位：turnDone → speaking（TTS 开关开启时）
     setPhase('idle');
   } catch (e) {
@@ -486,8 +492,8 @@ async function toggle(source: VoiceSource = 'button'): Promise<void> {
     // tap-to-record：点一下开始、再点一下停止，文字回填输入框但不自动发送（对齐 ChatGPT/Claude）
     if (text && !state.pushToTalk) {
       if (!deliverTranscript(text).handled) {
-        setAgenticCopilotInput(text);
-        openAgenticCopilot('chat');
+        setAgentDraft(text);
+        void openAgent('chat');
       }
       state.finalText = '';
       state.interim = '';
@@ -515,8 +521,8 @@ async function finishTap(): Promise<void> {
     return;
   }
   if (!deliverTranscript(final).handled) {
-    setAgenticCopilotInput(final);
-    openAgenticCopilot('chat');
+    setAgentDraft(final);
+    void openAgent('chat');
   }
   state.finalText = '';
   state.interim = '';

@@ -1,31 +1,23 @@
 <template>
-  <CopilotPanel />
+  <CommandPalette />
+  <AgentDock />
 </template>
 
 <script setup lang="ts">
 /**
- * 命令面板宿主组件：主代理在 layouts/default.vue 或 app.vue 挂载一行
- * `<CommandPaletteProvider />` 即可。组件自身完成：
- *  1. 注入跨平台 CommandBridge 真实实现（注册表顶层不碰 useRouter/useState）；
- *  2. 注册 / 卸载全局键盘监听；
- *  3. 渲染 Teleport 到 body 的 CommandPalette。
- *
- * 侧栏折叠采用自定义事件 'metadream:toggle-sidebar' 广播，并同步写入
- * 'metadream-sidebar-collapsed' localStorage；主代理可在 default.vue 的
- * onMounted 里加 window.addEventListener('metadream:toggle-sidebar', toggleCollapse)
- * 实现 UI 同步，不挂载也不会报错。
+ * 全局入口宿主：命令面板（⌘⇧P，与 Agent 分开标题）+ Agent dock。
+ * ⌘K / dock / 顶栏 / 侧栏全部打开同一「我的 Agent」面同一状态；
+ * 旧 Copilot 弹窗与前端 tool loop 不再默认挂载（兼容代码保留）。
  */
-import CopilotPanel from './copilot/CopilotPanel.vue';
 import { setCommandBridge } from '~/composables/useCommands';
 import { useCommandPalette } from '~/composables/useCommandPalette';
-import { openCopilot } from '~/composables/useCopilot';
+import { openAgent } from '~/composables/useAgentEntry';
 import { useTheme } from '~/composables/useTheme';
 import { stageEnabled } from '~/composables/useSession';
 
 const route = useRoute();
 const theme = useTheme();
 const palette = useCommandPalette();
-
 const COLLAPSE_KEY = 'metadream-sidebar-collapsed';
 
 setCommandBridge({
@@ -38,16 +30,14 @@ setCommandBridge({
   openImport: () => navigateTo('/library?action=import'),
   openPlugins: () => navigateTo('/plugins'),
   openAccount: () => navigateTo('/settings?tab=account'),
-  openAssistant: () => openCopilot('chat'),
+  openAssistant: () => openAgent('chat'),
   toggleSidebar: () => {
     if (typeof window === 'undefined') return;
     let next = false;
     try {
       next = localStorage.getItem(COLLAPSE_KEY) !== '1';
       localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0');
-    } catch {
-      /* noop */
-    }
+    } catch { /* noop */ }
     window.dispatchEvent(new CustomEvent('metadream:toggle-sidebar', { detail: { collapsed: next } }));
   },
   toggleTheme: () => theme.toggle(),
@@ -62,21 +52,11 @@ setCommandBridge({
   },
   routePath: () => route.path,
   stageOn: (key: string) => {
-    try {
-      return stageEnabled(key);
-    } catch {
-      return true;
-    }
+    try { return stageEnabled(key); } catch { return true; }
   },
 });
 
 const removeKeys = ref<(() => void) | null>(null);
-
-onMounted(() => {
-  removeKeys.value = palette.installGlobalKeys();
-});
-
-onBeforeUnmount(() => {
-  removeKeys.value?.();
-});
+onMounted(() => { removeKeys.value = palette.installGlobalKeys(); });
+onBeforeUnmount(() => { removeKeys.value?.(); });
 </script>

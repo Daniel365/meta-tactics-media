@@ -7,7 +7,7 @@
  */
 import type { AppCommand, CommandGroup } from './useCommands';
 import { allCommands, COMMAND_GROUP_ORDER } from './useCommands';
-import { openCopilot, closeCopilot, copilotIsOpen } from './useCopilot';
+import { openAgent } from './useAgentEntry';
 
 interface PaletteState {
   open: boolean;
@@ -92,17 +92,20 @@ export const useCommandPalette = () => {
    *  面板 UI 打开时输入框的 keydown 会冒泡到 window，这里统一处理，避免双份监听。 */
   const onGlobalKeydown = (e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
-    if ((e.metaKey || e.ctrlKey) && key === 'k' && !e.altKey) {
+    if ((e.metaKey || e.ctrlKey) && key === 'k' && !e.altKey && !e.shiftKey) {
       e.preventDefault();
-      // Cmd/Ctrl+K 现在打开对话式全局副驾；命令搜索保留为副驾的“命令”Tab。
-      // 捕获阶段 stopPropagation，避免 AppTopbar 的素材搜索同时被触发。
+      // Cmd/Ctrl+K 打开同一「我的 Agent」面（对话页签），与顶栏/dock 同一状态。
       e.stopPropagation();
-      if (typeof copilotIsOpen.value === 'boolean' && copilotIsOpen.value) closeCopilot();
-      else openCopilot('chat');
+      close();
+      void openAgent('chat');
       return;
     }
-    // 副驾的命令 Tab 自行处理 Esc/↑↓/Enter；旧命令面板不再作为顶层入口。
-    if (typeof copilotIsOpen.value === 'boolean' && copilotIsOpen.value) return;
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && key === 'p' && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggle();
+      return;
+    }
     if (!state.open) return;
     if (key === 'escape') {
       e.preventDefault();

@@ -1,6 +1,10 @@
 import { Module } from '@nestjs/common';
 import { AssistantController, AdminAssistantController } from './assistant.controller';
 import { AssistantService } from './assistant.service';
+import { AgentController } from './agent.controller';
+import { PersonalAgentService } from './agent.service';
+import { AgentPlanner } from './agent-planner';
+import { SkillModule } from '../skills/skill.module';
 import { WritingModule } from '../writing/writing.module';
 import { CoverModule } from '../cover/cover.module';
 import { ProductionModule } from '../production/production.module';
@@ -18,10 +22,10 @@ import { PublishModule } from '../publish/publish.module';
 @Module({
   imports: [
     WritingModule, CoverModule, ProductionModule, SourcesModule,
-    RepurposeModule, ReviewModule, TasksModule, PublishModule,
+    RepurposeModule, ReviewModule, TasksModule, PublishModule, SkillModule,
   ],
-  controllers: [AssistantController, AdminAssistantController],
-  providers: [AssistantService],
-  exports: [AssistantService],
+  controllers: [AssistantController, AdminAssistantController, AgentController],
+  providers: [AssistantService, AgentPlanner, PersonalAgentService],
+  exports: [AssistantService, AgentPlanner, PersonalAgentService],
 })
 export class AssistantModule {}

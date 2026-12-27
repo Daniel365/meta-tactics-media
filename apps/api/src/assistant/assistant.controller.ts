@@ -23,8 +23,15 @@ export class AssistantController {
   }
 
   @Get('runs/:id')
-  getRun(@Req() req: any, @Param('id') id: string) {
-    return this.svc.getRun(this.svc.principalFromReq('user', req), id);
+  getRun(@Req() req: any, @Param('id') id: string, @Query('detail') detail?: string) {
+    return this.svc.getRun(
+      this.svc.principalFromReq('user', req), id, detail === 'summary' ? 'summary' : 'detail');
+  }
+
+  /** client 工具回填验真（兼容入口，新 API 见 /agent/tasks/:id/client-result） */
+  @Post('runs/:id/steps/:stepId/client-result')
+  clientResult(@Req() req: any, @Param('id') id: string, @Param('stepId') stepId: string, @Body() body: any = {}) {
+    return this.svc.submitClientResult(this.svc.principalFromReq('user', req), id, stepId, body ?? {});
   }
 
   @Get('runs/:id/events')

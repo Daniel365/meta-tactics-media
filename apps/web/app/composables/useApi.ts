@@ -47,6 +47,7 @@ export const useApi = () => {
     get: <T = any>(p: string) => request<T>(p),
     post: <T = any>(p: string, body: Json = {}) => request<T>(p, { method: 'POST', body }),
     put: <T = any>(p: string, body: Json = {}) => request<T>(p, { method: 'PUT', body }),
+    patch: <T = any>(p: string, body: Json = {}) => request<T>(p, { method: 'PATCH', body }),
     del: <T = any>(p: string) => request<T>(p, { method: 'DELETE' }),
     upload,
   };
