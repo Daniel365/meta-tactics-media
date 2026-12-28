@@ -17,6 +17,22 @@ let socket: Socket | null = null;
 const handlers = new Map<string, Set<Handler>>();
 const resyncHandlers = new Set<() => void>();
 
+/**
+ * Socket 连接地址：本机前台 3100 直连 API 3101（PORTS.md +0/+1）。
+ * 此前相对地址靠 nitro devProxy 转发，生产构建（.output）无 devProxy、
+ * routeRules 又没代理 /socket.io，ws://localhost:3100 握手拿到 SPA HTML 而无限重连。
+ * 非本机部署走同源相对地址，由反代/routeRules 代理到 API。
+ */
+export function socketUrl(namespace: string): string {
+  if (typeof window !== 'undefined') {
+    const { hostname, port } = window.location;
+    if ((hostname === 'localhost' || hostname === '127.0.0.1') && port === '3100') {
+      return `http://${hostname}:3101${namespace}`;
+    }
+  }
+  return namespace;
+}
+
 function dispatch(event: string, payload: any) {
   for (const fn of handlers.get(event) ?? []) {
     try { fn(payload); } catch { /* 单个订阅者异常不拖垮分发 */ }
@@ -51,7 +67,7 @@ export const useRealtimeStore = defineStore('realtime', {
     start() {
       if (import.meta.server || socket) return;
       this.status = 'connecting';
-      socket = io('/user', {
+      socket = io(socketUrl('/user'), {
         path: '/socket.io',
         withCredentials: true,
         transports: ['websocket', 'polling'],
@@ -127,7 +143,7 @@ export const useRealtimeStore = defineStore('realtime', {
 
 /** 扫码票据匿名监听：只 watch 一次性票据状态，确认后回调（桌面端兑换会话） */
 export function watchTicket(ticket: string, onStatus: (status: string) => void): () => void {
-  const s = io('/ticket', {
+  const s = io(socketUrl('/ticket'), {
     path: '/socket.io', withCredentials: true,
     transports: ['websocket', 'polling'], reconnectionAttempts: 5,
   });

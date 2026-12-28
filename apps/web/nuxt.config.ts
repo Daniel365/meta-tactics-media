@@ -45,6 +45,8 @@ export default defineNuxtConfig({
   },
   routeRules: {
     '/api/**': { proxy: `http://localhost:${API_PORT}/api/**` },
+    // 生产构建无 devProxy：/socket.io 也要代理到 API，否则同源 socket 握手拿到 SPA HTML 无限重连
+    '/socket.io/**': { proxy: `http://localhost:${API_PORT}/socket.io/**` },
   },
   compatibilityDate: '2025-01-01',
 })

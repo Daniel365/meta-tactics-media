@@ -67,16 +67,22 @@
         </div>
 
         <aside class="min-h-0 overflow-y-auto border-t border-white/10 bg-[#111114] p-4 lg:border-l lg:border-t-0" data-preview-info>
-          <div v-if="loading" class="grid gap-3"><Skeleton variant="text" class="!bg-white/10 w-1/2" /><Skeleton variant="text" class="!bg-white/10 w-2/3" /><Skeleton class="!bg-white/10 h-24" /></div>
+          <!-- 已有列表行信息时详情请求中不清空标题区（此前 loading 骨架盖掉标题/平台标） -->
+          <div v-if="loading && !detail" class="grid gap-3"><Skeleton variant="text" class="!bg-white/10 w-1/2" /><Skeleton variant="text" class="!bg-white/10 w-2/3" /><Skeleton class="!bg-white/10 h-24" /></div>
           <template v-else-if="detail">
-            <AuthorLine :author="videoContent.author" show-fans dark class="text-[13.5px]" />
-            <h2 class="mt-3 text-[14px] font-semibold leading-snug">{{ detail.title || detail.desc }}</h2>
+            <div class="grid gap-1">
+              <span class="text-[11px] text-white/50">{{ sourceLabelOf(videoContent.platform) }} · {{ FORM_LABEL[videoContent.form] }}</span>
+              <AuthorLine :author="videoContent.author" show-fans dark class="text-[13.5px]" />
+            </div>
+            <h2 class="mt-3 text-[14px] font-semibold leading-snug text-white">{{ videoTitle }}</h2>
+            <p v-if="loading" class="mt-1 text-[11px] text-white/45" role="status">加载详情…</p>
             <StatsLine :content="videoContent" variant="full" dark class="mt-2">
               <span v-if="detail.duration" class="text-[11px] text-white/50">时长 {{ Math.round(detail.duration) }}s</span>
             </StatsLine>
-            <div v-if="detail.hashtags?.length" class="mt-2 flex flex-wrap gap-1.5">
-              <span v-for="tag in detail.hashtags" :key="tag" class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/70">{{ tag }}</span>
+            <div v-if="displayTags.length" class="mt-2 flex flex-wrap gap-1.5">
+              <span v-for="tag in displayTags" :key="tag" class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/70">{{ tag.startsWith('#') ? tag : `#${tag}` }}</span>
             </div>
+            <p v-if="videoContent.published_at" class="mt-3 text-[11.5px] text-white/45">发布 {{ publishedLabel }}</p>
             <div v-if="!detail.synthetic" class="mt-4 flex gap-2">
               <button type="button" class="rounded-lg border border-white/15 px-3 py-1.5 text-[12px] hover:bg-white/10" @click="gen('summary')">{{ detail.summary ? '刷新摘要' : '生成摘要' }}</button>
               <button type="button" class="rounded-lg border border-white/15 px-3 py-1.5 text-[12px] hover:bg-white/10" @click="gen('breakdown')">{{ detail.breakdown ? '刷新拆解' : '结构拆解' }}</button>
@@ -108,7 +114,7 @@ import { ChevronDown, ChevronUp, ExternalLink, RotateCw, X } from 'lucide-vue-ne
 import { normalizePlatform, platformLabel } from '~/constants/catalog';
 import AuthorLine from '~/components/platform-content/AuthorLine.vue';
 import StatsLine from '~/components/platform-content/StatsLine.vue';
-import { fmtStat, normalizeContent } from '~/components/platform-content/types';
+import { FORM_LABEL, fmtStat, normalizeContent } from '~/components/platform-content/types'; 
 
 const props = withDefaults(defineProps<{
   open: boolean;
@@ -173,7 +179,22 @@ const normaliseItem = (item: any) => ({
   comments_source: 'unavailable',
 });
 const fmt = fmtStat;
-const videoContent = computed(() => normalizeContent({ ...detail.value, form: 'short_video', platform: detail.value?.platform ?? 'douyin' }));
+const videoContent = computed(() => normalizeContent({
+  ...current.value, ...detail.value, form: 'short_video',
+  platform: detail.value?.platform || current.value?.platform || current.value?.source || 'douyin',
+  title: detail.value?.title || detail.value?.desc || current.value?.title || current.value?.content?.title || current.value?.desc || '',
+}));
+const videoTitle = computed(() => videoContent.value.title || '未命名视频');
+const displayTags = computed<string[]>(() => {
+  const tags = detail.value?.hashtags?.length ? detail.value.hashtags : videoContent.value.topics;
+  return (tags ?? []).map(String).filter(Boolean);
+});
+const publishedLabel = computed(() => {
+  const raw = videoContent.value.published_at;
+  if (!raw) return '';
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+});
 const sourceLabelOf = (v?: string) => platformLabel(normalizePlatform(v ?? 'other')) || '其他来源';
 const commentSourceLabel = computed(() => ({ upstream: '来自上游', apify: '来自热评抓取', upstream_empty: '上游暂无评论', unavailable: '评论暂不可用' }[detail.value?.comments_source] ?? '评论'));
 const commentNote = computed(() => detail.value?.comments_source === 'unavailable' || detail.value?.comments_source === 'upstream_empty' ? (detail.value?.comments_note ?? '评论区暂不可用') : '');

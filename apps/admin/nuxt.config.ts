@@ -38,6 +38,7 @@ export default defineNuxtConfig({
     },
     routeRules: {
       '/api/**': { proxy: 'http://localhost:3101/api/**' },
+      '/socket.io/**': { proxy: 'http://localhost:3101/socket.io/**' },
     },
   },
   app: {

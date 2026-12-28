@@ -39,8 +39,9 @@
             </template>
           </div>
           <p v-else-if="content.body" class="mt-5 whitespace-pre-wrap break-words text-[14px] leading-[1.9] text-white/85">{{ content.body }}</p>
+          <!-- 冷却/降级原因只在右侧信息栏 CompletenessHint 出现一处，主区不重复 -->
           <p v-else class="mt-5 rounded-lg border border-white/10 px-3 py-2.5 text-[12.5px] leading-relaxed text-white/50">
-            {{ enrichNote || '这条素材还没有正文。补采后仍没有时，可打开原文查看。' }}
+            这条素材还没有正文。补采后仍没有时，可打开原文查看。
           </p>
         </article>
       </div>
@@ -76,10 +77,10 @@
         <span class="text-[11px] text-white/50">{{ platformTextOf(content.platform) }} · {{ FORM_LABEL[content.form] }}</span>
         <AuthorLine :author="content.author" show-fans dark class="text-[13px]" />
       </div>
-      <h2 v-if="content.form !== 'rich_article'" class="mt-3 text-[14px] font-semibold leading-snug text-white">{{ content.title }}</h2>
+      <h2 v-if="content.form !== 'rich_article'" class="mt-3 text-[14px] font-semibold leading-snug text-white">{{ content.title || '未命名素材' }}</h2>
       <StatsLine :content="content" variant="full" dark class="mt-3" />
       <CompletenessHint :content="content" :loading="enriching" class="mt-3" @enrich="enrich(true)" />
-      <p v-if="enrichNote" class="mt-2 text-[11.5px] leading-relaxed text-amber-300/80">{{ enrichNote }}</p>
+      <p v-if="showEnrichNote" class="mt-2 text-[11.5px] leading-relaxed text-amber-300/80">{{ enrichNote }}</p>
       <section v-if="content.form === 'card_note' && (content.body || content.digest)" class="mt-3 rounded-lg bg-white/5 p-3">
         <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">文案</h3>
         <p class="whitespace-pre-wrap text-[12.5px] leading-relaxed text-white/80">{{ content.body || content.digest }}</p>
@@ -135,6 +136,15 @@ const dateLabel = computed(() => {
   if (!raw) return '';
   const d = new Date(raw);
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+});
+/** enrich_note 与 CompletenessHint 里的 detail_reason 同文案时只显一处（右侧提示） */
+const showEnrichNote = computed(() => {
+  const note = enrichNote.value.trim();
+  if (!note) return false;
+  const reason = String(content.value.detail_reason ?? '').trim();
+  if (content.value.completeness.level !== 'full' && reason
+    && (note === reason || reason.includes(note) || note.includes(reason))) return false;
+  return true;
 });
 const blockImageSrc = (asset: MediaAsset) => {
   const hit = content.value.images.find((a) => a.url === asset.url);

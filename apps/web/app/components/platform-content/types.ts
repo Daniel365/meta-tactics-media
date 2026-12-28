@@ -160,7 +160,8 @@ export function normalizeContent(item: any): PlatformContent {
     kind: String(c.kind ?? item?.kind ?? ''),
     source_id: String(c.source_id ?? item?.aweme_id ?? ''),
     url: String(c.url ?? item?.url ?? ''),
-    title: String(c.title ?? item?.title ?? ''),
+    // 空字符串标题不能盖掉列表行/desc（抖音详情 title 常为空、文案在 desc）
+    title: String(c.title || item?.title || c.desc || item?.desc || ''), 
     body: str(c.body) ?? str(item?.fulltext),
     digest: str(c.digest) ?? str(item?.digest) ?? str(item?.excerpt),
     blocks: Array.isArray(c.blocks) ? c.blocks : null,

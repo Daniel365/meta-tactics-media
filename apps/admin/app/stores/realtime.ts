@@ -12,6 +12,17 @@ let socket: Socket | null = null
 const handlers = new Map<string, Set<Handler>>()
 const resyncHandlers = new Set<() => void>()
 
+/** 本机后台 3102 直连 API 3101：生产构建无 devProxy，相对地址握手会拿到 SPA HTML 无限重连（与前台同口径） */
+function socketUrl(namespace: string): string {
+  if (typeof window !== 'undefined') {
+    const { hostname, port } = window.location
+    if ((hostname === 'localhost' || hostname === '127.0.0.1') && port === '3102') {
+      return `http://${hostname}:3101${namespace}`
+    }
+  }
+  return namespace
+}
+
 function dispatch(event: string, payload: any) {
   for (const fn of handlers.get(event) ?? []) {
     try { fn(payload) } catch { /* 单个订阅者异常不拖垮分发 */ }
@@ -43,7 +54,7 @@ export const useRealtimeStore = defineStore('admin-realtime', {
     start() {
       if (import.meta.server || socket) return
       this.status = 'connecting'
-      socket = io('/admin', {
+      socket = io(socketUrl('/admin'), {
         path: '/socket.io',
         withCredentials: true,
         transports: ['websocket', 'polling'],
