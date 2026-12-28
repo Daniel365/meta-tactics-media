@@ -49,3 +49,22 @@ test('长文继承：配图按原位置比例插入，不堆文末，超额截�
   assert.equal(ref.image_count, 3);
   assert.equal(sourceRefOf(null, 0), null);
 });
+
+test('继承已转存图：/api/images 自有地址不被过滤，original_url 保留', () => {
+  const stored = `/api/images/${'d'.repeat(64)}.jpg`;
+  const a: InheritedAssets = {
+    ...assets,
+    cover_url: stored,
+    cover_original_url: 'https://mmbiz.qpic.cn/cover/0',
+    images: [{ url: stored, original_url: 'https://mmbiz.qpic.cn/cover/0', width: null, height: null, position_ratio: 0 }],
+  };
+  assert.deepEqual(inheritedCardSequence(a), [stored]);
+  const got = applyInheritedCardImages([{ index: 1, image_url: '', status: 'planned' }], a);
+  assert.equal(got.cards[0].image_url, stored);
+  assert.equal(got.cards[0].original_url, 'https://mmbiz.qpic.cn/cover/0');
+  const ref = sourceRefOf(a, 1, {
+    map: {}, transferred_count: 1, kept_external_count: 0, already_stored_count: 0, total_count: 1,
+  });
+  assert.equal(ref.image_transfer.transferred_count, 1);
+  assert.equal(ref.cover_original_url, 'https://mmbiz.qpic.cn/cover/0');
+});

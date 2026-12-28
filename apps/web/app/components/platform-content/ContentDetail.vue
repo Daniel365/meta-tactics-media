@@ -89,7 +89,7 @@
           @click="pasteOpen = !pasteOpen"
         >{{ content.body ? '重新粘贴正文' : '粘贴正文回填' }}</button>
         <div v-if="pasteOpen" class="grid gap-2 rounded-lg border border-white/10 bg-white/5 p-3">
-          <p class="text-[11.5px] leading-relaxed text-white/55">打开原文复制正文后粘贴到这里，段落与图片链接会保留；先预览、确认后再保存。</p>
+          <p class="text-[11.5px] leading-relaxed text-white/55">打开原文复制正文后粘贴到这里，段落与图片链接会保留；先预览、确认保存时图片转存到自有存储（预览不转存，失败保留原链接）。</p>
           <div @paste="onPaste">
             <Textarea
               v-model="pasteText"
@@ -119,7 +119,7 @@
               :disabled="pasteBusy"
               data-manual-paste-save
               @click="savePaste"
-            >{{ pasteBusy === 'save' ? '保存中…' : '确认保存回填' }}</button>
+            >{{ pasteBusy === 'save' ? '保存并转存图片中…' : '确认保存回填' }}</button>
           </div>
         </div>
       </section>
@@ -298,7 +298,10 @@ const savePaste = async () => {
     pasteText.value = '';
     pasteHtml.value = '';
     pastePreview.value = null;
-    enrichNote.value = '正文已手动回填';
+    const t = res?.manual_paste?.image_transfer;
+    enrichNote.value = t
+      ? `正文已手动回填；图片转存 ${t.transferred_count + t.already_stored_count}/${t.total_count} 张${t.kept_external_count ? `，${t.kept_external_count} 张保留原链接` : ''}`
+      : '正文已手动回填';
     emit('loaded', content.value);
   } catch (e: any) {
     pasteError.value = e?.message ?? '保存回填失败';

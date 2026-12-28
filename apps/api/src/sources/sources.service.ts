@@ -10,6 +10,9 @@ import {
   strOrNull, toAsset, toAssets, type ContentForm, type DetailStatus, type PlatformContent,
 } from '../content/platform-content';
 import { resolveMedia, type ResolvedMedia } from '../resources/resolvers';
+import {
+  ImageStoreService, isStoredImageUrl, rewriteImageUrls, type ImageTransferResult,
+} from '../image-store/image-store.service';
 import { TO_GATEWAY } from '../collect/gateway-platform';
 import { quote } from '../common/pricing';
 import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
@@ -80,7 +83,21 @@ export class SourcesService {
     @Optional() private readonly videoIntel?: VideoIntelService,
     /** 风控/用量：采集免费记账 + 限流计数（RiskModule 全局） */
     @Optional() private readonly risk?: RiskService,
+    /** 图片转存自有存储（全局模块）；单测直构时可缺省，缺省则保留外链 */
+    @Optional() private readonly imageStore?: ImageStoreService,
   ) {}
+
+  /** 转存一批图片外链（失败保留外链不抛错）；无转存服务时全保留外链 */
+  private async transferImages(urls: Array<string | null | undefined>): Promise<ImageTransferResult> {
+    if (!this.imageStore) {
+      const unique = [...new Set((urls ?? []).map((u) => String(u ?? '').trim()).filter(Boolean))];
+      return {
+        map: {}, transferred_count: 0, kept_external_count: unique.length,
+        already_stored_count: 0, total_count: unique.length,
+      };
+    }
+    return this.imageStore.transfer(urls);
+  }
 
   /**
    * 网页正文按需补抓的冷却表：source_id → 上次抓取时刻。
@@ -253,8 +270,10 @@ export class SourcesService {
         reasons,
       },
       cover_url: coverSource,
-      cover_source_url: coverSource,
-      cover: workspaceId && hasCover ? `/api/workspaces/${workspaceId}/sources/${r.id}/cover` : '',
+      cover_source_url: String(r.cover_original_url ?? '').trim() || coverSource,
+      cover: isStoredImageUrl(coverSource)
+        ? coverSource
+        : workspaceId && hasCover ? `/api/workspaces/${workspaceId}/sources/${r.id}/cover` : '',
       // gateway 没有旧「稳定上游 id」概念，字段保留给旧前端形状
       upstream_id: '',
       // aweme_id 列存各平台条目 id，只有抖音的才是可播视频 id
@@ -287,7 +306,10 @@ export class SourcesService {
     const imageCount = opts.detail ? imageRows.length : (this.imageCounts.get(String(r.id)) ?? 0);
     const coverSource = String(r.cover_url ?? '').trim();
     const cover = toAsset(coverSource) ?? imageRows[0] ?? null;
-    if (cover && workspaceId && this.coverRef(r).url) {
+    if (cover && isStoredImageUrl(cover.url)) {
+      cover.proxy_url = cover.url;
+      cover.original_url = String(r.cover_original_url ?? '').trim() || cover.original_url || null;
+    } else if (cover && workspaceId && this.coverRef(r).url) {
       cover.proxy_url = `/api/workspaces/${encodeURIComponent(workspaceId)}/sources/${encodeURIComponent(r.id)}/cover`;
     }
     const form = deriveForm({
@@ -362,13 +384,25 @@ export class SourcesService {
   /** 配图资产（代理 + 直链双地址，前端 MediaGallery 三级回退） */
   private imageAssetsOf(sourceId: string, workspaceId = '') {
     try {
-      const rows = this.db.all(
-        'SELECT url, width, height FROM source_images WHERE source_id=? ORDER BY position',
-        sourceId,
-      ) as any[];
+      let rows: any[];
+      try {
+        rows = this.db.all(
+          'SELECT url, width, height, original_url FROM source_images WHERE source_id=? ORDER BY position',
+          sourceId,
+        ) as any[];
+      } catch {
+        rows = this.db.all(
+          'SELECT url, width, height FROM source_images WHERE source_id=? ORDER BY position',
+          sourceId,
+        ) as any[];
+      }
       return rows.map((row, i) => {
-        const asset = toAsset({ url: row.url, width: row.width, height: row.height }, 'parsed');
-        if (asset && workspaceId) {
+        const asset = toAsset(
+          { url: row.url, width: row.width, height: row.height, original_url: row.original_url }, 'parsed',
+        );
+        if (asset && isStoredImageUrl(asset.url)) {
+          asset.proxy_url = asset.url;
+        } else if (asset && workspaceId) {
           asset.proxy_url = `/api/workspaces/${encodeURIComponent(workspaceId)}/library/${encodeURIComponent(sourceId)}/img/${i}`;
         }
         return asset;
@@ -393,7 +427,7 @@ export class SourcesService {
       author_name: content.author.nickname ?? '',
       cover_url: String(r.cover_url ?? ''),
       cover: content.cover?.proxy_url ?? '',
-      cover_source_url: String(r.cover_url ?? ''),
+      cover_source_url: String(r.cover_original_url ?? '').trim() || String(r.cover_url ?? ''),
       fulltext: String(r.fulltext ?? ''),
       has_fulltext: this.hasRealFulltext(r.fulltext),
       image_sources: content.images.map((a) => a.url),
@@ -489,7 +523,7 @@ export class SourcesService {
       if (before.form === 'rich_article' && this.gateway.configured) {
         const contents = await this.fetchArticleContents(workspaceId, [before.url], ctx);
         const c = contents.get(before.url)?.content;
-        if (c) { this.mergeParsedArticle(r, c); merged = true; }
+        if (c) { await this.mergeParsedArticle(r, c); merged = true; }
         else note = contents.get(before.url)?.error ?? '文章解析未返回正文';
       } else if (['douyin', 'xiaohongshu'].includes(before.platform)) {
         // 免费直连优先：分享页 SSR 字段最全（图片数组/头像/直链），不走网关付费链
@@ -553,7 +587,7 @@ export class SourcesService {
    * 权限：detail(id, workspaceId) 限定本工作台素材，跨工作台 404；全局守卫另查成员。
    * 粘贴内容只作数据：净化见 parseManualPaste，原始 HTML 不落库不渲染。
    */
-  manualPaste(workspaceId: string, id: string, body: any = {}) {
+  async manualPaste(workspaceId: string, id: string, body: any = {}) {
     const r = this.detail(id, workspaceId) as any;
     const form = deriveForm({
       form: r.form, kind: r.kind, platform: r.platform,
@@ -579,18 +613,26 @@ export class SourcesService {
       image_count: parsed.image_count,
       body_source: 'manual_paste',
     };
+    // 预览不转存（参考神泉：预览只看净化结果，确认保存才拉图落自有存储）
     if (body?.preview_only === true) return { saved: false, preview };
     // 配图并集：已有图不丢、粘贴图按出现顺序补，顺序即正文顺序
     const existing = this.imageAssetsOf(id, workspaceId);
     const seen = new Set(existing.map((a) => a.url));
-    const union = [...existing, ...parsed.images.filter((a) => !seen.has(a.url))];
-    const coverUrl = String(r.cover_url ?? '').trim() || union[0]?.url || '';
+    const unionRaw = [...existing, ...parsed.images.filter((a) => !seen.has(a.url))];
+    // 确认保存才转存：正文图 + 公众号封面一起拉回自有存储（单篇 50 张/单图 10MB，
+    // 失败保留原外链不阻断保存）；原外链存 original_url / cover_original_url 反查
+    const coverRaw = String(r.cover_url ?? '').trim() || unionRaw[0]?.url || '';
+    const transfer = await this.transferImages([coverRaw, ...unionRaw.map((a) => a.url)]);
+    const blocks = rewriteImageUrls(parsed.blocks, transfer.map);
+    const union = rewriteImageUrls(unionRaw, transfer.map);
+    const coverUrl = transfer.map[coverRaw] ?? coverRaw;
+    const coverOriginal = coverUrl !== coverRaw ? coverRaw : String(r.cover_original_url ?? '').trim() || null;
     this.db.run(
       `UPDATE sources SET fulltext=?, blocks_json=?, form='rich_article', kind='article',
-         body_source='manual_paste', manual_paste_at=?, cover_url=?,
+         body_source='manual_paste', manual_paste_at=?, cover_url=?, cover_original_url=?,
          detail_status=NULL, detail_reason=NULL, detail_next_retry_at=NULL
        WHERE id=? AND workspace_id=?`,
-      parsed.body, JSON.stringify(parsed.blocks), now(), coverUrl, id, workspaceId,
+      parsed.body, JSON.stringify(blocks), now(), coverUrl, coverOriginal, id, workspaceId,
     );
     if (union.length) this.saveImages(union, id);
     this.refreshCompleteness(id);
@@ -601,23 +643,42 @@ export class SourcesService {
         body_source: 'manual_paste',
         paragraph_count: parsed.paragraph_count,
         image_count: parsed.image_count,
+        image_transfer: {
+          transferred_count: transfer.transferred_count,
+          kept_external_count: transfer.kept_external_count,
+          already_stored_count: transfer.already_stored_count,
+          total_count: transfer.total_count,
+        },
       },
     };
   }
 
   /** 网关 parse 结果合并进已有行（公众号 search 指标 + parse 正文按 URL 合并） */
-  private mergeParsedArticle(r: any, c: any) {
+  private async mergeParsedArticle(r: any, c: any, preTransferred?: ImageTransferResult) {
     const preview = toArticlePreview(c, String(r.url ?? ''));
     const fulltext = String(c.markdown ?? '').trim() || String(c.text ?? '').trim();
-    const images = toAssets(c.images, 'parsed');
+    // 公众号封面/配图转存自有存储（mmbiz 外链失效防断图；失败保留外链不阻断合并）
+    const rawImages = toAssets(c.images, 'parsed');
+    const transfer = preTransferred ?? await this.transferImages([
+      preview.cover_url, ...rawImages.map((a) => a.url),
+    ]);
+    if (preview.cover_url && transfer.map[preview.cover_url]) {
+      preview.cover_original_url = preview.cover_url;
+      preview.cover_url = transfer.map[preview.cover_url];
+    }
+    const images = rewriteImageUrls(rawImages, transfer.map);
     const patch: string[] = [];
     const args: any[] = [];
     const set = (col: string, val: any) => { patch.push(`${col}=?`); args.push(val); };
     if (!isRealTranscript(String(r.fulltext ?? '')) && fulltext) set('fulltext', fulltext);
     if (!String(r.digest ?? '').trim() && strOrNull(c.summary ?? c.digest)) set('digest', strOrNull(c.summary ?? c.digest));
-    if (!String(r.cover_url ?? '').trim() && preview.cover_url) set('cover_url', preview.cover_url);
+    if (!String(r.cover_url ?? '').trim() && preview.cover_url) {
+      set('cover_url', preview.cover_url);
+      if (preview.cover_original_url) set('cover_original_url', preview.cover_original_url);
+    }
     if (images.length && !this.imagesOf(r.id).length) this.saveImages(images, r.id);
-    const blocks = Array.isArray(c.blocks) && c.blocks.length ? c.blocks : blocksFromText(fulltext, images);
+    const rawBlocks = Array.isArray(c.blocks) && c.blocks.length ? c.blocks : blocksFromText(fulltext, images);
+    const blocks = rawBlocks ? rewriteImageUrls(rawBlocks, transfer.map) : rawBlocks;
     if (blocks?.length && !String(r.blocks_json ?? '').trim()) set('blocks_json', JSON.stringify(blocks));
     if (!String(r.author ?? '').trim() || r.author === '本人导入') {
       const name = preview.publisher || preview.author;
@@ -804,6 +865,8 @@ export class SourcesService {
 
   private coverRef(row: any): { url?: string } {
     const raw = String(row?.cover_url ?? '').trim();
+    // 已转存自有存储：直链就是稳定地址，不再走外链代理
+    if (isStoredImageUrl(raw)) return { url: raw };
     // 直链（douyinpic 等）直接用；小红书 heif 浏览器解不了，换 webp 同图
     if (/^https?:\/\//.test(raw) && !/\/video-intel\/cover\//.test(raw)) {
       return { url: /xhscdn/i.test(raw) ? raw.replace('format/heif', 'format/webp') : raw };
@@ -877,6 +940,12 @@ export class SourcesService {
 
   /** 按原始地址拉图并落盘缓存（配图与封面共用同一套缓存目录与嗅探） */
   private async imageByUrl(url: string) {
+    // 已转存：直接读自有存储文件，不再打外链
+    if (isStoredImageUrl(url)) {
+      const hit = this.imageStore?.resolveStored(path.basename(url));
+      if (!hit) throw new NotFoundException('转存图片不存在');
+      return { buffer: fs.readFileSync(hit.file), type: hit.content_type };
+    }
     const key = `img-${createHash('sha1').update(url).digest('hex')}`;
     const cached = this.coverCache.get(key);
     if (cached) return cached;
@@ -914,6 +983,7 @@ export class SourcesService {
   private async coverForRow(row: any) {
     const ref = this.coverRef(row);
     if (!ref.url) throw new NotFoundException('该素材暂无可用封面');
+    if (isStoredImageUrl(ref.url)) return this.imageByUrl(ref.url);
     const key = `cover-${createHash('sha1').update(ref.url).digest('hex')}`;
 
     const cached = this.coverCache.get(key);
@@ -1106,6 +1176,12 @@ export class SourcesService {
       Array.isArray(body.blocks) && body.blocks.length ? JSON.stringify(body.blocks) : null,
       JSON.stringify(completeness),
     );
+    // 封面已转存时原外链单独留痕（老库列由迁移补，写失败不阻断入库）
+    if (strOrNull(body.cover_original_url)) {
+      try {
+        this.db.run('UPDATE sources SET cover_original_url=? WHERE id=?', strOrNull(body.cover_original_url), id);
+      } catch { /* 列未就绪时跳过 */ }
+    }
     // 配图单独成表：一条长文可能十几张图，塞进 sources 的列既撑爆行也不好查
     if (images.length) this.saveImages(images, id);
     return this.detail(id, workspaceId);
@@ -1119,10 +1195,18 @@ export class SourcesService {
     try {
       this.db.run('DELETE FROM source_images WHERE source_id=?', sourceId);
       keep.forEach((asset, i) => {
-        this.db.run(
-          'INSERT INTO source_images (id,source_id,url,position,created_at,width,height) VALUES (?,?,?,?,?,?,?)',
-          uid(), sourceId, asset.url, i, now(), asset.width, asset.height,
-        );
+        try {
+          this.db.run(
+            'INSERT INTO source_images (id,source_id,url,position,created_at,width,height,original_url) VALUES (?,?,?,?,?,?,?,?)',
+            uid(), sourceId, asset.url, i, now(), asset.width, asset.height, asset.original_url ?? null,
+          );
+        } catch {
+          // 老库 original_url 列未迁移时回落旧列集，不丢图
+          this.db.run(
+            'INSERT INTO source_images (id,source_id,url,position,created_at,width,height) VALUES (?,?,?,?,?,?,?)',
+            uid(), sourceId, asset.url, i, now(), asset.width, asset.height,
+          );
+        }
       });
     } catch (e) {
       this.logger.warn(`配图落库失败(${sourceId}): ${(e as Error).message}`);
@@ -1164,22 +1248,33 @@ export class SourcesService {
     if (!isRealTranscript(existing) && art.fulltext) {
       try { this.db.run('UPDATE sources SET fulltext=? WHERE id=?', art.fulltext, sourceId); } catch { /* 只读库降级 */ }
     }
+    // 补抓到的封面/配图转存自有存储，失败保留外链
+    const transfer = await this.transferImages([art.cover_url, ...art.images]);
+    const artImages = art.images.map((u: string) => ({
+      url: transfer.map[u] ?? u,
+      original_url: transfer.map[u] && transfer.map[u] !== u ? u : null,
+    }));
+    const artCover = art.cover_url ? (transfer.map[art.cover_url] ?? art.cover_url) : art.cover_url;
+    const artCoverOriginal = art.cover_url && artCover !== art.cover_url ? art.cover_url : null;
     // 配图同理：已有就不覆盖（导入时抓的与这里抓到的是同一批）
-    if (!images.length && art.images.length) this.saveImages(art.images, sourceId);
+    if (!images.length && artImages.length) this.saveImages(artImages, sourceId);
     // 标题/作者/封面也从原站补齐：导入时可能只拿到「导入作品 xxx」
     try {
       const patch: string[] = [];
       const args: any[] = [];
       if (!String(row.title ?? '').trim() || /^导入作品 /.test(String(row.title))) { patch.push('title=?'); args.push(art.title); }
       if (!String(row.author ?? '').trim() || row.author === '本人导入') { patch.push('author=?'); args.push(art.author); }
-      if (!String(row.cover_url ?? '').trim() && art.cover_url) { patch.push('cover_url=?'); args.push(art.cover_url); }
+      if (!String(row.cover_url ?? '').trim() && artCover) {
+        patch.push('cover_url=?'); args.push(artCover);
+        if (artCoverOriginal) { patch.push('cover_original_url=?'); args.push(artCoverOriginal); }
+      }
       if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, sourceId);
     } catch { /* 补字段失败不影响正文 */ }
 
     this.refreshCompleteness(sourceId);
     return {
       fulltext,
-      images: images.length ? images : art.images,
+      images: images.length ? images : artImages.map((a) => a.url),
       text_source: art.text_source,
       reason: art.reason,
     };
@@ -1416,7 +1511,7 @@ export class SourcesService {
   }
 
   /** 入库共用段：同步保存（服务端重解析）与 async 保存（按 job 结果）同一套防重复/补齐逻辑 */
-  private saveArticleRows(
+  private async saveArticleRows(
     workspaceId: string,
     rows: { input: string; url: string; reason?: string }[],
     contents: Map<string, { content?: any; error?: string }>,
@@ -1444,17 +1539,29 @@ export class SourcesService {
       const canonical = preview.canonical_url || row.url;
       const existing = this.findSourceByArticleUrl(workspaceId, [canonical, preview.source_url, row.url]);
       const fulltext = String(c.markdown ?? '').trim() || String(c.text ?? '').trim();
-      const images = toAssets(c.images, 'parsed');
+      // 入库即转存封面/配图（预览阶段不转存，保存才拉图；失败保留外链）
+      const rawImages = toAssets(c.images, 'parsed');
+      const transfer = await this.transferImages([
+        preview.cover_url, ...rawImages.map((a) => a.url),
+      ]);
+      if (preview.cover_url && transfer.map[preview.cover_url]) {
+        preview.cover_original_url = preview.cover_url;
+        preview.cover_url = transfer.map[preview.cover_url];
+      }
+      const images = rewriteImageUrls(rawImages, transfer.map);
       if (existing) {
         duplicates++;
         const patch: string[] = ['saved=1'];
         const args: any[] = [];
         if (!isRealTranscript(String(existing.fulltext ?? '')) && fulltext) { patch.push('fulltext=?'); args.push(fulltext); }
         if ((!String(existing.title ?? '').trim() || /^导入作品 /.test(String(existing.title))) && preview.title) { patch.push('title=?'); args.push(preview.title); }
-        if (!String(existing.cover_url ?? '').trim() && preview.cover_url) { patch.push('cover_url=?'); args.push(preview.cover_url); }
+        if (!String(existing.cover_url ?? '').trim() && preview.cover_url) {
+          patch.push('cover_url=?'); args.push(preview.cover_url);
+          if (preview.cover_original_url) { patch.push('cover_original_url=?'); args.push(preview.cover_original_url); }
+        }
         if (existing.platform === 'other' && preview.platform !== 'other') { patch.push('platform=?'); args.push(preview.platform); }
         this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=? AND workspace_id=?`, ...args, existing.id, workspaceId);
-        this.mergeParsedArticle({ ...existing, url: canonical }, c);
+        await this.mergeParsedArticle({ ...existing, url: canonical }, c, transfer);
         this.refreshCompleteness(existing.id);
         results.push({ input: row.input, url: row.url, status: 'duplicate', id: existing.id, title: preview.title, preview });
         continue;
@@ -1476,9 +1583,13 @@ export class SourcesService {
         published_at: preview.published_at ?? now(),
         fulltext,
         digest: strOrNull(c.summary ?? c.digest),
-        blocks: Array.isArray(c.blocks) && c.blocks.length ? c.blocks : blocksFromText(fulltext, images),
+        blocks: rewriteImageUrls(
+          Array.isArray(c.blocks) && c.blocks.length ? c.blocks : blocksFromText(fulltext, images),
+          transfer.map,
+        ),
         saved: 1,
         cover_url: preview.cover_url,
+        cover_original_url: preview.cover_original_url ?? null,
         images,
       });
       saved++;

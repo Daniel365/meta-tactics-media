@@ -143,7 +143,7 @@
               >{{ c.label }} {{ c.value }}<template v-if="c.max"> / {{ c.max }}</template>{{ c.over ? ' · 超限' : '' }}</span>
             </div>
             <p v-if="payload.source_ref?.inherited_count" class="text-[12px] text-muted" data-inherited-note>
-              已继承原作图片 {{ payload.source_ref.inherited_count }} 张（封面/配图来自原作，不重复扣生图费；发布前请确认有权使用）
+              已继承原作图片 {{ payload.source_ref.inherited_count }} 张（封面/配图来自原作，不重复扣生图费<span v-if="payload.source_ref.image_transfer">；已转存自有存储 {{ payload.source_ref.image_transfer.transferred_count + payload.source_ref.image_transfer.already_stored_count }} 张<span v-if="payload.source_ref.image_transfer.kept_external_count">，{{ payload.source_ref.image_transfer.kept_external_count }} 张保留原链接</span></span>；发布前请确认有权使用）
             </p>
             <CardEditor
               v-if="form === 'card_note'"

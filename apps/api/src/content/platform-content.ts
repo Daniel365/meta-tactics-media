@@ -10,6 +10,8 @@ export type ContentForm = 'card_note' | 'rich_article' | 'short_video' | 'hotspo
 
 export interface MediaAsset {
   url: string;
+  /** 转存前的原外链（url 已是 /api/images/ 自有地址时保留来源反查）；未转存为 null/缺失 */
+  original_url?: string | null;
   /** 本地代理地址（详情接口填充）；前端 CoverImage 先代理、失败退 url 直链 */
   proxy_url?: string | null;
   width: number | null;
@@ -148,12 +150,14 @@ export const webpIfXhs = (url: string): string =>
 export function toAsset(raw: any, source: MediaAsset['source'] = 'platform'): MediaAsset | null {
   if (!raw) return null;
   const url = typeof raw === 'string' ? raw.trim() : String(raw.url ?? raw.cover_url ?? raw.src ?? '').trim();
-  if (!/^https?:\/\//i.test(url)) return null;
+  // 外链与已转存的自有地址（/api/images/<sha256>.<ext>）都收，其余形状丢弃
+  if (!/^https?:\/\//i.test(url) && !/^\/api\/images\/[a-f0-9]{64}\.(jpg|png|webp|gif|avif)$/.test(url)) return null;
   const width = posOrNull(raw?.width);
   const height = posOrNull(raw?.height);
   const ratio = strOrNull(raw?.ratio) ?? (width && height ? `${width}:${height}` : null);
   return {
     url: webpIfXhs(url),
+    original_url: strOrNull(raw?.original_url),
     width,
     height,
     ratio,
@@ -171,7 +175,7 @@ export function toAssets(list: any, source: MediaAsset['source'] = 'platform'): 
     if (!a || seen.has(a.url)) continue;
     seen.add(a.url);
     out.push(a);
-    if (out.length >= 40) break;
+    if (out.length >= 50) break; // 单篇图片上限 50（与转存口径一致）
   }
   return out;
 }

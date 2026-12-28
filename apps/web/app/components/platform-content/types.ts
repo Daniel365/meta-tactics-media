@@ -10,6 +10,8 @@ export type ContentForm = 'card_note' | 'rich_article' | 'short_video' | 'hotspo
 
 export interface MediaAsset {
   url: string;
+  /** 转存前的原外链（url 为 /api/images/ 自有地址时保留） */
+  original_url?: string | null;
   proxy_url?: string | null;
   width: number | null;
   height: number | null;
@@ -106,7 +108,8 @@ export const toAsset = (raw: any): MediaAsset | null => {
   if (!url && !raw.proxy_url) return null;
   return {
     url,
-    proxy_url: str(raw.proxy_url),
+    original_url: str(raw.original_url),
+    proxy_url: str(raw.proxy_url) ?? (url.startsWith('/api/images/') ? url : null), 
     width: pos(raw.width),
     height: pos(raw.height),
     ratio: str(raw.ratio),

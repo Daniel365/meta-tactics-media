@@ -509,7 +509,8 @@ CREATE TABLE IF NOT EXISTS source_images (
   position INTEGER DEFAULT 0,
   created_at TEXT,
   width INTEGER,
-  height INTEGER
+  height INTEGER,
+  original_url TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_source_images_source ON source_images(source_id, position);
@@ -1382,7 +1383,8 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         form: 'TEXT', digest: 'TEXT', author_id: 'TEXT', author_avatar_url: 'TEXT',
         author_verified: 'INTEGER', reads: 'INTEGER', watch: 'INTEGER', video_url: 'TEXT',
         topics_json: 'TEXT', blocks_json: 'TEXT', completeness_json: 'TEXT',
-        body_source: 'TEXT', manual_paste_at: 'TEXT',
+        body_source: 'TEXT', manual_paste_at: 'TEXT', cover_original_url: 'TEXT',
+        // 图片转存：cover_url 转成 /api/images/ 自有地址时，原外链存 cover_original_url
         detail_status: 'TEXT', detail_reason: 'TEXT', detail_attempts: 'INTEGER',
         detail_last_attempt_at: 'TEXT', detail_next_retry_at: 'TEXT',
       };
@@ -1397,6 +1399,9 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         if (imgCols.length && !imgCols.includes(col)) {
           this.db.exec(`ALTER TABLE source_images ADD COLUMN ${col} INTEGER`);
         }
+      }
+      if (imgCols.length && !imgCols.includes('original_url')) {
+        this.db.exec('ALTER TABLE source_images ADD COLUMN original_url TEXT');
       }
       const rows = this.db.prepare(
         `SELECT s.id, s.platform, s.kind, s.form, s.cover_url, s.fulltext, s.digest, s.duration, s.aweme_id,

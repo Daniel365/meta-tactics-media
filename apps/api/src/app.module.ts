@@ -3,6 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { WorkspaceGuard } from './common/workspace.guard';
 import { StorageModule } from './storage/storage.module';
 import { ContentModule } from './content/content.module';
+import { ImageStoreModule } from './image-store/image-store.module';
 import { PipelineModule } from './pipeline/pipeline.module';
 import { ModelsModule } from './models/models.module';
 import { TtsModule } from './tts/tts.module';
@@ -56,6 +57,8 @@ import { UserAssetsModule } from './user-assets/user-assets.module';
     // 风控处罚接收：全局，sources 采集守卫/用量与后台告警页共用
     RiskModule,
     ContentModule,
+    // 图片转存自有存储（全局）：回填/公众号/继承共用，/api/images 直链
+    ImageStoreModule,
     PipelineModule,
     ModelsModule,
     TtsModule,

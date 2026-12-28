@@ -33,6 +33,7 @@ export type StorageCategory =
   | 'publish'
   | 'digital-human'
   | 'resources'
+  | 'images'
   | 'intake-uploads'
   | 'database'
   | 'other';
@@ -42,6 +43,7 @@ const CATEGORY_LABELS: Record<StorageCategory, string> = {
   publish: '封面与图卡',
   'digital-human': '数字人形象图',
   resources: '资源下载原片',
+  images: '转存图片（自有存储）',
   'intake-uploads': '上传转写临时文件',
   database: '数据库',
   other: '其他文件',
@@ -260,6 +262,10 @@ export class StorageGovernanceService {
         workspaceId: resourceWs.get(parts[parts.length - 1]) ?? null,
         inWorkDir: false,
       };
+    }
+    if (head === 'images') {
+      // 转存图片按内容哈希平铺、跨工作台共用，不归属单个工作台，永不进清理候选
+      return { category: 'images', workspaceId: null, inWorkDir: false };
     }
     if (head === 'intake-uploads') {
       return { category: 'intake-uploads', workspaceId: null, inWorkDir: false };

@@ -1,4 +1,7 @@
-import { BadRequestException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  ImageStoreService, isStoredImageUrl, type ImageTransferResult,
+} from '../image-store/image-store.service';
 import { StorageService } from '../storage/storage.service';
 import { ContentRepository } from '../content/content.repository';
 import { AiService } from '../common/ai.service';
@@ -191,9 +194,17 @@ export interface InheritedAssets {
   url: string | null;
   author: string | null;
   cover_url: string | null;
-  images: Array<{ url: string; width: number | null; height: number | null; position_ratio: number | null }>;
+  cover_original_url?: string | null;
+  images: Array<{
+    url: string; original_url?: string | null;
+    width: number | null; height: number | null; position_ratio: number | null;
+  }>;
   topics: string[];
 }
+
+/** 可继承的图片地址：外链或已转存的自有地址 */
+export const isInheritableImageUrl = (url: unknown): boolean =>
+  /^https?:\/\//i.test(String(url ?? '').trim()) || isStoredImageUrl(url);
 
 /** 图卡继承序列：封面打头 + 图片数组去重保序 */
 export function inheritedCardSequence(a: InheritedAssets | null): string[] {
@@ -201,7 +212,7 @@ export function inheritedCardSequence(a: InheritedAssets | null): string[] {
   const seen = new Set<string>(); const out: string[] = [];
   for (const u of [a.cover_url, ...a.images.map((i) => i.url)]) {
     const url = String(u ?? '').trim();
-    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    if (!isInheritableImageUrl(url) || seen.has(url)) continue;
     seen.add(url); out.push(url);
   }
   return out;
@@ -210,12 +221,18 @@ export function inheritedCardSequence(a: InheritedAssets | null): string[] {
 /** 图卡逐卡继承原图：有原图的卡 status=ready 且标 inherited，缺的留 planned 走本地排版/生图 */
 export function applyInheritedCardImages(cards: any[], a: InheritedAssets | null): { cards: any[]; inherited_count: number } {
   const seq = inheritedCardSequence(a);
+  const originalByUrl = new Map<string, string | null>();
+  if (a?.cover_url) originalByUrl.set(a.cover_url, a.cover_original_url ?? null);
+  for (const img of a?.images ?? []) originalByUrl.set(img.url, img.original_url ?? null);
   let inherited = 0;
   const out = (cards ?? []).map((c: any, i: number) => {
     const url = seq[i];
     if (!url) return { ...c, image_url: c.image_url ?? '', image_source: c.image_source ?? 'planned', status: c.status ?? 'planned' };
     inherited += 1;
-    return { ...c, image_url: url, image_source: 'inherited', status: 'ready' };
+    return {
+      ...c, image_url: url, original_url: originalByUrl.get(url) ?? null,
+      image_source: 'inherited', status: 'ready',
+    };
   });
   return { cards: out, inherited_count: inherited };
 }
@@ -227,7 +244,7 @@ export function applyInheritedCardImages(cards: any[], a: InheritedAssets | null
 export function insertInheritedArticleImages(
   blocks: any[], a: InheritedAssets | null, limit: number,
 ): { blocks: any[]; inherited_count: number } {
-  const imgs = (a?.images ?? []).filter((i) => /^https?:\/\//i.test(i.url)).slice(0, Math.max(0, limit));
+  const imgs = (a?.images ?? []).filter((i) => isInheritableImageUrl(i.url)).slice(0, Math.max(0, limit));
   if (!imgs.length) return { blocks, inherited_count: 0 };
   const out = [...blocks];
   // 从后往前插，前面的下标不被顶偏
@@ -239,7 +256,7 @@ export function insertInheritedArticleImages(
   }).sort((x, y) => y.pos - x.pos);
   for (const { img, pos } of planned) {
     out.splice(pos, 0, {
-      type: 'image', image_url: img.url, caption: '',
+      type: 'image', image_url: img.url, original_url: img.original_url ?? null, caption: '',
       source: 'original', image_source: 'inherited', prompt: '', status: 'ready',
       width: img.width, height: img.height,
     });
@@ -247,8 +264,12 @@ export function insertInheritedArticleImages(
   return { blocks: out, inherited_count: imgs.length };
 }
 
-/** 产物 source_ref：来源明示 + 继承计数，字段全下划线、缺失 null */
-export function sourceRefOf(a: InheritedAssets | null, inheritedCount: number): any {
+/** 产物 source_ref：来源明示 + 继承/转存计数，字段全下划线、缺失 null */
+export function sourceRefOf(
+  a: InheritedAssets | null,
+  inheritedCount: number,
+  transfer?: ImageTransferResult | null,
+): any {
   if (!a) return null;
   return {
     source_id: a.source_id,
@@ -257,8 +278,16 @@ export function sourceRefOf(a: InheritedAssets | null, inheritedCount: number): 
     url: a.url,
     author: a.author,
     cover_url: a.cover_url,
+    cover_original_url: a.cover_original_url ?? null,
     image_count: a.images.length,
     inherited_count: inheritedCount,
+    // 继承图转存自有存储的真实计数（后端统计，不信前端；转存不扣积分）
+    image_transfer: transfer ? {
+      transferred_count: transfer.transferred_count,
+      kept_external_count: transfer.kept_external_count,
+      already_stored_count: transfer.already_stored_count,
+      total_count: transfer.total_count,
+    } : null,
     topics: a.topics,
   };
 }
@@ -273,7 +302,35 @@ export class RepurposeService {
     private readonly jobs: JobsService,
     private readonly workspaces: WorkspacesService,
     private readonly registry: ModelRegistry,
+    /** 继承图转存自有存储（全局模块）；缺省时保留外链 */
+    @Optional() private readonly imageStore?: ImageStoreService,
   ) {}
+
+  /**
+   * 继承封面/配图转存自有存储：生成任务内执行（报价阶段不转存），
+   * 失败保留原外链不阻断生成，转存不扣积分（继承行仍 0 积分）。
+   */
+  private async transferInherited(
+    a: InheritedAssets | null,
+  ): Promise<{ assets: InheritedAssets | null; transfer: ImageTransferResult | null }> {
+    if (!a || !this.imageStore) return { assets: a, transfer: null };
+    const transfer = await this.imageStore.transfer([
+      a.cover_url, ...a.images.map((i) => i.url),
+    ]);
+    const mapUrl = (url: string | null) => (url ? (transfer.map[url] ?? url) : url);
+    const assets: InheritedAssets = {
+      ...a,
+      cover_url: mapUrl(a.cover_url),
+      cover_original_url: a.cover_url && mapUrl(a.cover_url) !== a.cover_url
+        ? a.cover_url : (a.cover_original_url ?? null),
+      images: a.images.map((i) => ({
+        ...i,
+        url: mapUrl(i.url) as string,
+        original_url: mapUrl(i.url) !== i.url ? i.url : (i.original_url ?? null),
+      })),
+    };
+    return { assets, transfer };
+  }
 
   // ---------------------------------------------------------------------------
   // 平台适配器
@@ -569,9 +626,16 @@ export class RepurposeService {
       'SELECT * FROM sources WHERE id = ? AND workspace_id = ?', sourceId, workspaceId,
     ) as any;
     if (!src) return null;
-    const rows = this.db.all(
-      'SELECT url, width, height FROM source_images WHERE source_id=? ORDER BY position', sourceId,
-    ) as any[];
+    let rows: any[];
+    try {
+      rows = this.db.all(
+        'SELECT url, width, height, original_url FROM source_images WHERE source_id=? ORDER BY position', sourceId,
+      ) as any[];
+    } catch {
+      rows = this.db.all(
+        'SELECT url, width, height FROM source_images WHERE source_id=? ORDER BY position', sourceId,
+      ) as any[];
+    }
     const blocks = parseJson<any[]>(src.blocks_json, []);
     const ratioByUrl = new Map<string, number>();
     if (Array.isArray(blocks) && blocks.length > 1) {
@@ -580,13 +644,20 @@ export class RepurposeService {
         if (b?.type === 'image' && u) ratioByUrl.set(u, i / (blocks.length - 1));
       });
     }
-    let images = toAssets(rows.map((r) => ({ url: r.url, width: r.width, height: r.height })), 'platform')
-      .map((a) => ({ url: a.url, width: a.width, height: a.height, position_ratio: ratioByUrl.get(a.url) ?? null }));
+    let images = toAssets(
+      rows.map((r) => ({ url: r.url, width: r.width, height: r.height, original_url: r.original_url })), 'platform',
+    ).map((a) => ({
+      url: a.url, original_url: a.original_url ?? null,
+      width: a.width, height: a.height, position_ratio: ratioByUrl.get(a.url) ?? null,
+    }));
     if (!images.length && Array.isArray(blocks)) {
       images = blocks.filter((b: any) => b?.type === 'image')
         .map((b: any) => String(b?.asset?.url ?? b?.image_url ?? '').trim())
-        .filter((u: string) => /^https?:\/\//i.test(u))
-        .map((u: string) => ({ url: u, width: null, height: null, position_ratio: ratioByUrl.get(u) ?? null }));
+        .filter((u: string) => isInheritableImageUrl(u))
+        .map((u: string) => ({
+          url: u, original_url: null, width: null, height: null,
+          position_ratio: ratioByUrl.get(u) ?? null,
+        }));
     }
     const cover = String(src.cover_url ?? '').trim();
     return {
@@ -595,7 +666,8 @@ export class RepurposeService {
       form: String(src.form ?? ''),
       url: String(src.url ?? '').trim() || null,
       author: String(src.author ?? '').trim() || null,
-      cover_url: /^https?:\/\//i.test(cover) ? cover : (images[0]?.url ?? null),
+      cover_url: isInheritableImageUrl(cover) ? cover : (images[0]?.url ?? null),
+      cover_original_url: String(src.cover_original_url ?? '').trim() || null,
       images,
       topics: parseJson<string[]>(src.topics_json, []),
     };
@@ -824,6 +896,9 @@ export class RepurposeService {
       payload: { form, platform, contentId, sourceId, outputId: outId, cards, images, style },
       run: async () => {
         try {
+          // 继承封面/配图转存自有存储（报价不转存、转存不扣费、失败保留外链）
+          const { assets: inheritedStored, transfer: inheritedTransfer } =
+            await this.transferInherited(inherited);
           let payload: any;
           if (form === 'card_note') {
             const out = await this.ai.repurposeCards(content.title, content.body, {
@@ -841,13 +916,13 @@ export class RepurposeService {
               image_source: 'planned',
               status: 'planned',
             }));
-            const applied = applyInheritedCardImages(mapped, inherited);
+            const applied = applyInheritedCardImages(mapped, inheritedStored);
             payload = {
               title: out.title || content.title,
               caption: out.caption,
-              tags: out.tags?.length ? out.tags : (inherited?.topics ?? []),
+              tags: out.tags?.length ? out.tags : (inheritedStored?.topics ?? []),
               cards: applied.cards,
-              source_ref: sourceRefOf(inherited, applied.inherited_count),
+              source_ref: sourceRefOf(inheritedStored, applied.inherited_count, inheritedTransfer),
             };
           } else {
             const md = await this.ai.rewriteArticle(content.title, content.body, {
@@ -860,7 +935,7 @@ export class RepurposeService {
             const title = mdTitle(meta.body, content.title);
             const digest = meta.digest.length >= 20 ? meta.digest.slice(0, 120) : digestFromBlocks(blocks, title);
             // P2：原作配图按原位置继承，剩余张数才走 planned（本地排版/洗图）
-            const applied = insertInheritedArticleImages(blocks, inherited, images);
+            const applied = insertInheritedArticleImages(blocks, inheritedStored, images); 
             blocks = insertPlannedImages(
               applied.blocks,
               Math.max(0, images - applied.inherited_count),
@@ -871,13 +946,14 @@ export class RepurposeService {
               digest,
               html: '',
               cover: {
-                image_url: inherited?.cover_url ?? '',
-                source: inherited?.cover_url ? 'inherited' : '',
+                image_url: inheritedStored?.cover_url ?? '',
+                original_url: inheritedStored?.cover_original_url ?? null,
+                source: inheritedStored?.cover_url ? 'inherited' : '',
                 prompt: meta.cover_prompt || coverPromptFallback(title, digest, platformLabel(platform)),
                 ratio: this.adapterFor(platform)?.constraints.cover_ratio ?? '2.35:1',
               },
               blocks,
-              source_ref: sourceRefOf(inherited, applied.inherited_count),
+              source_ref: sourceRefOf(inheritedStored, applied.inherited_count, inheritedTransfer),
             };
           }
           // 执行期间被取消：cancel 已退分，产物不能再落 ready（否则退分后白拿产物）；记录页以 failed+已取消明示
@@ -1092,7 +1168,7 @@ export class RepurposeService {
       const cardLayout = layout || c.layout || 'top_title';
       const cardPalette = palette || c.palette || '';
       // 继承的原图不被本地排版覆盖（P2：原图优先，缺失才渲染）
-      if (['inherited', 'original'].includes(c.image_source) && /^https?:\/\//i.test(String(c.image_url ?? ''))) {
+      if (['inherited', 'original'].includes(c.image_source) && isInheritableImageUrl(c.image_url)) {
         keptInherited += 1;
         return { ...c, style, layout: cardLayout, palette: cardPalette, status: 'ready' };
       }

@@ -192,6 +192,8 @@ export interface ArticlePreview {
   word_count: number | null;
   excerpt: string;
   cover_url: string;
+  /** 封面转存前的原外链（入库转存时填充，预览阶段为空） */
+  cover_original_url?: string;
   canonical_url: string;
   source_url: string;
   image_count: number;
