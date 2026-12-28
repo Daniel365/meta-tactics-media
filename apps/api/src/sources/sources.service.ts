@@ -421,16 +421,17 @@ export class SourcesService {
     }
     this.enrichAt.set(id, Date.now());
     let note = '';
+    let merged = false;
     try {
       if (before.form === 'rich_article' && this.gateway.configured) {
         const contents = await this.fetchArticleContents(workspaceId, [before.url], ctx);
         const c = contents.get(before.url)?.content;
-        if (c) this.mergeParsedArticle(r, c);
+        if (c) { this.mergeParsedArticle(r, c); merged = true; }
         else note = contents.get(before.url)?.error ?? '文章解析未返回正文';
       } else if (this.gateway.configured && ['xiaohongshu', 'douyin', 'wechat_channels', 'shipinhao'].includes(before.platform)) {
         const res = await this.gateway.url(before.url, { workspaceId, userId: ctx.userId });
         const v = toVideoItems(res.items ?? [], 'url')[0];
-        if (v) this.mergeVideoItem(r, v);
+        if (v) { this.mergeVideoItem(r, v); merged = true; }
         else note = '详情补采未返回该作品';
       } else {
         const got = await this.enrichWebArticle(id);
@@ -441,7 +442,14 @@ export class SourcesService {
       this.logger.warn(`enrichDetail(${id}): ${note}`);
     }
     this.refreshCompleteness(id);
-    return { ...this.detailUnified(workspaceId, id), enriched: !note, enrich_note: note };
+    const detail = this.detailUnified(workspaceId, id);
+    if (merged && !note) {
+      // 合并成功但上游仍缺字段时明示缺什么，不假装完整（小红书详情不给图片数组/头像实测）
+      const missing = (detail.completeness?.missing ?? []).filter((m: string) => m !== 'author_avatar');
+      const labels: Record<string, string> = { images: '图片数组', video: '视频直链', body: '正文', cover: '封面' };
+      if (missing.length) note = `已合并可得字段；上游详情未提供${missing.map((m: string) => labels[m] ?? m).join('、')}`;
+    }
+    return { ...detail, enriched: merged || !note, enrich_note: note };
   }
 
   /** 网关 parse 结果合并进已有行（公众号 search 指标 + parse 正文按 URL 合并） */
@@ -482,8 +490,16 @@ export class SourcesService {
     keepNum('comments', v.stats?.comments, r.comments);
     keepNum('collects', v.stats?.collects, r.collects);
     keepNum('shares', v.stats?.shares, r.shares);
-    if (posOrNull(v.stats?.plays)) set('plays', posOrNull(v.stats?.plays));
-    if (numOrNull(v.stats?.reads)) set('reads', numOrNull(v.stats?.reads));
+    const isArticle = r.form === 'rich_article' || ['wechat', 'wechat_mp', 'gongzhonghao'].includes(String(r.platform ?? ''));
+    if (isArticle) {
+      // 文章阅读量只进 reads：旧 plays 里的阅读量一并迁移并清掉 plays
+      const reads = posOrNull(v.stats?.reads) ?? posOrNull(v.stats?.plays) ?? posOrNull(r.plays);
+      if (reads) set('reads', reads);
+      if (r.plays != null) set('plays', null);
+    } else {
+      if (posOrNull(v.stats?.plays)) set('plays', posOrNull(v.stats?.plays));
+      if (posOrNull(v.stats?.reads)) set('reads', posOrNull(v.stats?.reads));
+    }
     if (v.stats?.watch != null) set('watch', v.stats.watch);
     if (posOrNull(v.author?.follower_count)) set('fans', posOrNull(v.author?.follower_count));
     if (v.cover_url && !String(r.cover_url ?? '').trim()) set('cover_url', v.cover_url);
@@ -493,7 +509,10 @@ export class SourcesService {
     if (v.video_url && !String(r.video_url ?? '').trim()) set('video_url', v.video_url);
     if (v.body && !isRealTranscript(String(r.fulltext ?? ''))) set('fulltext', v.body);
     if (v.digest && !String(r.digest ?? '').trim()) set('digest', v.digest);
-    if (v.form) { set('form', v.form); set('kind', kindOfForm(v.form as ContentForm)); }
+    // 形态不无证据翻转：详情说 short_video 却没给直链（小红书 RedFox 详情实测），
+    // 不把图文卡翻成缺视频的视频卡；有直链或原本就是视频才接受。
+    const formEvidence = v.form !== 'short_video' || Boolean(v.video_url) || r.form === 'short_video';
+    if (v.form && formEvidence) { set('form', v.form); set('kind', kindOfForm(v.form as ContentForm)); }
     if (v.hashtags?.length && !String(r.topics_json ?? '').trim()) set('topics_json', JSON.stringify(v.hashtags));
     if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, r.id);
     const images = toAssets(v.images);
@@ -513,7 +532,7 @@ export class SourcesService {
   }
 
   /**
-   * 存量后台分批补采：列表打开时触发，每工作台 30 分钟至多一批、每批 3 条、串行限速。
+   * 存量后台分批补采：列表打开时触发，每工作台 30 分钟至多一批、每批 10 条、串行限速，缺封面优先。
    * 点开详情另有即时补采（enrichDetail），两条路共用冷却表，不重复打上游。
    */
   private readonly bgEnrichAt = new Map<string, number>();
@@ -529,7 +548,7 @@ export class SourcesService {
       const rows = this.db.all(
         `SELECT id FROM sources WHERE workspace_id=? AND url LIKE 'http%'
            AND (completeness_json IS NULL OR completeness_json NOT LIKE '%"full"%')
-         ORDER BY created_at DESC LIMIT 3`,
+         ORDER BY (cover_url IS NULL OR cover_url='') DESC, created_at DESC LIMIT 10`,
         workspaceId,
       ) as any[];
       for (const row of rows) {
@@ -907,8 +926,8 @@ export class SourcesService {
       numOrNull(body.comments ?? body.stats?.comments),
       numOrNull(body.collects ?? body.stats?.collects),
       numOrNull(body.shares ?? body.stats?.shares),
-      posOrNull(body.plays ?? body.stats?.plays),
-      numOrNull(body.reads ?? body.stats?.reads),
+      form === 'rich_article' ? null : posOrNull(body.plays ?? body.stats?.plays),
+      posOrNull(body.reads ?? body.stats?.reads ?? (form === 'rich_article' ? (body.plays ?? body.stats?.plays) : null)),
       numOrNull(body.watch ?? body.stats?.watch),
       body.published_at ?? now(),
       body.fulltext ?? body.body ?? '',
@@ -2286,9 +2305,12 @@ export class SourcesService {
       const comments = numOrNull(v.stats?.comments);
       const collects = numOrNull(v.stats?.collects);
       const shares = numOrNull(v.stats?.shares);
-      // 播放 0 = 搜索接口没给，存 NULL 不冒充真零，与粉丝同口径
-      const plays = posOrNull(v.stats?.plays);
-      const reads = numOrNull(v.stats?.reads);
+      // 播放/阅读 0 = 接口没给，存 NULL 不冒充真零，与粉丝同口径；
+      // 文章形态旧 plays 装阅读量，迁移到 reads 并清 plays。
+      const isArticle = v.form === 'rich_article'
+        || ['wechat', 'wechat_mp', 'gongzhonghao', 'zhihu', 'toutiao', 'baijiahao'].includes(platform);
+      const plays = isArticle ? null : posOrNull(v.stats?.plays);
+      const reads = posOrNull(v.stats?.reads) ?? (isArticle ? posOrNull(v.stats?.plays) : null);
       const watch = v.stats?.watch ?? null;
       const duration = posOrNull(v.duration);
       const fans = posOrNull(v.author?.follower_count);
@@ -2323,7 +2345,7 @@ export class SourcesService {
            WHERE id=?`,
           keep(likes, exists.likes), keep(fans, exists.fans),
           keep(comments, exists.comments), keep(collects, exists.collects),
-          keep(shares, exists.shares), keep(plays, exists.plays),
+          keep(shares, exists.shares), isArticle ? null : keep(plays, exists.plays),
           keep(reads, exists.reads), keep(watch, exists.watch),
           keep(duration, exists.duration),
           form, kindOfForm(form), JSON.stringify(completeness),

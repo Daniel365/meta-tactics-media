@@ -42,6 +42,15 @@ test('统一模型新字段透传：form/cover/images/author/stats.reads/watch/c
   assert.equal(v.completeness?.level, 'full');
 });
 
+test('公众号旧 play 是阅读量：搬 reads、plays 清零不混装', () => {
+  const v = toVideoItem({
+    id: 'w2', platform: 'wechat', form: 'rich_article', title: '公众号',
+    stats: { like: 530, play: 60709 },
+  }, 'keyword');
+  assert.equal(v.stats.reads, 60709);
+  assert.equal(v.stats.plays, 0);
+});
+
 test('旧字段回退：media 图片数组与 read_count 仍能读', () => {
   const v = toVideoItem({
     id: 'w1', platform: 'wechat', title: '公众号', read_count: 9000,

@@ -97,6 +97,16 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
         author_avatar_url: authorAvatar, blocks: Array.isArray(c.blocks) ? c.blocks : null,
       });
 
+  // 指标口径收口：文章形态旧 play 装的是阅读量（网关 v4 缓存/旧通道），
+  // 搬到 reads、plays 清零（入库层存 NULL）；新通道 reads 已分开时不重复搬。
+  const ARTICLE_PLATFORMS = new Set(['wechat', 'wechat_mp', 'gongzhonghao', 'zhihu', 'toutiao', 'baijiahao']);
+  let plays = numOrNull(stats.plays ?? stats.play) ?? 0;
+  let reads = numOrNull(stats.reads ?? stats.read ?? c.read_count) ?? 0;
+  if (form === 'rich_article' || ARTICLE_PLATFORMS.has(platform)) {
+    if (!reads && plays) reads = plays;
+    plays = 0;
+  }
+
   return {
     aweme_id: String(c.id ?? c.source_id ?? ''),
     source,
@@ -117,13 +127,12 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
       avatar_url: authorAvatar ? webpIfXhs(authorAvatar) : '',
     },
     stats: {
-      plays: numOrNull(stats.plays ?? stats.play) ?? 0,
+      plays,
       likes: numOrNull(stats.likes ?? stats.like) ?? 0,
       comments: numOrNull(stats.comments ?? stats.comment) ?? 0,
       shares: numOrNull(stats.shares ?? stats.share) ?? 0,
       collects: numOrNull(stats.collects ?? stats.collect) ?? 0,
-      // 公众号阅读量：stats.reads 优先，旧顶层 read_count / stats.read 回退；与 plays 分开
-      reads: numOrNull(stats.reads ?? stats.read ?? c.read_count) ?? 0,
+      reads,
       watch: numOrNull(stats.watch ?? stats.watching ?? c.watch_count),
     },
     duration,

@@ -34,8 +34,8 @@ const kindOf = { card_note: 'image', rich_article: 'article', short_video: 'vide
 const rows = db.prepare(
   `SELECT s.*, (SELECT COUNT(*) FROM source_images si WHERE si.source_id = s.id) AS image_count FROM sources s`,
 ).all();
-const upd = db.prepare('UPDATE sources SET form=?, kind=?, completeness_json=? WHERE id=?');
-const counts = { total: rows.length, updated: 0, by_form: {}, by_level: {}, with_cover: 0, with_images: 0, with_author_avatar: 0 };
+const upd = db.prepare('UPDATE sources SET form=?, kind=?, completeness_json=?, reads=?, plays=? WHERE id=?');
+const counts = { total: rows.length, updated: 0, by_form: {}, by_level: {}, with_cover: 0, with_images: 0, with_author_avatar: 0, migrated_plays_to_reads: 0, reads_zero_to_null: 0 };
 for (const r of rows) {
   const kind = String(r.kind ?? '').toLowerCase();
   const platform = String(r.platform ?? '').toLowerCase();
@@ -51,6 +51,14 @@ for (const r of rows) {
     else if (videoPlatforms.has(platform)) form = 'short_video';
     else form = 'card_note';
   }
+  // 指标口径迁移：文章旧 plays 是阅读量 -> reads 并清 plays；reads=0 是未取得 -> null
+  let reads = r.reads;
+  let plays = r.plays;
+  if ((form === 'rich_article' || ['wechat', 'wechat_mp', 'gongzhonghao'].includes(platform)) && Number(plays) > 0) {
+    if (!Number(reads)) { reads = plays; counts.migrated_plays_to_reads++; }
+    plays = null;
+  }
+  if (reads === 0) { reads = null; counts.reads_zero_to_null++; }
   const missing = [];
   const hasBody = Boolean(String(r.fulltext ?? '').trim());
   if (form === 'card_note') {
@@ -72,8 +80,8 @@ for (const r of rows) {
   if (r.cover_url) counts.with_cover++;
   if (Number(r.image_count)) counts.with_images++;
   if (r.author_avatar_url) counts.with_author_avatar++;
-  if (r.form !== form || r.kind !== kindOf[form] || r.completeness_json !== completeness) {
-    upd.run(form, kindOf[form], completeness, r.id);
+  if (r.form !== form || r.kind !== kindOf[form] || r.completeness_json !== completeness || r.reads !== reads || r.plays !== plays) {
+    upd.run(form, kindOf[form], completeness, reads, plays, r.id);
     counts.updated++;
   }
 }
