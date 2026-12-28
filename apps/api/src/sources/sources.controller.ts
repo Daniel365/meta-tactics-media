@@ -108,6 +108,12 @@ export class SourcesController {
   @Get(':sid')
   detail(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.detailUnified(id, sid); }
 
+  /** 手动粘贴正文回填（公众号验证拦路）：preview_only 只预览不落库，确认才写；工作台归属由全局守卫+service 双查 */
+  @Post(':sid/manual-paste')
+  manualPaste(@Param('id') id: string, @Param('sid') sid: string, @Body() body: any) {
+    return this.svc.manualPaste(id, sid, body ?? {});
+  }
+
   @Post(':sid/save')
   save(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.toggleSave(sid, id); }
 

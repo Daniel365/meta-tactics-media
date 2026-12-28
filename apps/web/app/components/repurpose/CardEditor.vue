@@ -25,6 +25,7 @@
         <header class="flex items-center gap-2">
           <Badge :tone="isCover(card, i) ? 'accent' : 'muted'">{{ isCover(card, i) ? '封面' : `第 ${i + 1} 张` }}</Badge>
           <Badge tone="muted">{{ statusLabel(card.status) }}</Badge>
+          <Badge v-if="card.image_source === 'inherited'" tone="accent">原图继承</Badge>
           <span v-if="card.refund_credits" class="text-[11px] text-emerald-600">已退 +{{ card.refund_credits }}</span>
           <span class="ml-auto flex items-center gap-1">
             <Button size="sm" variant="outline" :disabled="i === 0" title="上移" @click="move(i, -1)"><ArrowUp class="h-3.5 w-3.5" /></Button>

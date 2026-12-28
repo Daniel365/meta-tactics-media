@@ -5,7 +5,7 @@ import { JobsService } from '../tasks/jobs.service';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { toVideoItems, unavailableReasonOf } from '../collect/gateway-item';
 import {
-  blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue,
+  blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, parseManualPaste,
   kindOfForm, numOrNull, parseJson, posOrNull,
   strOrNull, toAsset, toAssets, type ContentForm, type DetailStatus, type PlatformContent,
 } from '../content/platform-content';
@@ -347,6 +347,8 @@ export class SourcesService {
       detail_reason: strOrNull(r.detail_reason)
         ?? classifyDetailLink(String(r.platform ?? ''), String(r.url ?? ''), r.aweme_id)?.reason ?? null,
       detail_next_retry_at: strOrNull(r.detail_next_retry_at),
+      body_source: strOrNull(r.body_source),
+      manual_paste_at: strOrNull(r.manual_paste_at),
       enrichable: completeness.level !== 'full'
         && !classifyDetailLink(String(r.platform ?? ''), String(r.url ?? ''), r.aweme_id)
         && detailDue(strOrNull(r.detail_status), strOrNull(r.detail_next_retry_at)),
@@ -454,6 +456,10 @@ export class SourcesService {
     ctx: { userId?: string; background?: boolean; force?: boolean } = {},
   ) {
     const r = this.detail(id, workspaceId) as any;
+    // 手动回填的正文是用户确认过的真相，自动补采永不覆盖、也不再打上游
+    if (String(r.body_source ?? '') === 'manual_paste') {
+      return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: '正文已手动回填，不再自动补采' };
+    }
     const before = this.toPlatformContent(r, workspaceId, { detail: true });
     if (before.completeness.level === 'full') {
       return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: '内容已完整' };
@@ -532,6 +538,65 @@ export class SourcesService {
     }
     const finalDetail = this.detailUnified(workspaceId, id);
     return { ...finalDetail, enriched: merged, enrich_note: note };
+  }
+
+  /**
+   * 手动粘贴正文回填（公众号被微信验证拦时的人工通道，参考神泉预览→确认做减法）：
+   * preview_only=true 只回净化后的 blocks 预览不落库；确认才写 fulltext/blocks，
+   * 来源标 manual_paste 不冒充自动采集，完整度重算，降级标记清除。
+   * 权限：detail(id, workspaceId) 限定本工作台素材，跨工作台 404；全局守卫另查成员。
+   * 粘贴内容只作数据：净化见 parseManualPaste，原始 HTML 不落库不渲染。
+   */
+  manualPaste(workspaceId: string, id: string, body: any = {}) {
+    const r = this.detail(id, workspaceId) as any;
+    const form = deriveForm({
+      form: r.form, kind: r.kind, platform: r.platform,
+      has_video: Boolean(r.video_url), duration_s: this.durationOf(r),
+    });
+    if (form !== 'rich_article') {
+      throw new BadRequestException('只有长文素材可粘贴正文回填');
+    }
+    const text = String(body?.text ?? '');
+    const html = String(body?.html ?? '');
+    if (text.length > 200000 || html.length > 500000) {
+      throw new BadRequestException('粘贴内容过长，请只粘贴正文部分');
+    }
+    const parsed = parseManualPaste({ text, html });
+    if (!parsed || parsed.body.trim().length < 20) {
+      throw new BadRequestException('粘贴的正文太短或没有可识别的段落，请复制原文正文后重试');
+    }
+    const preview = {
+      body: parsed.body,
+      blocks: parsed.blocks,
+      images: parsed.images,
+      paragraph_count: parsed.paragraph_count,
+      image_count: parsed.image_count,
+      body_source: 'manual_paste',
+    };
+    if (body?.preview_only === true) return { saved: false, preview };
+    // 配图并集：已有图不丢、粘贴图按出现顺序补，顺序即正文顺序
+    const existing = this.imageAssetsOf(id, workspaceId);
+    const seen = new Set(existing.map((a) => a.url));
+    const union = [...existing, ...parsed.images.filter((a) => !seen.has(a.url))];
+    const coverUrl = String(r.cover_url ?? '').trim() || union[0]?.url || '';
+    this.db.run(
+      `UPDATE sources SET fulltext=?, blocks_json=?, form='rich_article', kind='article',
+         body_source='manual_paste', manual_paste_at=?, cover_url=?,
+         detail_status=NULL, detail_reason=NULL, detail_next_retry_at=NULL
+       WHERE id=? AND workspace_id=?`,
+      parsed.body, JSON.stringify(parsed.blocks), now(), coverUrl, id, workspaceId,
+    );
+    if (union.length) this.saveImages(union, id);
+    this.refreshCompleteness(id);
+    return {
+      ...this.detailUnified(workspaceId, id),
+      saved: true,
+      manual_paste: {
+        body_source: 'manual_paste',
+        paragraph_count: parsed.paragraph_count,
+        image_count: parsed.image_count,
+      },
+    };
   }
 
   /** 网关 parse 结果合并进已有行（公众号 search 指标 + parse 正文按 URL 合并） */
@@ -631,6 +696,7 @@ export class SourcesService {
       const rows = this.db.all(
         `SELECT id FROM sources WHERE workspace_id=? AND url LIKE 'http%'
            AND url NOT LIKE '%example.com%' AND url NOT LIKE '%/video/null'
+           AND COALESCE(body_source,'') <> 'manual_paste'
            AND (completeness_json IS NULL OR completeness_json NOT LIKE '%"full"%')
            AND (detail_status IS NULL OR detail_status IN ('pending','risk_shell','upstream_blocked','upstream_incomplete'))
            AND (detail_next_retry_at IS NULL OR detail_next_retry_at <= ?)

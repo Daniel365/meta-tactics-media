@@ -35,7 +35,9 @@ const hintText = computed(() => {
   const level = props.content.completeness.level === 'stub' ? '只有线索' : '摘要级';
   const base = missing.length ? `${level} · 缺${missing.join('、')}` : level;
   // 降级原因明示：取不到就说清为什么、自动补采已停，不假装能补齐
-  return props.content.detail_reason ? `${base} · ${props.content.detail_reason}` : base;
+  const guide = props.content.form === 'rich_article' && props.content.completeness.missing.includes('body')
+    ? ' · 不会稍后自动补齐，可在下方粘贴正文回填' : '';
+  return (props.content.detail_reason ? `${base} · ${props.content.detail_reason}` : base) + guide;
 });
 // 无效/已失效不给按钮；降级停手的可由用户显式重新补采（force）
 const canEnrich = computed(() => props.content.enrichable

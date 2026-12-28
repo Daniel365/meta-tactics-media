@@ -478,7 +478,9 @@ CREATE TABLE IF NOT EXISTS sources (
   video_url TEXT,
   topics_json TEXT,
   blocks_json TEXT,
-  completeness_json TEXT
+  completeness_json TEXT,
+  body_source TEXT,
+  manual_paste_at TEXT
 );
 
 -- 选题卡的「文案分析 / 选题拆解」结果。
@@ -1380,6 +1382,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         form: 'TEXT', digest: 'TEXT', author_id: 'TEXT', author_avatar_url: 'TEXT',
         author_verified: 'INTEGER', reads: 'INTEGER', watch: 'INTEGER', video_url: 'TEXT',
         topics_json: 'TEXT', blocks_json: 'TEXT', completeness_json: 'TEXT',
+        body_source: 'TEXT', manual_paste_at: 'TEXT',
         detail_status: 'TEXT', detail_reason: 'TEXT', detail_attempts: 'INTEGER',
         detail_last_attempt_at: 'TEXT', detail_next_retry_at: 'TEXT',
       };

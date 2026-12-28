@@ -41,7 +41,7 @@
           <p v-else-if="content.body" class="mt-5 whitespace-pre-wrap break-words text-[14px] leading-[1.9] text-white/85">{{ content.body }}</p>
           <!-- 冷却/降级原因只在右侧信息栏 CompletenessHint 出现一处，主区不重复 -->
           <p v-else class="mt-5 rounded-lg border border-white/10 px-3 py-2.5 text-[12.5px] leading-relaxed text-white/50">
-            这条素材还没有正文。补采后仍没有时，可打开原文查看。
+            这条素材还没有正文。自动补采取不到时不会稍后自动补齐，请打开原文复制后，在右侧「粘贴正文回填」。
           </p>
         </article>
       </div>
@@ -80,6 +80,49 @@
       <h2 v-if="content.form !== 'rich_article'" class="mt-3 text-[14px] font-semibold leading-snug text-white">{{ content.title || '未命名素材' }}</h2>
       <StatsLine :content="content" variant="full" dark class="mt-3" />
       <CompletenessHint :content="content" :loading="enriching" class="mt-3" @enrich="enrich(true)" />
+      <p v-if="content.body_source === 'manual_paste'" class="mt-2 text-[11.5px] text-emerald-300/90" data-manual-paste-mark>正文已手动回填</p>
+      <section v-if="content.form === 'rich_article' && workspaceId" class="mt-3 grid gap-2" data-manual-paste>
+        <button
+          type="button"
+          class="w-fit rounded-md border border-white/15 px-2.5 py-1.5 text-[12px] text-white/85 hover:bg-white/10"
+          data-manual-paste-toggle
+          @click="pasteOpen = !pasteOpen"
+        >{{ content.body ? '重新粘贴正文' : '粘贴正文回填' }}</button>
+        <div v-if="pasteOpen" class="grid gap-2 rounded-lg border border-white/10 bg-white/5 p-3">
+          <p class="text-[11.5px] leading-relaxed text-white/55">打开原文复制正文后粘贴到这里，段落与图片链接会保留；先预览、确认后再保存。</p>
+          <div @paste="onPaste">
+            <Textarea
+              v-model="pasteText"
+              rows="8"
+              placeholder="粘贴原文正文…"
+              data-manual-paste-input
+              @input="pastePreview = null"
+            />
+          </div>
+          <p v-if="pasteError" class="text-[11.5px] leading-relaxed text-amber-300/90">{{ pasteError }}</p>
+          <div v-if="pastePreview" class="grid gap-1 rounded-md bg-black/25 px-2.5 py-2 text-[11.5px] leading-relaxed text-white/70" data-manual-paste-preview>
+            <span>预览：{{ pastePreview.paragraph_count }} 段 · {{ pastePreview.image_count }} 张图</span>
+            <span class="line-clamp-3 whitespace-pre-wrap">{{ pastePreview.body }}</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-md border border-white/15 px-2.5 py-1.5 text-[12px] text-white/85 hover:bg-white/10 disabled:opacity-50"
+              :disabled="pasteBusy || !pasteText.trim()"
+              data-manual-paste-preview-button
+              @click="previewPaste"
+            >{{ pasteBusy === 'preview' ? '预览中…' : '预览' }}</button>
+            <button
+              v-if="pastePreview"
+              type="button"
+              class="rounded-md bg-white px-2.5 py-1.5 text-[12px] font-medium text-black disabled:opacity-50"
+              :disabled="pasteBusy"
+              data-manual-paste-save
+              @click="savePaste"
+            >{{ pasteBusy === 'save' ? '保存中…' : '确认保存回填' }}</button>
+          </div>
+        </div>
+      </section>
       <p v-if="showEnrichNote" class="mt-2 text-[11.5px] leading-relaxed text-amber-300/80">{{ enrichNote }}</p>
       <section v-if="content.form === 'card_note' && (content.body || content.digest)" class="mt-3 rounded-lg bg-white/5 p-3">
         <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">文案</h3>
@@ -124,6 +167,12 @@ const loading = ref(false);
 const enriching = ref(false);
 const enrichNote = ref('');
 const imageIndex = ref(0);
+const pasteOpen = ref(false);
+const pasteText = ref('');
+const pasteHtml = ref('');
+const pastePreview = ref<any>(null);
+const pasteError = ref('');
+const pasteBusy = ref<'' | 'preview' | 'save'>('');
 let seq = 0;
 let enrichTriedFor = '';
 
@@ -165,6 +214,11 @@ const load = async () => {
   detail.value = null;
   enrichNote.value = '';
   imageIndex.value = 0;
+  pasteOpen.value = false;
+  pasteText.value = '';
+  pasteHtml.value = '';
+  pastePreview.value = null;
+  pasteError.value = '';
   const path = detailPath();
   if (!path) return;
   loading.value = true;
@@ -203,6 +257,53 @@ const enrich = async (force = false) => {
     enrichNote.value = e?.message ?? '补采失败，稍后再试';
   } finally {
     enriching.value = false;
+  }
+};
+
+const onPaste = (e: ClipboardEvent) => {
+  // 富文本粘贴保留 HTML 给后端净化抽段落/图片；纯文本由 textarea 正常承接
+  pasteHtml.value = e.clipboardData?.getData('text/html') ?? '';
+  pastePreview.value = null;
+  pasteError.value = '';
+};
+const pastePath = () => {
+  const id = String(props.item?.source_id ?? props.item?.id ?? content.value.id ?? '');
+  if (!id || !props.workspaceId) return '';
+  return `/workspaces/${encodeURIComponent(props.workspaceId)}/sources/${encodeURIComponent(id)}/manual-paste`;
+};
+const previewPaste = async () => {
+  const path = pastePath();
+  if (!path || pasteBusy.value) return;
+  pasteBusy.value = 'preview';
+  pasteError.value = '';
+  try {
+    const res = await api.post(path, { text: pasteText.value, html: pasteHtml.value, preview_only: true });
+    pastePreview.value = res?.preview ?? null;
+    if (!pastePreview.value) pasteError.value = '没有可预览的正文段落';
+  } catch (e: any) {
+    pasteError.value = e?.message ?? '预览失败';
+  } finally {
+    pasteBusy.value = '';
+  }
+};
+const savePaste = async () => {
+  const path = pastePath();
+  if (!path || pasteBusy.value || !pastePreview.value) return;
+  pasteBusy.value = 'save';
+  pasteError.value = '';
+  try {
+    const res = await api.post(path, { text: pasteText.value, html: pasteHtml.value });
+    detail.value = res;
+    pasteOpen.value = false;
+    pasteText.value = '';
+    pasteHtml.value = '';
+    pastePreview.value = null;
+    enrichNote.value = '正文已手动回填';
+    emit('loaded', content.value);
+  } catch (e: any) {
+    pasteError.value = e?.message ?? '保存回填失败';
+  } finally {
+    pasteBusy.value = '';
   }
 };
 

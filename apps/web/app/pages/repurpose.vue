@@ -142,6 +142,9 @@
                 :class="cn('rounded-full border px-2.5 py-1 text-[12px]', c.over ? 'border-danger/60 bg-danger/10 font-semibold text-danger' : 'border-border text-muted')"
               >{{ c.label }} {{ c.value }}<template v-if="c.max"> / {{ c.max }}</template>{{ c.over ? ' · 超限' : '' }}</span>
             </div>
+            <p v-if="payload.source_ref?.inherited_count" class="text-[12px] text-muted" data-inherited-note>
+              已继承原作图片 {{ payload.source_ref.inherited_count }} 张（封面/配图来自原作，不重复扣生图费；发布前请确认有权使用）
+            </p>
             <CardEditor
               v-if="form === 'card_note'"
               :payload="payload"
@@ -352,6 +355,11 @@ const quotePayload = () => ({
   palette: palette.value,
   card_count: form.value === 'card_note' ? cardCount.value : undefined,
   cards: form.value === 'card_note' ? cardCount.value : undefined,
+  images: form.value === 'rich_article' ? 6 : 0,
+  // 母稿带给后端算继承张数：继承原图不重复扣生图费，报价与扣费同源
+  ...(motherMode.value === 'source'
+    ? { source_id: pickedSource.value || undefined }
+    : { content_id: pickedContent.value || undefined }),
 });
 const cart = usePricingCart({
   quoteUrl: () => (quoteWsId.value ? `/workspaces/${quoteWsId.value}/repurpose/quote` : null),
@@ -364,7 +372,7 @@ const syncCart = () => cart.sync([
     ? { id: 'addon:cards', label: '图卡出图', kind: 'per_unit' as const, quantity: cardCount.value, unit: '张' }
     : { id: 'addon:images', label: '动态配图', kind: 'per_unit' as const, unit: '张' },
 ]);
-watch([form, platform, articleType, skillIds, textModel, imageModel, style, layout, palette, cardCount], () => { syncCart(); }, { deep: true });
+watch([form, platform, articleType, skillIds, textModel, imageModel, style, layout, palette, cardCount, motherMode, pickedSource, pickedContent], () => { syncCart(); }, { deep: true });
 
 /* ---------- 产物 payload：新结构直读，旧产物兼容打开 ---------- */
 const resultId = ref('');
@@ -410,6 +418,7 @@ const normalizePayload = (output: any) => {
       palette: c.palette ?? palette.value,
       prompt: c.prompt ?? '',
       image_url: c.image_url ?? c.url ?? '',
+      image_source: c.image_source ?? ((c.image_url || c.url) ? 'original' : 'planned'),
       status: c.status ?? (c.image_url || c.url ? 'ready' : 'planned'),
       refund_credits: c.refund_credits,
       error: c.error,
@@ -419,6 +428,7 @@ const normalizePayload = (output: any) => {
       caption: raw.caption ?? raw.body ?? output?.body ?? '',
       tags: raw.tags ?? [],
       cards,
+      source_ref: raw.source_ref ?? null,
     };
   } else {
     let blocks = raw.blocks;
@@ -442,6 +452,7 @@ const normalizePayload = (output: any) => {
       digest: raw.digest ?? raw.summary ?? '',
       cover: raw.cover ?? { image_url: raw.cover_url ?? output?.cover_url ?? '', prompt: '', ratio: '2.35:1' },
       blocks: blocks.map((b: any, i: number) => ({ _key: b._key ?? `b-${i}`, ...b })),
+      source_ref: raw.source_ref ?? null,
     };
   }
   return { form: outForm, platform: outPlatform, payload: p };

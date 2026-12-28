@@ -58,6 +58,8 @@ export interface PlatformContent {
   fetched_at: string | null;
   completeness: { level: 'full' | 'summary' | 'stub'; missing: string[] };
   enrichable: boolean;
+  body_source?: string | null;
+  manual_paste_at?: string | null;
   detail_status?: string | null;
   detail_reason?: string | null;
   detail_next_retry_at?: string | null;
@@ -191,6 +193,8 @@ export function normalizeContent(item: any): PlatformContent {
     fetched_at: str(c.fetched_at ?? item?.created_at ?? item?.createdAt),
     completeness,
     enrichable: Boolean(c.enrichable ?? item?.enrichable),
+    body_source: str(c.body_source ?? item?.body_source),
+    manual_paste_at: str(c.manual_paste_at ?? item?.manual_paste_at),
     detail_status: str(c.detail_status ?? item?.detail_status),
     detail_reason: str(c.detail_reason ?? item?.detail_reason),
     detail_next_retry_at: str(c.detail_next_retry_at ?? item?.detail_next_retry_at),

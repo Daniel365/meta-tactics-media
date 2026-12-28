@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, kindOfForm, toAssets } from './platform-content';
+import { blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, kindOfForm, parseManualPaste, toAssets } from './platform-content';
 
 test('形态判定：平台+媒体事实，不靠页面猜', () => {
   assert.equal(deriveForm({ platform: 'xiaohongshu', image_count: 6 }), 'card_note');
@@ -31,6 +31,27 @@ test('块序列：内文图按位置进块，未定位图补文末不丢', () =>
   assert.ok(blocks?.some((b) => b.type === 'list'));
   const last = blocks?.[blocks.length - 1];
   assert.equal(last?.type, 'image');
+});
+
+test('手动粘贴净化：富文本只抽段落与图片，脚本/事件/javascript 链接不落库', () => {
+  const html = '<section><h2>小节标题</h2><p onclick="alert(1)">第一段 &amp; 正文</p>'
+    + '<script>alert(2)</script><p><img data-src="https://mmbiz.qpic.cn/a.jpg" alt="配图" onerror="alert(3)"></p>'
+    + '<p><a href="javascript:alert(4)">链接文字</a>第二段</p>'
+    + '<img src="javascript:alert(5)"></section>';
+  const got = parseManualPaste({ html, text: '纯文本兜底不应优先' });
+  assert.ok(got);
+  assert.equal(got!.blocks[0].type, 'heading');
+  assert.ok(got!.body.includes('第一段 & 正文'));
+  assert.ok(got!.body.includes('链接文字第二段'));
+  assert.ok(!got!.body.includes('alert'));
+  assert.equal(got!.image_count, 1);
+  assert.equal(got!.images[0].url, 'https://mmbiz.qpic.cn/a.jpg');
+  assert.equal(got!.images[0].source, 'manual_paste');
+  const imgAt = got!.blocks.findIndex((b) => b.type === 'image');
+  assert.ok(imgAt > 1 && imgAt < got!.blocks.length - 1, '图片保留在段落之间');
+  const plain = parseManualPaste({ text: '第一段。\n\n第二段。' });
+  assert.equal(plain!.paragraph_count, 2);
+  assert.equal(parseManualPaste({ text: '   ' }), null);
 });
 
 test('详情降级分类：无效链接不打上游，壳页/安全页/失效分开停手', () => {

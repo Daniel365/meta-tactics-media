@@ -13,6 +13,7 @@ import {
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import type { PlatformKey } from '../common/catalog/catalog';
 import { randomUUID } from 'node:crypto';
+import { parseJson, toAssets } from '../content/platform-content';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
@@ -180,6 +181,86 @@ function insertPlannedImages(blocks: any[], count: number, captions: string[] = 
     out.splice(pos, 0, block);
   }
   return out;
+}
+
+/** 原作资产（P2 继承）：封面/图片数组/配图位置/作者/话题，后端按母稿真源解析，不信前端计数 */
+export interface InheritedAssets {
+  source_id: string;
+  platform: string;
+  form: string;
+  url: string | null;
+  author: string | null;
+  cover_url: string | null;
+  images: Array<{ url: string; width: number | null; height: number | null; position_ratio: number | null }>;
+  topics: string[];
+}
+
+/** 图卡继承序列：封面打头 + 图片数组去重保序 */
+export function inheritedCardSequence(a: InheritedAssets | null): string[] {
+  if (!a) return [];
+  const seen = new Set<string>(); const out: string[] = [];
+  for (const u of [a.cover_url, ...a.images.map((i) => i.url)]) {
+    const url = String(u ?? '').trim();
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url); out.push(url);
+  }
+  return out;
+}
+
+/** 图卡逐卡继承原图：有原图的卡 status=ready 且标 inherited，缺的留 planned 走本地排版/生图 */
+export function applyInheritedCardImages(cards: any[], a: InheritedAssets | null): { cards: any[]; inherited_count: number } {
+  const seq = inheritedCardSequence(a);
+  let inherited = 0;
+  const out = (cards ?? []).map((c: any, i: number) => {
+    const url = seq[i];
+    if (!url) return { ...c, image_url: c.image_url ?? '', image_source: c.image_source ?? 'planned', status: c.status ?? 'planned' };
+    inherited += 1;
+    return { ...c, image_url: url, image_source: 'inherited', status: 'ready' };
+  });
+  return { cards: out, inherited_count: inherited };
+}
+
+/**
+ * 长文继承配图：按原作 blocks 里的位置比例插入新块序列（位置继承，不堆文末），
+ * 原作没给位置时均匀分布。返回插入后的块与实际继承张数。
+ */
+export function insertInheritedArticleImages(
+  blocks: any[], a: InheritedAssets | null, limit: number,
+): { blocks: any[]; inherited_count: number } {
+  const imgs = (a?.images ?? []).filter((i) => /^https?:\/\//i.test(i.url)).slice(0, Math.max(0, limit));
+  if (!imgs.length) return { blocks, inherited_count: 0 };
+  const out = [...blocks];
+  // 从后往前插，前面的下标不被顶偏
+  const planned = imgs.map((img, i) => {
+    const ratio = img.position_ratio != null && Number.isFinite(img.position_ratio)
+      ? Math.max(0, Math.min(1, img.position_ratio))
+      : (i + 1) / (imgs.length + 1);
+    return { img, pos: Math.min(out.length, Math.max(1, Math.round(ratio * out.length))) };
+  }).sort((x, y) => y.pos - x.pos);
+  for (const { img, pos } of planned) {
+    out.splice(pos, 0, {
+      type: 'image', image_url: img.url, caption: '',
+      source: 'original', image_source: 'inherited', prompt: '', status: 'ready',
+      width: img.width, height: img.height,
+    });
+  }
+  return { blocks: out, inherited_count: imgs.length };
+}
+
+/** 产物 source_ref：来源明示 + 继承计数，字段全下划线、缺失 null */
+export function sourceRefOf(a: InheritedAssets | null, inheritedCount: number): any {
+  if (!a) return null;
+  return {
+    source_id: a.source_id,
+    platform: a.platform,
+    form: a.form,
+    url: a.url,
+    author: a.author,
+    cover_url: a.cover_url,
+    image_count: a.images.length,
+    inherited_count: inheritedCount,
+    topics: a.topics,
+  };
 }
 
 @Injectable()
@@ -414,6 +495,7 @@ export class RepurposeService {
         images: JSON.stringify(cards.map((c: any) => ({
           index: c.index, heading: c.heading, text: c.text, prompt: c.prompt ?? '',
           image_url: c.image_url ?? '', url: c.image_url ?? '', status: c.status ?? 'planned',
+          image_source: c.image_source ?? (c.image_url ? 'original' : 'planned'),
           style: c.style ?? '', layout: c.layout ?? '', palette: c.palette ?? '',
         }))),
       };
@@ -471,6 +553,54 @@ export class RepurposeService {
     return style;
   }
 
+  /** 母稿原作资产真源：source_id 直达，或 content_id 经内容线 source_id 回源；工作台限定 */
+  private inheritedAssets(workspaceId: string, body: any = {}, content?: any): InheritedAssets | null {
+    if (!workspaceId) return null;
+    let sourceId = String(body?.source_id ?? '').trim();
+    if (!sourceId && content?.source_id) sourceId = String(content.source_id).trim();
+    if (!sourceId && body?.content_id) {
+      try {
+        const c = this.content.getContent(workspaceId, String(body.content_id));
+        if (c?.source_id) sourceId = String(c.source_id).trim();
+      } catch { /* 报价阶段母稿未选/不存在：不继承，start 阶段再报不存在 */ }
+    }
+    if (!sourceId) return null;
+    const src = this.db.get(
+      'SELECT * FROM sources WHERE id = ? AND workspace_id = ?', sourceId, workspaceId,
+    ) as any;
+    if (!src) return null;
+    const rows = this.db.all(
+      'SELECT url, width, height FROM source_images WHERE source_id=? ORDER BY position', sourceId,
+    ) as any[];
+    const blocks = parseJson<any[]>(src.blocks_json, []);
+    const ratioByUrl = new Map<string, number>();
+    if (Array.isArray(blocks) && blocks.length > 1) {
+      blocks.forEach((b: any, i: number) => {
+        const u = String(b?.asset?.url ?? b?.image_url ?? '').trim();
+        if (b?.type === 'image' && u) ratioByUrl.set(u, i / (blocks.length - 1));
+      });
+    }
+    let images = toAssets(rows.map((r) => ({ url: r.url, width: r.width, height: r.height })), 'platform')
+      .map((a) => ({ url: a.url, width: a.width, height: a.height, position_ratio: ratioByUrl.get(a.url) ?? null }));
+    if (!images.length && Array.isArray(blocks)) {
+      images = blocks.filter((b: any) => b?.type === 'image')
+        .map((b: any) => String(b?.asset?.url ?? b?.image_url ?? '').trim())
+        .filter((u: string) => /^https?:\/\//i.test(u))
+        .map((u: string) => ({ url: u, width: null, height: null, position_ratio: ratioByUrl.get(u) ?? null }));
+    }
+    const cover = String(src.cover_url ?? '').trim();
+    return {
+      source_id: sourceId,
+      platform: String(src.platform ?? 'other'),
+      form: String(src.form ?? ''),
+      url: String(src.url ?? '').trim() || null,
+      author: String(src.author ?? '').trim() || null,
+      cover_url: /^https?:\/\//i.test(cover) ? cover : (images[0]?.url ?? null),
+      images,
+      topics: parseJson<string[]>(src.topics_json, []),
+    };
+  }
+
   /**
    * 购物车：base（deep_article 正文）+ skill 逐行（现免费也要出行）
    * + 逐卡/逐图行（本地排版档 0 积分明示；生图模型按张计价）
@@ -502,18 +632,24 @@ export class RepurposeService {
       registryMultiplier: m.multiplier,
     });
 
-    // 逐卡 / 逐图行：本地排版免费明示；生图模型按 image 单价 × 张数 × 生图倍率
+    // 逐卡 / 逐图行：本地排版免费明示；生图模型按 image 单价 × 张数 × 生图倍率。
+    // P2 继承：原作图片覆盖的张数后端按母稿真源扣减，不重复扣生图费（前端计数不作依据）。
     const localImage = isLocalImageModel(imageModel);
     const unitCount = form === 'card_note' ? cards : images;
+    const inherited = this.inheritedAssets(workspaceId, body);
+    const inheritedCount = form === 'card_note'
+      ? Math.min(unitCount, inheritedCardSequence(inherited).length)
+      : Math.min(unitCount, inherited?.images.length ?? 0);
+    const chargeableCount = Math.max(0, unitCount - inheritedCount);
     const imgUnit = featurePrice(this.db as any, owner, 'image', activeBenefits(this.db as any, owner)).effective_price ?? PRICES.image;
     const imgMultiplier = localImage ? 0 : this.registry.multiplierFor('repurpose', workspaceId, 'image').multiplier;
-    const imgCredits = localImage ? 0 : Math.round(imgUnit * unitCount * imgMultiplier);
+    const imgCredits = localImage ? 0 : Math.round(imgUnit * chargeableCount * imgMultiplier);
     const imgLine = {
       type: 'addon' as const,
       key: form === 'card_note' ? 'addon:cards' : 'addon:images',
-      label: form === 'card_note' ? `图卡出图 × ${unitCount}` : `配图 × ${unitCount}`,
+      label: form === 'card_note' ? `图卡出图 × ${chargeableCount}` : `配图 × ${chargeableCount}`,
       unit_price: localImage ? 0 : imgUnit,
-      quantity: unitCount,
+      quantity: chargeableCount,
       unit: '张',
       credits: imgCredits,
       mode: 'per_unit',
@@ -521,11 +657,22 @@ export class RepurposeService {
         ? (form === 'card_note' ? '本地排版渲染，免费' : '本地排版图/待洗图，免费档')
         : `生图模型 ${imageModel} 按张计费`,
     };
+    const inheritedLine = inheritedCount > 0 ? {
+      type: 'addon' as const,
+      key: 'addon:inherited_images',
+      label: `继承原作图片 × ${inheritedCount}`,
+      unit_price: 0,
+      quantity: inheritedCount,
+      unit: '张',
+      credits: 0,
+      mode: 'per_unit',
+      note: '原作封面/配图直接继承，不重复扣生图费',
+    } : null;
 
     let credits = base.credits + imgCredits;
     // base 报价自带的配图行（images=0）与本页图卡/配图行重复，过滤后只留本页一行
     const baseLines = (base.line_items ?? []).filter((l: any) => !/^(动态配图|图卡出图)/.test(String(l?.label ?? '')));
-    const lineItems: any[] = [...baseLines, imgLine];
+    const lineItems: any[] = [...baseLines, ...(inheritedLine ? [inheritedLine] : []), imgLine];
     // 单次封顶在合并后统一结算（base 内部已封顶一次，这里对总价再封）
     const cap = singleChargeCap(this.db as any);
     let capOffset = 0;
@@ -543,6 +690,8 @@ export class RepurposeService {
       .map((l) => ({ label: l.note && l.type !== 'base' ? `${l.label}（${l.note}）` : l.label, credits: l.credits }));
     const snapshot = {
       ...base.snapshot,
+      inherited_count: inheritedCount,
+      chargeable_image_count: chargeableCount,
       credits,
       breakdown,
       line_items: lineItems,
@@ -567,6 +716,13 @@ export class RepurposeService {
       image_model: imageModel,
       cards,
       images,
+      inherited: inherited ? {
+        source_id: inherited.source_id,
+        cover_url: inherited.cover_url,
+        image_count: inherited.images.length,
+        inherited_count: inheritedCount,
+        chargeable_count: chargeableCount,
+      } : null,
     };
   }
 
@@ -628,6 +784,7 @@ export class RepurposeService {
       );
     }
 
+    const inherited = this.inheritedAssets(workspaceId, body, content);
     const q = this.quoteFor({ ...body, form, platform, workspaceId });
     assertPriceUnchanged(body?.expected_credits, q.credits);
     const idem = String(body?.idempotency_key ?? '').trim().slice(0, 80);
@@ -639,11 +796,12 @@ export class RepurposeService {
     this.billing.charge('deep_article', label, q.credits, idem || outId, workspaceId, undefined, q.snapshot);
 
     const emptyPayload = form === 'card_note'
-      ? { title: content.title ?? '', caption: '', tags: [], cards: [] }
+      ? { title: content.title ?? '', caption: '', tags: [], cards: [], source_ref: sourceRefOf(inherited, 0) }
       : {
           title: content.title ?? '', digest: '',
-          cover: { image_url: '', prompt: '', ratio: this.adapterFor(platform)?.constraints.cover_ratio ?? '2.35:1' },
+          cover: { image_url: inherited?.cover_url ?? '', source: inherited?.cover_url ? 'inherited' : '', prompt: '', ratio: this.adapterFor(platform)?.constraints.cover_ratio ?? '2.35:1' },
           blocks: [],
+          source_ref: sourceRefOf(inherited, 0),
         };
     // 先落 generating 占位：记录页立刻能看到状态，失败也留痕（status=failed）
     this.content.insertRepurpose({
@@ -672,20 +830,24 @@ export class RepurposeService {
               count: cards, skillIds, workspaceId, textModel: picked,
               requirements, platformLabel: platformLabel(platform),
             });
+            const mapped = out.cards.map((c: any, i: number) => ({
+              index: i + 1,
+              role: i === 0 ? 'cover' : 'card',
+              heading: c.heading,
+              text: c.text,
+              style, layout, palette,
+              prompt: c.prompt ?? '',
+              image_url: '',
+              image_source: 'planned',
+              status: 'planned',
+            }));
+            const applied = applyInheritedCardImages(mapped, inherited);
             payload = {
               title: out.title || content.title,
               caption: out.caption,
-              tags: out.tags,
-              cards: out.cards.map((c: any, i: number) => ({
-                index: i + 1,
-                role: i === 0 ? 'cover' : 'card',
-                heading: c.heading,
-                text: c.text,
-                style, layout, palette,
-                prompt: c.prompt ?? '',
-                image_url: '',
-                status: 'planned',
-              })),
+              tags: out.tags?.length ? out.tags : (inherited?.topics ?? []),
+              cards: applied.cards,
+              source_ref: sourceRefOf(inherited, applied.inherited_count),
             };
           } else {
             const md = await this.ai.rewriteArticle(content.title, content.body, {
@@ -697,17 +859,25 @@ export class RepurposeService {
             if (!blocks.length) throw new Error('文本模型返回内容为空或无法解析为正文块，未生成');
             const title = mdTitle(meta.body, content.title);
             const digest = meta.digest.length >= 20 ? meta.digest.slice(0, 120) : digestFromBlocks(blocks, title);
-            blocks = insertPlannedImages(blocks, images, blocks.filter((b) => b.type === 'heading').map((b) => `配图：${b.text}，与本节内容呼应的编辑插画，干净留白，不要文字水印`));
+            // P2：原作配图按原位置继承，剩余张数才走 planned（本地排版/洗图）
+            const applied = insertInheritedArticleImages(blocks, inherited, images);
+            blocks = insertPlannedImages(
+              applied.blocks,
+              Math.max(0, images - applied.inherited_count),
+              blocks.filter((b) => b.type === 'heading').map((b) => `配图：${b.text}，与本节内容呼应的编辑插画，干净留白，不要文字水印`),
+            );
             payload = {
               title,
               digest,
               html: '',
               cover: {
-                image_url: '',
+                image_url: inherited?.cover_url ?? '',
+                source: inherited?.cover_url ? 'inherited' : '',
                 prompt: meta.cover_prompt || coverPromptFallback(title, digest, platformLabel(platform)),
                 ratio: this.adapterFor(platform)?.constraints.cover_ratio ?? '2.35:1',
               },
               blocks,
+              source_ref: sourceRefOf(inherited, applied.inherited_count),
             };
           }
           // 执行期间被取消：cancel 已退分，产物不能再落 ready（否则退分后白拿产物）；记录页以 failed+已取消明示
@@ -772,6 +942,8 @@ export class RepurposeService {
           palette: str(c.palette ?? '', 60),
           prompt: str(c.prompt ?? '', 1000),
           image_url: str(c.image_url ?? '', 2000000),
+          image_source: ['inherited', 'original', 'rendered', 'generated', 'uploaded', 'planned'].includes(c.image_source)
+            ? c.image_source : (c.image_url ? 'original' : 'planned'),
           status: ['planned', 'generating', 'ready', 'failed'].includes(c.status) ? c.status : (c.image_url ? 'ready' : 'planned'),
         };
       });
@@ -780,6 +952,7 @@ export class RepurposeService {
         caption: str(raw.caption ?? '', 2000),
         tags: Array.isArray(raw.tags) ? raw.tags.map((t: any) => str(t, 50)).filter(Boolean).slice(0, 20) : [],
         cards,
+        source_ref: raw.source_ref && typeof raw.source_ref === 'object' ? raw.source_ref : null,
       };
     }
     if (!Array.isArray(raw.blocks)) throw new BadRequestException('payload.blocks 必须是数组');
@@ -799,6 +972,8 @@ export class RepurposeService {
           image_url: str(b.image_url ?? '', 2000000),
           caption: str(b.caption ?? '', 300),
           source: ['original', 'redrawn', 'generated', 'uploaded'].includes(b.source) ? b.source : 'redrawn',
+          image_source: ['inherited', 'original', 'rendered', 'generated', 'uploaded', 'planned'].includes(b.image_source)
+            ? b.image_source : (b.source === 'original' && b.image_url ? 'inherited' : 'planned'),
           prompt: str(b.prompt ?? '', 1000),
           status: ['planned', 'generating', 'ready', 'failed'].includes(b.status) ? b.status : (b.image_url ? 'ready' : 'planned'),
         };
@@ -812,10 +987,12 @@ export class RepurposeService {
       html: sanitizeHtml(str(raw.html ?? '', 500000)),
       cover: {
         image_url: str(cover.image_url ?? '', 2000000),
+        source: ['inherited', 'original', 'generated', 'uploaded'].includes(cover.source) ? cover.source : '',
         prompt: str(cover.prompt ?? '', 1000),
         ratio: str(cover.ratio ?? '2.35:1', 20),
       },
       blocks,
+      source_ref: raw.source_ref && typeof raw.source_ref === 'object' ? raw.source_ref : null,
     };
   }
 
@@ -910,21 +1087,31 @@ export class RepurposeService {
     const layout = str(body?.layout ?? '', 60);
     const palette = str(body?.palette ?? '', 60);
     const payload = cur.payload;
+    let keptInherited = 0;
     const cards = (payload.cards ?? []).map((c: any) => {
       const cardLayout = layout || c.layout || 'top_title';
       const cardPalette = palette || c.palette || '';
+      // 继承的原图不被本地排版覆盖（P2：原图优先，缺失才渲染）
+      if (['inherited', 'original'].includes(c.image_source) && /^https?:\/\//i.test(String(c.image_url ?? ''))) {
+        keptInherited += 1;
+        return { ...c, style, layout: cardLayout, palette: cardPalette, status: 'ready' };
+      }
       return {
         ...c,
         style,
         layout: cardLayout,
         palette: cardPalette,
         image_url: this.cardSvg(c, style, cardLayout, cardPalette, payload.cards.length),
+        image_source: 'rendered',
         status: 'ready',
       };
     });
     // 本地排版免费：不扣分，换风格重排也不收费
     this.savePayload(id, workspaceId, 'card_note', { ...payload, cards }, { style, status: 'ready' });
-    return { ...this.detail(id, workspaceId), credits_charged: 0, notice: '本地排版渲染出图，免费' };
+    return {
+      ...this.detail(id, workspaceId), credits_charged: 0,
+      notice: keptInherited ? `已保留继承原图 ${keptInherited} 张，其余本地排版渲染，免费` : '本地排版渲染出图，免费',
+    };
   }
 
   // ---------------------------------------------------------------------------

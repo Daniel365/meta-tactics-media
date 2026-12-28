@@ -145,7 +145,7 @@ export const ARTICLE_PLATFORM_LABEL: Record<string, string> = {
 
 /** 网关失败 code → 人话（§3 失败分类）；未知 code 透传网关 message，不吞原因 */
 const ERROR_HUMAN: Record<string, string> = {
-  verification_required: '平台要求环境验证（环境异常），已停止重试并进入冷却；换链接没用，冷却后自动恢复，急用可手动粘贴正文导入',
+  verification_required: '平台要求环境验证（环境异常），已停止自动重试；不会稍后自动补齐正文，请打开原文复制后在选题详情「粘贴正文回填」',
   // circuit_open 不在此映射：透传网关 message，里面带冷却截止时间
   login_required: '这篇需要登录后才能看，服务端不存你的平台账号；请贴公开链接',
   deleted: '原文已删除或不可见',

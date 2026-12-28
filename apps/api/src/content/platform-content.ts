@@ -16,7 +16,7 @@ export interface MediaAsset {
   height: number | null;
   ratio: string | null;
   expires_at: string | null;
-  source: 'platform' | 'parsed' | 'uploaded' | 'generated' | 'rendered';
+  source: 'platform' | 'parsed' | 'uploaded' | 'generated' | 'rendered' | 'manual_paste' | 'inherited';
 }
 
 export type ContentBlock =
@@ -67,6 +67,9 @@ export interface PlatformContent {
   completeness: { level: 'full' | 'summary' | 'stub'; missing: string[] };
   /** 自动补采是否可跑（降级/未到期/无效链接为 false；手动重新补采走 force） */
   enrichable: boolean;
+  /** 正文来源：manual_paste = 用户手动粘贴回填，不冒充自动采集；缺失 null */
+  body_source?: string | null;
+  manual_paste_at?: string | null;
   detail_status?: DetailStatus | null;
   detail_reason?: string | null;
   detail_next_retry_at?: string | null;
@@ -291,6 +294,75 @@ export function blocksFromText(text: string, images: MediaAsset[] = []): Content
     if (!usedImages.has(a.url)) blocks.push({ type: 'image', asset: a, caption: null });
   }
   return blocks.length ? blocks : null;
+}
+
+export interface ManualPasteResult {
+  body: string;
+  blocks: ContentBlock[];
+  images: MediaAsset[];
+  paragraph_count: number;
+  image_count: number;
+}
+
+const decodeEntities = (s: string): string => String(s ?? '')
+  .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
+  .replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+  .replace(/&#(\d+);/g, (_m, n) => { const c = Number(n); return c > 0 && c < 0x110000 ? String.fromCodePoint(c) : ''; });
+
+/**
+ * 手动粘贴正文净化（公众号验证拦路时的回填入口）：粘贴内容只作数据。
+ * 富文本 HTML 只抽段落/标题/引用/列表/图片链接进统一 blocks，脚本、事件属性、
+ * javascript: 链接一律丢弃，原始 HTML 永不落库、永不渲染。纯文本按段落切块，
+ * markdown 图片行保留位置。图片只收 http(s) 直链。
+ */
+export function parseManualPaste(input: { text?: unknown; html?: unknown }): ManualPasteResult | null {
+  const html = String(input?.html ?? '').trim();
+  const text = String(input?.text ?? '').trim();
+  let md = '';
+  if (html && /<[a-z][\s\S]*>/i.test(html)) {
+    md = html
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<(script|style|iframe|object|embed|form|noscript|svg|video|audio)[\s\S]*?<\/\1>/gi, '')
+      .replace(/<img\b[^>]*>/gi, (tag) => {
+        const src = tag.match(/\b(?:data-src|src)\s*=\s*["']([^"']+)["']/i)?.[1] ?? '';
+        const alt = decodeEntities(tag.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? '').replace(/[\[\]]/g, '');
+        const url = decodeEntities(src).trim();
+        return /^https?:\/\//i.test(url) ? `\n\n![${alt}](${url})\n\n` : '\n\n';
+      })
+      .replace(/<h[12]\b[^>]*>/gi, '\n\n## ').replace(/<\/h[12]>/gi, '\n\n')
+      .replace(/<h[3-6]\b[^>]*>/gi, '\n\n### ').replace(/<\/h[3-6]>/gi, '\n\n')
+      .replace(/<blockquote\b[^>]*>/gi, '\n\n> ').replace(/<\/blockquote>/gi, '\n\n')
+      .replace(/<li\b[^>]*>/gi, '\n- ').replace(/<\/li>/gi, '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|section|article|tr|ul|ol|table)>/gi, '\n\n')
+      .replace(/<[^>]+>/g, '');
+    md = decodeEntities(md);
+  } else {
+    md = text;
+  }
+  md = md.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!md) return null;
+  const rawBlocks = blocksFromText(md, []) ?? [];
+  const blocks: ContentBlock[] = rawBlocks.map((b) => b.type === 'image'
+    ? { ...b, asset: { ...b.asset, source: 'manual_paste' as const } }
+    : b);
+  const images = blocks.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image')
+    .map((b) => b.asset);
+  const body = blocks.map((b) => {
+    switch (b.type) {
+      case 'heading': case 'paragraph': case 'quote': return b.text;
+      case 'list': return b.items.join('\n');
+      default: return '';
+    }
+  }).filter(Boolean).join('\n\n').trim();
+  if (!body && !images.length) return null;
+  return {
+    body,
+    blocks,
+    images,
+    paragraph_count: blocks.filter((b) => b.type !== 'image' && b.type !== 'divider').length,
+    image_count: images.length,
+  };
 }
 
 export const parseJson = <T,>(v: any, fallback: T): T => {
