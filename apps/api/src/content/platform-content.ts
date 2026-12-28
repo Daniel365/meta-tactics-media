@@ -1,0 +1,245 @@
+/**
+ * 平台内容统一模型（《平台内容组件封装大规划》§2，梦媒侧契约）。
+ *
+ * 平台差异只允许出现在适配器（网关 / gateway-item 映射）里；入库、详情接口、
+ * 前端形态组件只认这一份。字段全下划线，缺失一律 null，永不冒充真零；
+ * 摘要 digest 与正文 body 分开，封面 / 图片数组 / 视频三者独立。
+ */
+
+export type ContentForm = 'card_note' | 'rich_article' | 'short_video' | 'hotspot';
+
+export interface MediaAsset {
+  url: string;
+  /** 本地代理地址（详情接口填充）；前端 CoverImage 先代理、失败退 url 直链 */
+  proxy_url?: string | null;
+  width: number | null;
+  height: number | null;
+  ratio: string | null;
+  expires_at: string | null;
+  source: 'platform' | 'parsed' | 'uploaded' | 'generated' | 'rendered';
+}
+
+export type ContentBlock =
+  | { type: 'heading'; level: 2 | 3; text: string }
+  | { type: 'paragraph'; text: string }
+  | { type: 'quote'; text: string }
+  | { type: 'list'; items: string[] }
+  | { type: 'image'; asset: MediaAsset; caption: string | null }
+  | { type: 'divider' };
+
+export interface PlatformContent {
+  id: string;
+  platform: string;
+  form: ContentForm;
+  kind: string;
+  source_id: string;
+  url: string;
+  availability_status: 'available' | 'unavailable' | 'unknown';
+  unavailable_reason?: string | null;
+  title: string;
+  body: string | null;
+  digest: string | null;
+  blocks: ContentBlock[] | null;
+  topics: string[];
+  cover: MediaAsset | null;
+  images: MediaAsset[];
+  image_count: number;
+  video: MediaAsset | null;
+  duration_s: number | null;
+  author: {
+    id: string | null;
+    nickname: string | null;
+    avatar_url: string | null;
+    follower_count: number | null;
+    verified: boolean | null;
+  };
+  stats: {
+    likes: number | null;
+    collects: number | null;
+    comments: number | null;
+    shares: number | null;
+    plays: number | null;
+    reads: number | null;
+    watch: number | null;
+  };
+  published_at: string | null;
+  fetched_at: string | null;
+  completeness: { level: 'full' | 'summary' | 'stub'; missing: string[] };
+  enrichable: boolean;
+}
+
+export const numOrNull = (v: any): number | null => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+/** 粉丝 / 播放的 0 是「采集链没取到」不是真零（存量行大量写 0），按未取得处理 */
+export const posOrNull = (v: any): number | null => {
+  const n = numOrNull(v);
+  return n != null && n > 0 ? n : null;
+};
+export const strOrNull = (v: any): string | null => {
+  const s = String(v ?? '').trim();
+  return s ? s : null;
+};
+
+/** 小红书 heif 浏览器解不了，同图换 webp（封面/图片数组/头像统一处理） */
+export const webpIfXhs = (url: string): string =>
+  /xhscdn/i.test(url) ? url.replace('format/heif', 'format/webp') : url;
+
+export function toAsset(raw: any, source: MediaAsset['source'] = 'platform'): MediaAsset | null {
+  if (!raw) return null;
+  const url = typeof raw === 'string' ? raw.trim() : String(raw.url ?? raw.cover_url ?? raw.src ?? '').trim();
+  if (!/^https?:\/\//i.test(url)) return null;
+  const width = posOrNull(raw?.width);
+  const height = posOrNull(raw?.height);
+  const ratio = strOrNull(raw?.ratio) ?? (width && height ? `${width}:${height}` : null);
+  return {
+    url: webpIfXhs(url),
+    width,
+    height,
+    ratio,
+    expires_at: strOrNull(raw?.expires_at),
+    source: (raw?.source as MediaAsset['source']) || source,
+  };
+}
+
+export function toAssets(list: any, source: MediaAsset['source'] = 'platform'): MediaAsset[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: MediaAsset[] = [];
+  for (const raw of list) {
+    const a = toAsset(raw, source);
+    if (!a || seen.has(a.url)) continue;
+    seen.add(a.url);
+    out.push(a);
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+const ARTICLE_PLATFORMS = new Set(['wechat', 'wechat_mp', 'zhihu', 'juejin', 'baijiahao', 'toutiao']);
+const VIDEO_PLATFORMS = new Set(['douyin', 'wechat_channels', 'shipinhao', 'bilibili', 'youtube', 'kuaishou']);
+
+/**
+ * 形态判定：入库即定，页面不再靠平台猜。
+ * 优先级：显式 form > kind 形态（image/hot/note/article/video）> 媒体事实（有视频/多图）
+ * > 平台默认。存量行 kind 只有 hot|work 时靠平台+媒体事实回填。
+ */
+export function deriveForm(input: {
+  form?: any; kind?: any; platform?: any;
+  has_video?: boolean; image_count?: number; duration_s?: number | null;
+}): ContentForm {
+  const form = String(input.form ?? '').trim();
+  if (form === 'card_note' || form === 'rich_article' || form === 'short_video' || form === 'hotspot') return form;
+  const kind = String(input.kind ?? '').trim().toLowerCase();
+  const platform = String(input.platform ?? '').trim().toLowerCase();
+  if (kind === 'hot' || kind === 'hotspot') return 'hotspot';
+  if (kind === 'image' || kind === 'note' || kind === 'card_note' || kind === 'post') return 'card_note';
+  if (kind === 'article' || kind === 'rich_article') return 'rich_article';
+  if (kind === 'video' || kind === 'short_video') return 'short_video';
+  if (ARTICLE_PLATFORMS.has(platform)) return 'rich_article';
+  if (input.has_video) return 'short_video';
+  if ((input.image_count ?? 0) > 0 && platform === 'xiaohongshu') return 'card_note';
+  if ((input.image_count ?? 0) > 1) return 'card_note';
+  if (platform === 'xiaohongshu') {
+    // 无视频事实的小红书存量行：时长>0 才是视频笔记，否则按图文笔记
+    return input.duration_s && input.duration_s > 0 ? 'short_video' : 'card_note';
+  }
+  if (VIDEO_PLATFORMS.has(platform)) return 'short_video';
+  return 'card_note';
+}
+
+/** form → sources.kind（kind 写形态：image/article/video/hot，不再只有 hot|work） */
+export const kindOfForm = (form: ContentForm): string =>
+  ({ card_note: 'image', rich_article: 'article', short_video: 'video', hotspot: 'hot' } as const)[form];
+
+/** 完整度：缺什么明说，驱动「补采详情」与界面明示，不假装齐全 */
+export function completenessOf(c: {
+  form: ContentForm; body?: string | null; digest?: string | null;
+  cover?: MediaAsset | null; images?: MediaAsset[]; video?: MediaAsset | null;
+  author_avatar_url?: string | null; blocks?: ContentBlock[] | null;
+}): { level: 'full' | 'summary' | 'stub'; missing: string[] } {
+  const missing: string[] = [];
+  const hasBody = Boolean(String(c.body ?? '').trim());
+  if (c.form === 'card_note') {
+    if (!c.images?.length) missing.push('images');
+    if (!hasBody) missing.push('body');
+  } else if (c.form === 'rich_article') {
+    if (!hasBody && !c.blocks?.length) missing.push('body');
+    if (!c.cover && !c.images?.length) missing.push('cover');
+  } else if (c.form === 'short_video') {
+    if (!c.cover) missing.push('cover');
+    if (!c.video) missing.push('video');
+  }
+  if (!c.author_avatar_url) missing.push('author_avatar');
+  const core = missing.filter((m) => m !== 'author_avatar');
+  const level = !core.length ? 'full' : (hasBody || c.digest || c.cover || c.images?.length ? 'summary' : 'stub');
+  return { level, missing };
+}
+
+/** markdown / 纯文本 + 图片数组 → 块序列（公众号内文图按出现顺序进 image 块） */
+export function blocksFromText(text: string, images: MediaAsset[] = []): ContentBlock[] | null {
+  const raw = String(text ?? '').trim();
+  if (!raw && !images.length) return null;
+  const blocks: ContentBlock[] = [];
+  const usedImages = new Set<string>();
+  const lines = raw.split(/\r?\n/);
+  let para: string[] = [];
+  let list: string[] = [];
+  const flushPara = () => {
+    const t = para.join('\n').trim();
+    para = [];
+    if (t) blocks.push({ type: 'paragraph', text: t });
+  };
+  const flushList = () => {
+    if (list.length) blocks.push({ type: 'list', items: list });
+    list = [];
+  };
+  for (const line of lines) {
+    const t = line.trim();
+    const img = t.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/);
+    if (img) {
+      flushPara(); flushList();
+      const asset = toAsset(img[2], 'parsed');
+      if (asset) { blocks.push({ type: 'image', asset, caption: img[1] || null }); usedImages.add(asset.url); }
+      continue;
+    }
+    const heading = t.match(/^(#{2,3})\s+(.+)$/);
+    if (heading) {
+      flushPara(); flushList();
+      blocks.push({ type: 'heading', level: heading[1].length as 2 | 3, text: heading[2].trim() });
+      continue;
+    }
+    if (/^>\s?/.test(t)) {
+      flushPara(); flushList();
+      blocks.push({ type: 'quote', text: t.replace(/^>\s?/, '') });
+      continue;
+    }
+    if (/^([-*+]|\d+[.、)])\s+/.test(t)) {
+      flushPara();
+      list.push(t.replace(/^([-*+]|\d+[.、)])\s+/, ''));
+      continue;
+    }
+    if (/^(-{3,}|\*{3,})$/.test(t)) {
+      flushPara(); flushList();
+      blocks.push({ type: 'divider' });
+      continue;
+    }
+    if (!t) { flushPara(); flushList(); continue; }
+    flushList();
+    para.push(t.replace(/^#{1,6}\s+/, ''));
+  }
+  flushPara(); flushList();
+  // 正文里没定位到的内文图按原顺序补在文末，不丢图、不假装位置
+  for (const a of images) {
+    if (!usedImages.has(a.url)) blocks.push({ type: 'image', asset: a, caption: null });
+  }
+  return blocks.length ? blocks : null;
+}
+
+export const parseJson = <T,>(v: any, fallback: T): T => {
+  if (v === null || v === undefined || v === '') return fallback;
+  if (typeof v !== 'string') return v as T;
+  try { return JSON.parse(v) as T; } catch { return fallback; }
+};

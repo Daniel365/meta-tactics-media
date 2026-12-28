@@ -11,6 +11,18 @@ export type LibraryTaskStatus = 'queued' | 'running' | 'done' | 'error' | 'cance
 export type LibraryItemType = 'video' | 'image' | 'article' | 'post' | 'other';
 
 export interface LibraryItem {
+  form?: string;
+  kind?: string;
+  platform?: string;
+  author_info?: any;
+  stats?: any;
+  cover_asset?: any;
+  image_count?: number;
+  digest?: string | null;
+  topics?: string[];
+  completeness?: any;
+  enrichable?: boolean;
+  content?: any;
   id: string;
   title: string;
   url: string;
@@ -73,12 +85,49 @@ export class LibraryService {
       ? fromUrl
       : (platform && platform !== 'manual' ? platform : 'other');
     const hasCover = Boolean(String(r.cover_url ?? '').trim());
+    const form = ['card_note', 'rich_article', 'short_video', 'hotspot'].includes(r.form)
+      ? r.form
+      : (source === 'wechat' ? 'rich_article' : source === 'xiaohongshu' ? 'card_note' : 'short_video');
+    const kind = ({ card_note: 'image', rich_article: 'article', short_video: 'video', hotspot: 'hot' } as Record<string, string>)[form];
+    const num = (v: any) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+    const pos = (v: any) => { const n = num(v); return n != null && n > 0 ? n : null; };
+    const authorInfo = {
+      id: r.author_id || null,
+      nickname: String(r.author ?? '').trim() || null,
+      avatar_url: r.author_avatar_url || null,
+      follower_count: pos(r.fans),
+      verified: r.author_verified === null || r.author_verified === undefined ? null : Boolean(r.author_verified),
+    };
+    const stats = {
+      likes: num(r.likes), collects: num(r.collects), comments: num(r.comments),
+      shares: num(r.shares), plays: pos(r.plays), reads: num(r.reads), watch: num(r.watch),
+    };
+    let completeness: any = null;
+    try { completeness = r.completeness_json ? JSON.parse(r.completeness_json) : null; } catch { completeness = null; }
+    let topics: string[] = [];
+    try { topics = r.topics_json ? JSON.parse(r.topics_json) : []; } catch { topics = []; }
+    const coverAsset = hasCover
+      ? { url: String(r.cover_url), proxy_url: `/api/workspaces/${ws}/library/${encodeURIComponent(id)}/cover`, width: null, height: null, ratio: null, expires_at: null, source: 'platform' }
+      : null;
+    const content = {
+      id, platform: source, form, kind, source_id: String(r.aweme_id ?? ''), url,
+      title: String(r.title ?? '').trim(), body: null, digest: r.digest ?? null, blocks: null,
+      topics, cover: coverAsset, images: [], image_count: 0,
+      video: r.video_url ? { url: r.video_url, width: null, height: null, ratio: null, expires_at: null, source: 'platform' } : null,
+      duration_s: pos(r.duration), author: authorInfo, stats,
+      published_at: r.published_at ?? null, fetched_at: r.created_at ?? null,
+      completeness: completeness ?? { level: 'summary', missing: [] },
+      enrichable: Boolean(url && completeness?.level !== 'full'),
+    };
     return {
+      form, kind, platform: source, author_info: authorInfo, stats,
+      cover_asset: coverAsset, image_count: 0, digest: r.digest ?? null, topics,
+      completeness: content.completeness, enrichable: content.enrichable, content,
       id,
       title: String(r.title ?? '').trim().slice(0, 120) || this.titleFromUrl(url),
       url,
       source,
-      type: this.typeFromUrl(url, r.platform),
+      type: (({ card_note: 'image', rich_article: 'article', short_video: 'video', hotspot: 'post' } as Record<string, LibraryItemType>)[form] ?? this.typeFromUrl(url, r.platform)),
       author: String(r.author ?? '').trim(),
       // 走本工作台的封面代理（服务端补 Referer 并缓存，浏览器不直连会过期的签名直链）
       cover: hasCover ? `/api/workspaces/${ws}/library/${encodeURIComponent(id)}/cover` : '',
@@ -321,7 +370,6 @@ export class LibraryService {
     const src = this.rowOf(workspaceId, id);
     const item = this.toItem(src, workspaceId);
     const sid = String(src.id);
-    const ws = encodeURIComponent(workspaceId);
 
     let fulltext = String(src?.fulltext ?? '');
     let images = this.sources.imagesOf(sid);
@@ -340,29 +388,26 @@ export class LibraryService {
     }
     textSource = !fulltext.trim() ? 'none' : isRealTranscript(fulltext) ? 'page' : 'metadata';
 
-    // 配图统一改写成稳定代理地址：原站直链在浏览器里会 403 / 过期
-    const proxied = images.map((_, i) => `/api/workspaces/${ws}/library/${encodeURIComponent(sid)}/img/${i}`);
-
+    // 统一详情与选题共用同一真源（sources.detailUnified），素材库只补正文抓取状态
+    const unified = this.sources.detailUnified(workspaceId, sid) as any;
     return {
       ...item,
+      ...unified,
+      // 素材库旧字段兼容
+      source: item.source,
+      type: item.type,
+      favorite: item.favorite,
+      createdAt: item.createdAt,
       published_at: String(src?.published_at ?? ''),
       source_id: sid,
       fulltext,
+      body: fulltext || null,
       text_source: textSource,
       text_note: note,
       chars: fulltext.length,
-      excerpt: fulltext.replace(/\s+/g, ' ').trim().slice(0, 160),
-      images: proxied,
+      excerpt: String(src?.digest ?? '').trim() || fulltext.replace(/\s+/g, ' ').trim().slice(0, 160),
       image_sources: images,
       images_source: images.length ? 'sources' : 'none',
-      stats: {
-        likes: Number(src?.likes ?? NaN) || null,
-        comments: src?.comments ?? null,
-        collects: src?.collects ?? null,
-        shares: src?.shares ?? null,
-        plays: src?.plays ?? null,
-      },
-      author: String(src?.author ?? item.author ?? ''),
       fetched_at: new Date().toISOString(),
     };
   }

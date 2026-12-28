@@ -23,6 +23,7 @@
               @change="emit('update:selected', item.id, ($event.target as HTMLInputElement).checked)"
             />
           </label>
+          <CoverImage :asset="normalizeContent(item).cover" :title="item.title" :platform="item.source" ratio="none" class="h-12 w-12 shrink-0 rounded-md" />
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5">
               <Star v-if="item.favorite" class="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
@@ -30,9 +31,9 @@
             </div>
             <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-muted-foreground">
               <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full" :class="sourceColor(item.source)" />{{ sourceLabel(item.source) }}</span>
-              <span v-if="item.author" class="max-w-[140px] truncate">@{{ item.author }}</span>
+              <AuthorLine :author="normalizeContent(item).author" />
+              <StatsLine :content="normalizeContent(item)" />
               <span class="font-mono">{{ formatTime(item.createdAt) }}</span>
-              <a :href="item.url" target="_blank" rel="noreferrer" class="max-w-[220px] truncate font-mono hover:text-primary">{{ item.url }}</a>
             </div>
           </div>
           <div class="flex shrink-0 gap-1">
@@ -53,6 +54,10 @@
 import { Star, Trash2 } from 'lucide-vue-next';
 import type { LibraryItem, TimelineGroup } from './shared';
 import { formatTime, sourceColor, sourceLabel } from './shared';
+import CoverImage from '~/components/platform-content/CoverImage.vue';
+import AuthorLine from '~/components/platform-content/AuthorLine.vue';
+import StatsLine from '~/components/platform-content/StatsLine.vue';
+import { normalizeContent } from '~/components/platform-content/types';
 
 defineProps<{ groups: TimelineGroup[]; selectedIds: number[] }>();
 const emit = defineEmits<{

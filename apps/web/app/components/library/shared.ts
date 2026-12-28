@@ -17,6 +17,18 @@ export interface LibraryItem {
   video_ready?: boolean;
   favorite: boolean;
   createdAt: string;
+  form?: string;
+  kind?: string;
+  platform?: string;
+  author_info?: any;
+  stats?: any;
+  cover_asset?: any;
+  image_count?: number;
+  digest?: string | null;
+  topics?: string[];
+  completeness?: any;
+  enrichable?: boolean;
+  content?: any;
 }
 
 export type RangeFilter = 'all' | '7d' | '30d';

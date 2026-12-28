@@ -78,6 +78,7 @@
 
 <script setup lang="ts">
 import type { SectorGroup } from '~/composables/useBenchmark';
+import { fmtStat } from '~/components/platform-content/types';
 import { chartAxes, chartColors, chartLegend, chartTooltip, tokenColor } from '~/utils/chart-theme';
 
 const props = defineProps<{
@@ -100,7 +101,7 @@ const totalWorks = computed(() => props.groups.reduce((n, g) => n + g.work_count
 const activeGroup = computed(() => props.groups.find((g) => g.key === props.activeKey));
 const centerMain = computed(() => (activeGroup.value ? `${activeGroup.value.share_pct}%` : `${props.groups.length} 赛道`));
 const centerSub = computed(() => (activeGroup.value ? '内容占比' : `共 ${totalWorks.value} 条`));
-const fmt = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0));
+const fmt = fmtStat;
 
 /* ── ① 环形饼图 ───────────────────────────────────────────── */
 const slices = computed(() => props.groups

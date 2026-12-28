@@ -466,7 +466,19 @@ CREATE TABLE IF NOT EXISTS sources (
   -- 视频时长（秒，可带小数）。采集入库直接存，不再只靠 video_intel 按 aweme_id 回查
   duration REAL,
   -- 素材库自己的收藏位：与选题页的 saved（采用/收藏选题）语义分开，互不影响
-  library_favorite INTEGER DEFAULT 0
+  library_favorite INTEGER DEFAULT 0,
+  -- 平台内容统一模型（规划 §2）：形态入库即定，摘要与正文分开，作者/指标真源
+  form TEXT,
+  digest TEXT,
+  author_id TEXT,
+  author_avatar_url TEXT,
+  author_verified INTEGER,
+  reads INTEGER,
+  watch INTEGER,
+  video_url TEXT,
+  topics_json TEXT,
+  blocks_json TEXT,
+  completeness_json TEXT
 );
 
 -- 选题卡的「文案分析 / 选题拆解」结果。
@@ -493,7 +505,9 @@ CREATE TABLE IF NOT EXISTS source_images (
   source_id TEXT,
   url TEXT,
   position INTEGER DEFAULT 0,
-  created_at TEXT
+  created_at TEXT,
+  width INTEGER,
+  height INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_source_images_source ON source_images(source_id, position);
@@ -1356,6 +1370,80 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate sources metrics failed: ${(e as Error).message}`);
+    }
+    // 平台内容统一模型：老库补 form/digest/作者/reads/watch/视频/话题/块/完整度列，
+    // 并一次性回填存量行（cover_url→cover 读时归一、source_images→images、
+    // author 字符串→nickname、kind+platform→form、kind 写形态），不要求用户重采。
+    try {
+      const colsNow = cols('sources').map((c) => c.name);
+      const defs: Record<string, string> = {
+        form: 'TEXT', digest: 'TEXT', author_id: 'TEXT', author_avatar_url: 'TEXT',
+        author_verified: 'INTEGER', reads: 'INTEGER', watch: 'INTEGER', video_url: 'TEXT',
+        topics_json: 'TEXT', blocks_json: 'TEXT', completeness_json: 'TEXT',
+      };
+      for (const [col, def] of Object.entries(defs)) {
+        if (colsNow.length && !colsNow.includes(col)) {
+          this.db.exec(`ALTER TABLE sources ADD COLUMN ${col} ${def}`);
+          this.logger.log(`migrate: sources.${col} added`);
+        }
+      }
+      const imgCols = cols('source_images').map((c) => c.name);
+      for (const col of ['width', 'height']) {
+        if (imgCols.length && !imgCols.includes(col)) {
+          this.db.exec(`ALTER TABLE source_images ADD COLUMN ${col} INTEGER`);
+        }
+      }
+      const rows = this.db.prepare(
+        `SELECT s.id, s.platform, s.kind, s.form, s.cover_url, s.fulltext, s.digest, s.duration, s.aweme_id,
+                s.author_avatar_url, s.video_url, s.completeness_json,
+                (SELECT COUNT(*) FROM source_images si WHERE si.source_id = s.id) AS image_count
+         FROM sources s`,
+      ).all() as any[];
+      const articlePlatforms = new Set(['wechat', 'wechat_mp', 'zhihu', 'juejin', 'baijiahao', 'toutiao']);
+      const videoPlatforms = new Set(['douyin', 'wechat_channels', 'shipinhao', 'bilibili', 'youtube', 'kuaishou']);
+      const kindOf: Record<string, string> = { card_note: 'image', rich_article: 'article', short_video: 'video', hotspot: 'hot' };
+      const upd = this.db.prepare('UPDATE sources SET form=?, kind=?, completeness_json=? WHERE id=?');
+      let backfilled = 0;
+      for (const r of rows) {
+        const kind = String(r.kind ?? '').toLowerCase();
+        const platform = String(r.platform ?? '').toLowerCase();
+        let form = ['card_note', 'rich_article', 'short_video', 'hotspot'].includes(r.form) ? r.form : '';
+        if (!form) {
+          // 存量 kind=hot 有两种历史含义：热点线索 / 低粉爆款作品；有作品 id 的是后者
+          if ((kind === 'hot' || kind === 'hotspot') && !r.aweme_id) form = 'hotspot';
+          else if (kind === 'image' || kind === 'note' || kind === 'post') form = 'card_note';
+          else if (kind === 'article') form = 'rich_article';
+          else if (kind === 'video') form = 'short_video';
+          else if (articlePlatforms.has(platform)) form = 'rich_article';
+          else if (r.video_url) form = 'short_video';
+          else if (platform === 'xiaohongshu') form = Number(r.duration) > 0 && !Number(r.image_count) ? 'short_video' : 'card_note';
+          else if (videoPlatforms.has(platform)) form = 'short_video';
+          else form = 'card_note';
+        }
+        const missing: string[] = [];
+        const hasBody = Boolean(String(r.fulltext ?? '').trim());
+        if (form === 'card_note') {
+          if (!Number(r.image_count)) missing.push('images');
+          if (!hasBody) missing.push('body');
+        } else if (form === 'rich_article') {
+          if (!hasBody) missing.push('body');
+          if (!r.cover_url && !Number(r.image_count)) missing.push('cover');
+        } else if (form === 'short_video') {
+          if (!r.cover_url) missing.push('cover');
+          if (!r.video_url) missing.push('video');
+        }
+        if (!r.author_avatar_url) missing.push('author_avatar');
+        const core = missing.filter((m) => m !== 'author_avatar');
+        const level = !core.length ? 'full' : (hasBody || r.digest || r.cover_url || Number(r.image_count) ? 'summary' : 'stub');
+        const completeness = JSON.stringify({ level, missing });
+        if (r.form !== form || r.kind !== kindOf[form] || r.completeness_json !== completeness) {
+          upd.run(form, kindOf[form], completeness, r.id);
+          backfilled++;
+        }
+      }
+      if (backfilled) this.logger.log(`migrate: platform-content backfill rows=${backfilled}/${rows.length}`);
+    } catch (e) {
+      this.logger.warn(`migrate platform-content failed: ${(e as Error).message}`);
     }
     // 老库补 users.password_hash：登录即注册要存密码摘要
     try {

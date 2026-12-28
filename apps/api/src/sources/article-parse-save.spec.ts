@@ -30,8 +30,11 @@ const fakeDb = {
     rows.find((r) => r.id === id && (!workspaceId || r.workspace_id === workspaceId)),
   run: (sql: string, ...args: any[]) => {
     if (sql.startsWith('INSERT INTO sources')) {
-      const [id, workspace_id, platform, title, author, url, kind, fans, likes, published_at, fulltext, saved, created_at, cover_url] = args;
-      rows.push({ id, workspace_id, platform, title, author, url, kind, fans, likes, published_at, fulltext, saved, created_at, cover_url });
+      // 按列名映射，不写死位置：统一模型加列后假 DB 不用跟着改
+      const cols = sql.match(/INSERT INTO sources \(([^)]+)\)/)?.[1].split(',').map((c) => c.trim()) ?? [];
+      const row: any = {};
+      cols.forEach((c, i) => { row[c] = args[i]; });
+      rows.push(row);
     }
     // source_images / UPDATE 在本测里只需不抛错
     return { changes: 1 };

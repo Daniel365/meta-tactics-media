@@ -71,8 +71,9 @@
 
 <script setup lang="ts">
 import type { SectorCreator } from '~/composables/useBenchmark';
+import { fmtStat } from '~/components/platform-content/types';
 
 defineProps<{ creator: SectorCreator; followed?: boolean; following?: boolean }>();
 const emit = defineEmits<{ follow: [SectorCreator]; open: [] }>();
-const fmt = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0));
+const fmt = fmtStat;
 </script>

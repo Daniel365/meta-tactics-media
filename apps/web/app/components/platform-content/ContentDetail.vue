@@ -1,0 +1,201 @@
+<template>
+  <!--
+    平台内容详情：按 form 路由（废除无条件 video）。
+    card_note 图卡轮播+文案 / rich_article 文章块流+内文图 /
+    short_video 视频播放+文案 / hotspot 热点线索。
+    打开时 completeness 非 full 且可补采 → 自动补采一次，原按钮 loading，完成后刷新。
+  -->
+  <div class="grid min-h-0 flex-1 gap-0 lg:grid-cols-[minmax(0,1fr)_360px]" data-content-detail :data-form="content.form">
+    <!-- 主区 -->
+    <div class="flex min-h-0 flex-col overflow-hidden">
+      <MediaGallery
+        v-if="content.form === 'card_note'"
+        :images="galleryImages"
+        :index="imageIndex"
+        @update:index="imageIndex = $event"
+      />
+      <div v-else-if="content.form === 'rich_article'" class="min-h-0 flex-1 overflow-y-auto bg-[#111114]">
+        <article class="mx-auto w-full max-w-[68ch] px-5 py-6 text-[14px] sm:px-8" data-detail-article>
+          <h1 class="text-[20px] font-semibold leading-snug text-white">{{ content.title || '未命名长文' }}</h1>
+          <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11.5px] text-white/55">
+            <AuthorLine :author="content.author" show-fans dark />
+            <span v-if="content.published_at">发布 {{ dateLabel }}</span>
+          </div>
+          <p v-if="content.digest" class="mt-4 rounded-lg bg-white/5 px-3 py-2.5 text-[12.5px] leading-relaxed text-white/65">{{ content.digest }}</p>
+          <div v-if="content.blocks?.length" class="mt-5 grid gap-4 text-[14px] leading-[1.9] text-white/85">
+            <template v-for="(block, i) in content.blocks" :key="i">
+              <h2 v-if="block.type === 'heading' && block.level === 2" class="text-[16px] font-semibold text-white">{{ block.text }}</h2>
+              <h3 v-else-if="block.type === 'heading'" class="text-[14.5px] font-semibold text-white">{{ block.text }}</h3>
+              <p v-else-if="block.type === 'paragraph'" class="whitespace-pre-wrap break-words">{{ block.text }}</p>
+              <blockquote v-else-if="block.type === 'quote'" class="border-l-2 border-white/25 pl-3 text-white/70">{{ block.text }}</blockquote>
+              <ul v-else-if="block.type === 'list'" class="list-disc pl-5">
+                <li v-for="(li, j) in block.items" :key="j">{{ li }}</li>
+              </ul>
+              <figure v-else-if="block.type === 'image'" class="grid gap-1">
+                <img :src="blockImageSrc(block.asset)" :alt="block.caption ?? ''" class="w-full rounded-lg border border-white/10" loading="lazy" referrerpolicy="no-referrer" />
+                <figcaption v-if="block.caption" class="text-center text-[11px] text-white/45">{{ block.caption }}</figcaption>
+              </figure>
+              <hr v-else class="border-white/10" />
+            </template>
+          </div>
+          <p v-else-if="content.body" class="mt-5 whitespace-pre-wrap break-words text-[14px] leading-[1.9] text-white/85">{{ content.body }}</p>
+          <p v-else class="mt-5 rounded-lg border border-white/10 px-3 py-2.5 text-[12.5px] leading-relaxed text-white/50">
+            {{ enrichNote || '这条素材还没有正文。补采后仍没有时，可打开原文查看。' }}
+          </p>
+        </article>
+      </div>
+      <div v-else-if="content.form === 'short_video'" class="relative flex min-h-0 flex-1 items-center justify-center bg-black p-3">
+        <video
+          v-if="content.video?.url"
+          :src="content.video.url"
+          class="max-h-full max-w-full rounded-lg"
+          controls
+          playsinline
+          :poster="content.cover?.proxy_url ?? content.cover?.url"
+        />
+        <div v-else class="grid w-[min(420px,86vw)] gap-3 text-center">
+          <CoverImage :asset="content.cover" :title="content.title" :platform="content.platform" ratio="16:9" class="rounded-lg" />
+          <p class="text-[12px] leading-relaxed text-white/55">视频直链未取到（搜索结果不回传播放地址）。补采详情或打开原作可看播放。</p>
+        </div>
+      </div>
+      <div v-else class="min-h-0 flex-1 overflow-y-auto bg-[#111114] p-5">
+        <div class="mx-auto grid w-full max-w-[68ch] gap-3">
+          <CoverImage :asset="content.cover" :title="content.title" :platform="content.platform" ratio="16:9" class="rounded-lg" />
+          <h1 class="text-[18px] font-semibold leading-snug text-white">{{ content.title }}</h1>
+          <p class="text-[13px] leading-relaxed text-white/70">{{ content.digest || content.body || '热点线索：只有词与热度，还没有对应作品正文。' }}</p>
+          <div v-if="content.topics.length" class="flex flex-wrap gap-1.5">
+            <span v-for="t in content.topics" :key="t" class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/70">#{{ t }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 信息栏 -->
+    <aside class="min-h-0 overflow-y-auto border-t border-white/10 bg-[#111114] p-4 text-[14px] lg:border-l lg:border-t-0" data-detail-info>
+      <div class="grid gap-1">
+        <span class="text-[11px] text-white/50">{{ platformTextOf(content.platform) }} · {{ FORM_LABEL[content.form] }}</span>
+        <AuthorLine :author="content.author" show-fans dark class="text-[13px]" />
+      </div>
+      <h2 v-if="content.form !== 'rich_article'" class="mt-3 text-[14px] font-semibold leading-snug text-white">{{ content.title }}</h2>
+      <StatsLine :content="content" variant="full" dark class="mt-3" />
+      <CompletenessHint :content="content" :loading="enriching" class="mt-3" @enrich="enrich" />
+      <p v-if="enrichNote" class="mt-2 text-[11.5px] leading-relaxed text-amber-300/80">{{ enrichNote }}</p>
+      <section v-if="content.form === 'card_note' && (content.body || content.digest)" class="mt-3 rounded-lg bg-white/5 p-3">
+        <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">文案</h3>
+        <p class="whitespace-pre-wrap text-[12.5px] leading-relaxed text-white/80">{{ content.body || content.digest }}</p>
+      </section>
+      <div v-if="content.topics.length" class="mt-3 flex flex-wrap gap-1.5">
+        <span v-for="t in content.topics" :key="t" class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/70">#{{ t }}</span>
+      </div>
+      <p v-if="content.published_at" class="mt-3 text-[11.5px] text-white/45">发布 {{ dateLabel }}</p>
+      <a
+        v-if="content.url"
+        :href="content.url"
+        target="_blank"
+        rel="noopener"
+        class="mt-4 inline-flex items-center gap-1 text-[12px] text-white/70 hover:text-white"
+      ><ExternalLink class="h-3.5 w-3.5" />在原站打开</a>
+      <p v-if="loading" class="mt-3 text-[11.5px] text-white/45" role="status">加载详情…</p>
+    </aside>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ExternalLink } from 'lucide-vue-next';
+import CoverImage from './CoverImage.vue';
+import AuthorLine from './AuthorLine.vue';
+import StatsLine from './StatsLine.vue';
+import MediaGallery from './MediaGallery.vue';
+import CompletenessHint from './CompletenessHint.vue';
+import { FORM_LABEL, normalizeContent, platformTextOf, type MediaAsset, type PlatformContent } from './types';
+
+const props = defineProps<{
+  item: any;
+  workspaceId?: string;
+  /** source = 选题 sources 详情；library = 素材库详情（同一真源） */
+  kind?: 'source' | 'library';
+}>();
+const emit = defineEmits<{ loaded: [content: PlatformContent] }>();
+
+const api = useApi();
+const detail = ref<any>(null);
+const loading = ref(false);
+const enriching = ref(false);
+const enrichNote = ref('');
+const imageIndex = ref(0);
+let seq = 0;
+let enrichTriedFor = '';
+
+const content = computed<PlatformContent>(() => normalizeContent(detail.value ?? props.item));
+const galleryImages = computed<MediaAsset[]>(() =>
+  content.value.images.length ? content.value.images : (content.value.cover ? [content.value.cover] : []),
+);
+const dateLabel = computed(() => {
+  const raw = content.value.published_at;
+  if (!raw) return '';
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+});
+const blockImageSrc = (asset: MediaAsset) => {
+  const hit = content.value.images.find((a) => a.url === asset.url);
+  return hit?.proxy_url ?? asset.proxy_url ?? asset.url;
+};
+
+const detailPath = () => {
+  const id = String(props.item?.source_id ?? props.item?.id ?? '');
+  if (!id || !props.workspaceId) return '';
+  const ws = encodeURIComponent(props.workspaceId);
+  return props.kind === 'library'
+    ? `/workspaces/${ws}/library/${encodeURIComponent(id)}/detail`
+    : `/workspaces/${ws}/sources/${encodeURIComponent(id)}/detail`;
+};
+
+const load = async () => {
+  const mySeq = ++seq;
+  detail.value = null;
+  enrichNote.value = '';
+  imageIndex.value = 0;
+  const path = detailPath();
+  if (!path) return;
+  loading.value = true;
+  try {
+    const res = await api.get(path);
+    if (mySeq !== seq) return;
+    detail.value = res;
+    emit('loaded', content.value);
+    // 点开补：非 full 且可补采时自动补一次（后端有冷却，不重复打上游）
+    const key = `${props.workspaceId}:${content.value.id}`;
+    if (content.value.completeness.level !== 'full' && content.value.enrichable && enrichTriedFor !== key) {
+      enrichTriedFor = key;
+      void enrich();
+    }
+  } catch (e: any) {
+    if (mySeq === seq) enrichNote.value = e?.message ?? '详情加载失败';
+  } finally {
+    if (mySeq === seq) loading.value = false;
+  }
+};
+
+const enrich = async () => {
+  const id = String(props.item?.source_id ?? props.item?.id ?? '');
+  if (!id || !props.workspaceId || enriching.value) return;
+  enriching.value = true;
+  enrichNote.value = '';
+  try {
+    const res = await api.post(
+      `/workspaces/${encodeURIComponent(props.workspaceId)}/sources/${encodeURIComponent(id)}/enrich`,
+      {},
+    );
+    detail.value = res;
+    if (res?.enrich_note) enrichNote.value = res.enrich_note;
+    emit('loaded', content.value);
+  } catch (e: any) {
+    enrichNote.value = e?.message ?? '补采失败，稍后再试';
+  } finally {
+    enriching.value = false;
+  }
+};
+
+watch(() => [props.item?.id, props.item?.source_id, props.workspaceId], load, { immediate: true });
+defineExpose({ enrich, content, getImageIndex: () => imageIndex.value, setImageIndex: (n: number) => { imageIndex.value = n; } });
+</script>

@@ -89,8 +89,21 @@ export class SourcesController {
     return this.svc.saveCollectRules(id, body ?? {});
   }
 
+  /** 统一详情（平台内容组件）：完整 PlatformContent，含 images/blocks/author/stats/completeness */
+  @Get(':sid/detail')
+  detailUnified(@Param('id') id: string, @Param('sid') sid: string) {
+    return this.svc.detailUnified(id, sid);
+  }
+
+  /** 补采详情：completeness 非 full 时后端 enrich 回填（公众号 parse / 小红书详情），前端原按钮 loading */
+  @UseGuards(CollectRiskGuard)
+  @Post(':sid/enrich')
+  enrich(@Req() req: any, @Param('id') id: string, @Param('sid') sid: string) {
+    return this.svc.enrichDetail(id, sid, { userId: this.risk.userIdForRequest(req, id) });
+  }
+
   @Get(':sid')
-  detail(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.detail(sid, id); }
+  detail(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.detailUnified(id, sid); }
 
   @Post(':sid/save')
   save(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.toggleSave(sid, id); }

@@ -69,19 +69,11 @@
         <aside class="min-h-0 overflow-y-auto border-t border-white/10 bg-[#111114] p-4 lg:border-l lg:border-t-0" data-preview-info>
           <div v-if="loading" class="grid gap-3"><Skeleton variant="text" class="!bg-white/10 w-1/2" /><Skeleton variant="text" class="!bg-white/10 w-2/3" /><Skeleton class="!bg-white/10 h-24" /></div>
           <template v-else-if="detail">
-            <div class="flex items-start gap-3">
-              <img v-if="detail.author?.avatar_url" :src="detail.author.avatar_url" alt="头像" class="h-10 w-10 shrink-0 rounded-full border border-white/10 object-cover" referrerpolicy="no-referrer" />
-              <div v-else class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-[13px]">@</div>
-              <div class="min-w-0 grid gap-0.5">
-                <strong class="truncate text-[13.5px]">{{ detail.author?.nickname || detail.author_nickname || '未知作者' }}</strong>
-                <span class="text-[11px] text-white/50">粉丝 {{ fmt(detail.author?.follower_count ?? detail.author_followers) }}</span>
-              </div>
-            </div>
+            <AuthorLine :author="videoContent.author" show-fans dark class="text-[13.5px]" />
             <h2 class="mt-3 text-[14px] font-semibold leading-snug">{{ detail.title || detail.desc }}</h2>
-            <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-white/60">
-              <span>播放 {{ fmt(detail.stats?.plays) }}</span><span>点赞 {{ fmt(detail.stats?.likes) }}</span><span>评论 {{ fmt(detail.stats?.comments) }}</span><span>分享 {{ fmt(detail.stats?.shares) }}</span><span>收藏 {{ fmt(detail.stats?.collects) }}</span>
-              <span v-if="detail.duration">时长 {{ Math.round(detail.duration) }}s</span>
-            </div>
+            <StatsLine :content="videoContent" variant="full" dark class="mt-2">
+              <span v-if="detail.duration" class="text-[11px] text-white/50">时长 {{ Math.round(detail.duration) }}s</span>
+            </StatsLine>
             <div v-if="detail.hashtags?.length" class="mt-2 flex flex-wrap gap-1.5">
               <span v-for="tag in detail.hashtags" :key="tag" class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/70">{{ tag }}</span>
             </div>
@@ -114,6 +106,9 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronUp, ExternalLink, RotateCw, X } from 'lucide-vue-next';
 import { normalizePlatform, platformLabel } from '~/constants/catalog';
+import AuthorLine from '~/components/platform-content/AuthorLine.vue';
+import StatsLine from '~/components/platform-content/StatsLine.vue';
+import { fmtStat, normalizeContent } from '~/components/platform-content/types';
 
 const props = withDefaults(defineProps<{
   open: boolean;
@@ -177,7 +172,8 @@ const normaliseItem = (item: any) => ({
   comments: [],
   comments_source: 'unavailable',
 });
-const fmt = (n: number) => n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0);
+const fmt = fmtStat;
+const videoContent = computed(() => normalizeContent({ ...detail.value, form: 'short_video', platform: detail.value?.platform ?? 'douyin' }));
 const sourceLabelOf = (v?: string) => platformLabel(normalizePlatform(v ?? 'other')) || '其他来源';
 const commentSourceLabel = computed(() => ({ upstream: '来自上游', apify: '来自热评抓取', upstream_empty: '上游暂无评论', unavailable: '评论暂不可用' }[detail.value?.comments_source] ?? '评论'));
 const commentNote = computed(() => detail.value?.comments_source === 'unavailable' || detail.value?.comments_source === 'upstream_empty' ? (detail.value?.comments_note ?? '评论区暂不可用') : '');

@@ -152,6 +152,7 @@
 
 <script setup lang="ts">
 import type { SectorCreator, SectorGroup } from '~/composables/useBenchmark';
+import { fmtStat } from '~/components/platform-content/types';
 
 const props = defineProps<{ bm: ReturnType<typeof useBenchmark> }>();
 const emit = defineEmits<{ openMonitors: [SectorCreator] }>();
@@ -213,5 +214,5 @@ const onFollow = async (c: SectorCreator) => {
   }
 };
 
-const fmt = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0));
+const fmt = fmtStat;
 </script>

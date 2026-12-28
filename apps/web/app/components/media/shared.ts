@@ -1,4 +1,5 @@
 import { normalizePlatform, platformLabel as catalogLabel } from '~/constants/catalog';
+import { FORM_LABEL, deriveForm, fmtStat } from '~/components/platform-content/types';
 
 /** 卡片共用的时间格式：素材库原有的口径，雷达/情报列表也用它，避免三处各写一份 */
 export const formatTime = (value?: string) => {
@@ -64,12 +65,8 @@ export interface MediaItem {
  * 平台没回传的指标显示「—」看着像 0，真实的 0 赞又被当成缺数据。
  * 选题卡靠这个区别决定「数据分析 · 部分指标待补」要不要提示，不能混。
  */
-export const fmtNum = (v: any) => {
-  if (v === null || v === undefined || v === '') return '—';
-  const n = Number(v);
-  if (!Number.isFinite(n)) return '—';
-  return n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n);
-};
+/** 全站同一格式化（platform-content/types.fmtStat）：null 显「—」，真 0 显 0 */
+export const fmtNum = fmtStat;
 
 export const platformText = (key?: string) => {
   if (!key) return '';
@@ -81,10 +78,10 @@ export const platformText = (key?: string) => {
 export const fromSource = (item: any): MediaItem => ({
   id: item.id,
   title: item.title ?? '',
-  author: item.author ?? '',
+  author: typeof item.author === 'object' ? (item.author?.nickname ?? '') : (item.author ?? item.author_info?.nickname ?? ''),
   platform: item.platform ?? 'other',
   kind: item.kind,
-  kindLabel: item.kind === 'image' || item.platform === 'wechat' ? '图文' : item.kind === 'hot' ? '热点线索' : item.platform === 'xiaohongshu' ? '笔记' : '视频',
+  kindLabel: FORM_LABEL[deriveForm(item)],
   cover: item.cover ?? item.cover_url ?? '',
   coverSourceUrl: item.cover_source_url ?? '',
   url: item.url,
@@ -130,10 +127,10 @@ export const fromIntel = (v: any): MediaItem => ({
 export const fromLibrary = (i: any): MediaItem => ({
   id: i.id,
   title: i.title ?? '',
-  author: i.author ?? '',
+  author: typeof i.author === 'object' ? (i.author?.nickname ?? '') : (i.author ?? i.author_info?.nickname ?? ''),
   platform: i.source ?? 'other',
   kind: i.type,
-  kindLabel: ({ video: '视频', image: '图片', article: '图文', post: '动态', import: '导入', analysis: '分析', render: '成片' } as Record<string, string>)[i.type ?? ''] ?? '其他',
+  kindLabel: FORM_LABEL[deriveForm(i)],
   cover: i.cover ?? '',
   coverSourceUrl: i.cover_source_url ?? '',
   url: i.url,

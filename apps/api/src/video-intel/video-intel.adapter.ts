@@ -23,7 +23,17 @@ export interface VideoItem {
     follower_count: number;
     avatar_url: string;
   };
-  stats: { plays: number; likes: number; comments: number; shares: number; collects: number; reads?: number };
+  stats: { plays: number; likes: number; comments: number; shares: number; collects: number; reads?: number; watch?: number | null };
+  /** 平台内容统一模型（§2）：形态/封面/图片数组/视频/摘要/正文块/作者/完整度，入库原样落 sources */
+  form?: string;
+  cover?: any;
+  images?: any[];
+  video?: any;
+  digest?: string | null;
+  body?: string | null;
+  blocks?: any[] | null;
+  author_verified?: boolean | null;
+  completeness?: { level: string; missing: string[] } | null;
   duration?: number | null;
   hashtags: string[];
   status?: string;

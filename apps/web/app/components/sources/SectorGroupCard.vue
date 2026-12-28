@@ -68,6 +68,7 @@
 
 <script setup lang="ts">
 import type { SectorGroup } from '~/composables/useBenchmark';
+import { fmtStat } from '~/components/platform-content/types';
 
 const props = defineProps<{ group: SectorGroup; index: string; active?: boolean; activeSub?: string }>();
 const emit = defineEmits<{ drill: [group: string, sub: string] }>();
@@ -77,5 +78,5 @@ const s = computed(() => props.group.series?.[0] ?? {
 });
 const change = computed(() => s.value.change ?? 0);
 const trend = computed(() => s.value.trend ?? '样本不足');
-const fmt = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0));
+const fmt = fmtStat;
 </script>

@@ -1,4 +1,7 @@
 import type { VideoItem, VideoSource } from '../video-intel/video-intel.adapter';
+import {
+  completenessOf, deriveForm, numOrNull, strOrNull, toAsset, toAssets, webpIfXhs,
+} from '../content/platform-content';
 
 /**
  * gateway 的 ContentItem → metadream 的 VideoItem。
@@ -59,56 +62,87 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
   const media: any[] = Array.isArray(c.media) ? c.media : [];
   const stats = c.stats ?? {};
   const author = c.author ?? {};
-  // 时长：顶层 duration_s 优先（视频号/抖音都给），其次 media 里 video 项，
-  // 再其次任意 media 项。只取 media[0] 会在封面图排第一（小红书热作/视频号无直链）时丢时长。
+  const platform = String(c.platform ?? extra.category ?? '').trim();
+  // 时长：顶层 duration_s 优先，其次 media 里 video 项，再其次任意 media 项。
   const pos = (v: any) => (typeof v === 'number' && v > 0 ? v : null);
   const duration = pos(c.duration_s)
     ?? pos(media.find((x) => x?.type === 'video')?.duration_s)
     ?? pos(media.find((x) => pos(x?.duration_s) != null)?.duration_s);
-  const rawCover = media.map((x) => x?.cover_url || x?.url).find((u) => typeof u === 'string' && u) ?? '';
-  // 小红书封面常给 heif，浏览器解不了会误报失效；同图换 webp
-  const cover = /xhscdn/i.test(rawCover) ? rawCover.replace('format/heif', 'format/webp') : rawCover;
+
+  // 统一模型新字段优先，旧字段回退（网关并行补字段期间两边都要能读）：
+  // cover/images/video 独立成字段，不再靠 media[0] 猜；media[] 只作旧通道回退。
+  const mediaImages = media.filter((x) => x?.type === 'image' || (!x?.type && (x?.url || x?.cover_url)));
+  const images = toAssets(
+    Array.isArray(c.images) && c.images.length ? c.images : mediaImages,
+  );
+  const coverAsset = toAsset(c.cover)
+    ?? toAsset(media.map((x) => x?.cover_url).find((u) => typeof u === 'string' && u))
+    ?? images[0]
+    ?? null;
+  const cover = coverAsset ? webpIfXhs(coverAsset.url) : '';
+  const videoAsset = toAsset(c.video)
+    ?? toAsset(media.find((x) => x?.type === 'video' && x?.url)?.url)
+    ?? (strOrNull(c.video_url) ? toAsset(c.video_url) : null);
+  const body = strOrNull(c.body) ?? strOrNull(c.content) ?? strOrNull(c.text);
+  const digest = strOrNull(c.digest) ?? strOrNull(c.summary) ?? strOrNull(c.description);
+  const form = deriveForm({
+    form: c.form, kind: c.kind, platform,
+    has_video: Boolean(videoAsset), image_count: images.length, duration_s: duration,
+  });
+  const authorAvatar = strOrNull(author.avatar_url) ?? strOrNull(author.avatar);
+  const completeness = c.completeness?.level
+    ? { level: String(c.completeness.level), missing: Array.isArray(c.completeness.missing) ? c.completeness.missing.map(String) : [] }
+    : completenessOf({
+        form, body, digest, cover: coverAsset, images, video: videoAsset,
+        author_avatar_url: authorAvatar, blocks: Array.isArray(c.blocks) ? c.blocks : null,
+      });
 
   return {
-    aweme_id: String(c.id ?? ''),
+    aweme_id: String(c.id ?? c.source_id ?? ''),
     source,
     account_id: null,
     account_name: null,
     keyword: null,
-    category: null,
+    category: platform || null,
     url: c.url ?? null,
     cover_url: cover,
-    // 搜索/热榜接口不返回播放直链。留空串表示「不可播放」，
-    // 而不是拼一个猜测的 URL 让前端去撞 403。
-    video_url: '',
+    // 有真直链才给；没有留空串表示「不可播放」，不拼猜测 URL 让前端撞 403。
+    video_url: videoAsset?.url ?? '',
     title: String(c.title ?? ''),
     author: {
-      nickname: String(author.nickname ?? ''),
+      nickname: String(author.nickname ?? author.name ?? ''),
       unique_id: String(author.id ?? ''),
       sec_uid: String(author.id ?? ''),
       follower_count: typeof author.follower_count === 'number' ? author.follower_count : 0,
-      avatar_url: author.avatar_url ?? '',
+      avatar_url: authorAvatar ? webpIfXhs(authorAvatar) : '',
     },
     stats: {
-      plays: typeof stats.play === 'number' ? stats.play : 0,
-      likes: typeof stats.like === 'number' ? stats.like : 0,
-      comments: typeof stats.comment === 'number' ? stats.comment : 0,
-      shares: typeof stats.share === 'number' ? stats.share : 0,
-      collects: typeof stats.collect === 'number' ? stats.collect : 0,
-      // 公众号阅读量在条目顶层 read_count（不在 stats 里）；丢了它公众号就只能拿点赞卡门槛，永远过不了
-      reads: typeof c.read_count === 'number' ? c.read_count
-        : typeof stats.read === 'number' ? stats.read
-        : typeof stats.reads === 'number' ? stats.reads : 0,
+      plays: numOrNull(stats.plays ?? stats.play) ?? 0,
+      likes: numOrNull(stats.likes ?? stats.like) ?? 0,
+      comments: numOrNull(stats.comments ?? stats.comment) ?? 0,
+      shares: numOrNull(stats.shares ?? stats.share) ?? 0,
+      collects: numOrNull(stats.collects ?? stats.collect) ?? 0,
+      // 公众号阅读量：stats.reads 优先，旧顶层 read_count / stats.read 回退；与 plays 分开
+      reads: numOrNull(stats.reads ?? stats.read ?? c.read_count) ?? 0,
+      watch: numOrNull(stats.watch ?? stats.watching ?? c.watch_count),
     },
-    // gateway 已经把它转成秒；metadream 的 duration 也是秒。没取到是 null，不补 0
     duration,
-    hashtags: Array.isArray(c.topics) ? c.topics.map((t: any) => String(t.name ?? '')).filter(Boolean) : [],
+    hashtags: Array.isArray(c.topics)
+      ? c.topics.map((t: any) => String(typeof t === 'string' ? t : t?.name ?? '')).filter(Boolean)
+      : [],
     status: 'new',
-    // 发布时间原样透传（可为 null）：丢掉它，采集的「近 N 天」过滤就无从判断，
-    // 入库还会拿抓取时间冒充发布时间，旧作看起来像新作。
     published_at: c.published_at ? String(c.published_at) : null,
     fetched_at: String(c.fetched_at ?? new Date().toISOString()),
     unavailable_reason: unavailableReasonOf(c.title, (c.platform_fields ?? {}) as Record<string, any>, c),
+    form,
+    cover: coverAsset,
+    images,
+    video: videoAsset,
+    digest,
+    body,
+    blocks: Array.isArray(c.blocks) ? c.blocks : null,
+    author_verified: typeof author.verified === 'boolean' ? author.verified : null,
+    completeness,
     ...extra,
   };
 }

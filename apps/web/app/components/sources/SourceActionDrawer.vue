@@ -14,12 +14,13 @@
     <template #header>
       <div class="grid min-w-0 flex-1 gap-2">
         <div class="flex min-w-0 items-start gap-2.5">
-          <div class="h-11 w-9 shrink-0 overflow-hidden rounded-md bg-secondary" aria-hidden="true">
-            <img v-if="coverSrc" :src="coverSrc" :alt="item?.title" class="h-full w-full object-cover" referrerpolicy="no-referrer" />
-          </div>
+          <CoverImage :asset="content.cover" :title="item?.title" :platform="content.platform" ratio="none" class="h-11 w-9 shrink-0 rounded-md" />
           <div class="grid min-w-0 flex-1 gap-0.5">
             <h2 class="truncate text-[14px] font-semibold leading-snug" :title="item?.title">{{ item?.title || '未命名素材' }}</h2>
-            <p class="truncate text-[11.5px] leading-relaxed text-muted-foreground">{{ summaryLine }}</p>
+            <div class="flex min-w-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
+              <span class="shrink-0">{{ platformText }} · {{ FORM_LABEL[content.form] }}</span>
+              <AuthorLine :author="content.author" class="min-w-0" />
+            </div>
           </div>
           <!-- 查看原作：原来在卡片的 ⋯ 菜单里，菜单取消后挪到这里，跟着素材信息一起出现 -->
           <a
@@ -175,9 +176,9 @@
             <p class="text-[10.5px] font-medium uppercase tracking-[0.12em] text-muted-foreground">原作参考</p>
             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
               <span class="font-medium text-foreground">{{ platformText }}</span>
-              <span v-if="item?.author">@{{ item.author }}</span>
+              <AuthorLine :author="content.author" />
               <span v-if="item?.published_at">{{ fmtDate(item.published_at) }} 发布</span>
-              <span>赞 {{ fmtNum(item?.likes) }} · 藏 {{ fmtNum(item?.collects) }} · 评 {{ fmtNum(item?.comments) }}</span>
+              <StatsLine :content="content" variant="full" />
               <a v-if="item?.url" :href="item.url" target="_blank" rel="noopener" class="ml-auto underline decoration-border underline-offset-4 hover:text-foreground">查看原作 ↗</a>
             </div>
             <details v-if="hasFulltext" class="mt-0.5">
@@ -410,17 +411,13 @@
       <!-- ===================== 数据 ===================== -->
       <template v-else>
         <!-- 原来卡片里就地展开的那一段整段搬进来（指标、缺哪些、采集时间、口径说明） -->
-        <section class="grid gap-1.5 rounded-lg border border-border bg-card px-3 py-2.5" data-angle-data>
+        <section class="grid gap-2 rounded-lg border border-border bg-card px-3 py-2.5" data-angle-data>
           <p class="text-[10.5px] font-medium uppercase tracking-[0.12em] text-muted-foreground">数据</p>
-          <dl class="grid grid-cols-2 gap-x-3 gap-y-1 text-[11.5px] sm:grid-cols-3">
-            <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">点赞</dt><dd class="font-mono tabular-nums">{{ fmtNum(item?.likes) }}</dd></div>
-            <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">收藏</dt><dd class="font-mono tabular-nums">{{ fmtNum(item?.collects) }}</dd></div>
-            <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">评论</dt><dd class="font-mono tabular-nums">{{ fmtNum(item?.comments) }}</dd></div>
-            <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">分享</dt><dd class="font-mono tabular-nums">{{ fmtNum(item?.shares) }}</dd></div>
-            <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">播放</dt><dd class="font-mono tabular-nums">{{ fmtNum(playsValue) }}</dd></div>
-            <div class="flex items-baseline justify-between gap-2"><dt class="text-muted-foreground">粉丝</dt><dd class="font-mono tabular-nums">{{ fmtNum(fansValue) }}</dd></div>
-          </dl>
-          <p class="text-[11px] leading-relaxed text-muted-foreground">平台 {{ platformText }} · 类型 {{ item?.kind === 'image' ? '图文' : item?.kind === 'hot' ? '热点线索' : '视频' }}</p>
+          <AuthorLine :author="content.author" show-fans class="text-[12px]" />
+          <StatsLine :content="content" variant="full" />
+          <p class="text-[11px] leading-relaxed text-muted-foreground">平台 {{ platformText }} · 形态 {{ FORM_LABEL[content.form] }}<span v-if="content.image_count"> · {{ content.image_count }} 张图</span></p>
+          <CompletenessHint :content="content" :loading="enriching" @enrich="enrich" />
+          <p v-if="enrichNote" class="text-[11px] text-amber-600">{{ enrichNote }}</p>
           <p v-if="dataAnalysis?.ratio !== null && dataAnalysis?.ratio !== undefined" class="text-[11px] text-muted-foreground">赞粉比 {{ Number(dataAnalysis.ratio).toFixed(2) }}（点赞 ÷ 粉丝）</p>
           <p class="text-[11px] text-muted-foreground">
             {{ item?.created_at ? `采集于 ${fmtDate(item.created_at)}` : '采集时间未记录' }} · {{ item?.url ? '原作链接已记录' : '原作链接未记录' }}
@@ -443,6 +440,11 @@
 <script setup lang="ts">
 import { cn } from '~/lib/utils';
 import { fmtNum, platformText as catalogPlatformText } from '~/components/media/shared';
+import CoverImage from '~/components/platform-content/CoverImage.vue';
+import AuthorLine from '~/components/platform-content/AuthorLine.vue';
+import StatsLine from '~/components/platform-content/StatsLine.vue';
+import CompletenessHint from '~/components/platform-content/CompletenessHint.vue';
+import { FORM_LABEL, normalizeContent } from '~/components/platform-content/types';
 
 /**
  * 选题操作抽屉。
@@ -611,17 +613,32 @@ const normalizeAngles = (payload: any) => {
 
 /* ---------- 素材摘要 ---------- */
 const platformText = computed(() => catalogPlatformText(props.item?.platform) || '');
-const summaryLine = computed(() => {
-  const it = props.item ?? {};
-  const parts: string[] = [];
-  if (platformText.value) parts.push(platformText.value);
-  if (it.author) parts.push(`@${it.author}`);
-  const likes = Number(it.metrics?.likes ?? it.likes);
-  if (Number.isFinite(likes) && likes > 0) parts.push(`${fmtNum(likes)}赞`);
-  if (it.created_at) parts.push(`提取于 ${fmtDate(it.created_at)}`);
-  return parts.join(' · ') || '这条素材还没有可展示的元信息';
-});
-const coverSrc = computed(() => String(props.item?.cover ?? props.item?.cover_url ?? '').trim());
+const detailItem = ref<any>(null);
+const enriching = ref(false);
+const enrichNote = ref('');
+const content = computed(() => normalizeContent(detailItem.value ?? props.item));
+const loadDetail = async () => {
+  const id = wsId();
+  if (!id || !props.item?.id) return;
+  try {
+    detailItem.value = await api.get(`/workspaces/${encodeURIComponent(id)}/sources/${encodeURIComponent(props.item.id)}/detail`);
+  } catch { detailItem.value = null; }
+};
+const enrich = async () => {
+  const id = wsId();
+  if (!id || !props.item?.id || enriching.value) return;
+  enriching.value = true;
+  enrichNote.value = '';
+  try {
+    const res = await api.post(`/workspaces/${encodeURIComponent(id)}/sources/${encodeURIComponent(props.item.id)}/enrich`, {});
+    detailItem.value = res;
+    if (res?.enrich_note) enrichNote.value = res.enrich_note;
+  } catch (e: any) {
+    enrichNote.value = e?.message ?? '补采失败，稍后再试';
+  } finally {
+    enriching.value = false;
+  }
+};
 
 /**
  * 「有没有真正的转写稿」——严格口径，只认完整口播。
@@ -641,26 +658,17 @@ const hasFulltext = computed(() => {
  * 「后端明明存了 270 字，抽屉却显示『还没有口播全文』」——实测踩到过。
  * 降级内容照样该给人看，只是要标注它不是完整口播，那是 extractError 的活。
  */
-const hasAnyText = computed(() => String(props.item?.fulltext ?? '').trim().length > 0);
+const hasAnyText = computed(() => String(detailItem.value?.fulltext ?? props.item?.fulltext ?? '').trim().length > 0);
 /**
  * 有没有评论样本：后端只在有样本时才调模型归纳「评论需求」，没有就纯本地规则。
  * 进度提示据此说清楚「这次要等模型」还是「几秒就好」，免得用户按错误的预期等。
  */
 const hasComments = computed(() => Number(props.item?.metrics?.comments ?? props.item?.comments ?? 0) > 0);
 
-const fulltext = computed(() => String(props.item?.fulltext ?? '').trim());
+const fulltext = computed(() => String(detailItem.value?.fulltext ?? detailItem.value?.body ?? props.item?.fulltext ?? '').trim());
 const excerpt = computed(() => {
   const t = fulltext.value;
   return t.length > 220 ? `${t.slice(0, 220)}…` : t;
-});
-const playsValue = computed(() => {
-  const p = Number(props.item?.metrics?.plays ?? props.item?.plays ?? 0);
-  return Number.isFinite(p) && p > 0 ? p : null;
-});
-/* 粉丝 0 = 采集链未取得，显示「—」不显示 0（与播放同口径） */
-const fansValue = computed(() => {
-  const f = Number(props.item?.metrics?.fans ?? props.item?.fans ?? 0);
-  return Number.isFinite(f) && f > 0 ? f : null;
 });
 const dataAnalysis = computed(() => props.item?.data_analysis ?? null);
 const METRIC_LABEL: Record<string, string> = {
@@ -809,6 +817,8 @@ watch(
     angleMode.value = 'viral';
     angleRecord.value = null;
     copyRecord.value = null;
+    detailItem.value = null;
+    void loadDetail();
     void loadRecords();
   },
   { immediate: true },

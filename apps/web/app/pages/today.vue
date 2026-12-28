@@ -25,10 +25,11 @@
           <span class="font-mono text-[10.5px] uppercase tracking-wider text-accent">素材推荐</span>
           <Button variant="ghost" size="sm" :disabled="!pick" aria-label="换一个选题" @click="rotatePick">换一条 ↻</Button>
         </div>
-        <div class="rounded-[12px] border border-border bg-paper px-4 py-3.5 font-serif text-[15px] font-semibold leading-relaxed">
-          {{ pick?.title ?? '从收集第一份素材开始' }}
+        <ContentCard v-if="pick" :item="pick" layout="horizontal" @open="navigateTo(`/writing?source=${pick.id}`)" />
+        <div v-else class="rounded-[12px] border border-border bg-paper px-4 py-3.5 font-serif text-[15px] font-semibold leading-relaxed">
+          从收集第一份素材开始
         </div>
-        <p class="text-[11.5px] text-muted">{{ pick ? `${pick.author ?? '—'} · 点赞 ${pick.likes ?? '—'} · 粉丝 ${pick.fans ?? '—'}` : '导入作品链接，或去选题雷达发现新内容。' }}</p>
+        <p v-if="!pick" class="text-[11.5px] text-muted">导入作品链接，或去选题雷达发现新内容。</p>
         <div class="mt-auto flex items-center justify-between gap-2 border-t border-border pt-3">
           <span class="font-mono text-[10.5px] uppercase tracking-wider text-muted">创作起点</span>
           <Button variant="link" @click="navigateTo(pick ? `/writing?source=${pick.id}` : '/sources')">去发现选题 →</Button>
@@ -90,6 +91,7 @@
 <script setup lang="ts">
 import { Plus } from 'lucide-vue-next';
 import { usePipeline } from '~/composables/usePipeline';
+import ContentCard from '~/components/platform-content/ContentCard.vue';
 
 const api = useApi();
 const workspace = useWorkspace();

@@ -255,9 +255,9 @@ watch(filterBarRef, (el) => observe(el), { flush: 'post' });
 const previewOpen = ref(false);
 const previewIndex = ref(0);
 const previewItems = ref<any[]>([]);
-const toPreviewItem = (i: LibraryItem) => (i.source_id && i.video_ready
+const toPreviewItem = (i: LibraryItem) => (i.source_id && i.video_ready && i.form === 'short_video'
   ? { ...i, id: i.source_id, __preview_kind: 'source' }
-  : { ...i, cover: i.cover || '', __preview_kind: 'media' });
+  : { ...i, __preview_kind: 'media' });
 /**
  * 打开预览：按「当前视图实际展示的顺序」建预览列表。
  * 封面卡视图按时间分组重新排过序，用 items 的原始下标会指到另一条素材，

@@ -22,3 +22,34 @@ test('toVideoItem 透传 unavailable_reason 与 published_at', () => {
   assert.ok(v.unavailable_reason);
   assert.equal(v.published_at, '2026-12-28T00:00:00.000Z');
 });
+
+test('统一模型新字段透传：form/cover/images/author/stats.reads/watch/completeness', () => {
+  const v = toVideoItem({
+    id: 'n1', platform: 'xiaohongshu', form: 'card_note', title: '图文笔记',
+    cover: { url: 'https://sns-na-i27.xhscdn.com/c?format/heif' },
+    images: [{ url: 'https://sns-na-i27.xhscdn.com/1?format/heif', width: 1080, height: 1440 }, { url: 'https://x/2.jpg' }],
+    digest: '摘要', body: '文案正文',
+    author: { id: 'u1', nickname: '作者', avatar_url: 'https://x/a.jpg', follower_count: 1200, verified: true },
+    stats: { likes: 10, collects: 3, comments: 2, shares: 1, reads: 500, watch: 7 },
+    completeness: { level: 'full', missing: [] },
+  }, 'keyword');
+  assert.equal(v.form, 'card_note');
+  assert.equal(v.images?.length, 2);
+  assert.ok(v.cover_url.includes('format/webp'));
+  assert.equal(v.author.avatar_url, 'https://x/a.jpg');
+  assert.equal(v.stats.reads, 500);
+  assert.equal(v.stats.watch, 7);
+  assert.equal(v.completeness?.level, 'full');
+});
+
+test('旧字段回退：media 图片数组与 read_count 仍能读', () => {
+  const v = toVideoItem({
+    id: 'w1', platform: 'wechat', title: '公众号', read_count: 9000,
+    media: [{ type: 'image', url: 'https://x/1.jpg' }, { type: 'image', url: 'https://x/2.jpg' }],
+    stats: { like: 5 },
+  }, 'keyword');
+  assert.equal(v.form, 'rich_article');
+  assert.equal(v.images?.length, 2);
+  assert.equal(v.stats.reads, 9000);
+  assert.equal(v.stats.likes, 5);
+});

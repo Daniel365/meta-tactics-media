@@ -4,6 +4,10 @@ import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { toVideoItems, unavailableReasonOf } from '../collect/gateway-item';
+import {
+  blocksFromText, completenessOf, deriveForm, kindOfForm, numOrNull, parseJson, posOrNull,
+  strOrNull, toAsset, toAssets, type ContentForm, type PlatformContent,
+} from '../content/platform-content';
 import { TO_GATEWAY } from '../collect/gateway-platform';
 import { quote } from '../common/pricing';
 import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
@@ -85,7 +89,7 @@ export class SourcesService {
   /** 指标字段 → 中文名。数据分析里的「未取得：…」按这张表出文案 */
   private static readonly METRIC_LABEL: Record<string, string> = {
     likes: '点赞', collects: '收藏', comments: '评论', shares: '分享',
-    fans: '粉丝', plays: '播放',
+    fans: '粉丝', plays: '播放', reads: '阅读', watch: '在看',
   };
 
   /**
@@ -113,6 +117,9 @@ export class SourcesService {
       shares: pick(r.shares),
       plays: pickPos(r.plays),
       fans: pickPos(r.fans),
+      // 阅读/在看与播放分开（公众号 reads 不再混装 plays）；真 0 保留
+      reads: pick(r.reads),
+      watch: pick(r.watch),
     };
   }
 
@@ -129,10 +136,13 @@ export class SourcesService {
    * 不做「爆款判断」——那要平台级大盘样本，一条作品的数据算不出来。
    */
   private dataAnalysis(r: any, m: Record<string, number | null>, minLikes: number) {
-    const missing = Object.keys(SourcesService.METRIC_LABEL).filter(
-      (k) => (m as any)[k] === null
-        && (k !== 'plays' || ['douyin', 'xiaohongshu', 'shipinhao'].includes(r.platform)),
-    );
+    const form = deriveForm({ form: r.form, kind: r.kind, platform: r.platform, duration_s: r.duration });
+    const missing = Object.keys(SourcesService.METRIC_LABEL).filter((k) => {
+      if ((m as any)[k] !== null) return false;
+      if (k === 'plays') return form === 'short_video';
+      if (k === 'reads' || k === 'watch') return form === 'rich_article';
+      return true;
+    });
     const ratio = this.ratioOf(m);
     const signals: string[] = [];
     const limits: string[] = [];
@@ -204,8 +214,25 @@ export class SourcesService {
     if (metrics.fans === null) reasons.push('粉丝数未取得');
     else if (metrics.fans > lowFansMax) reasons.push(`粉丝数超过 ${fmt(lowFansMax)}，不算低粉`);
 
+    const slim = { ...r };
+    delete slim.fulltext;
+    delete slim.blocks_json;
+    const content = this.cardContent(r, workspaceId, metrics);
     return {
-      ...r,
+      ...slim,
+      // 列表瘦身：正文/块只在详情接口回；列表给摘要与 has_fulltext
+      excerpt: String(r.digest ?? '').trim() || String(r.fulltext ?? '').replace(/\s+/g, ' ').trim().slice(0, 160),
+      form: content.form,
+      kind: content.kind,
+      digest: content.digest,
+      author_info: content.author,
+      stats: content.stats,
+      cover_asset: content.cover,
+      image_count: content.image_count,
+      topics: content.topics,
+      completeness: content.completeness,
+      enrichable: content.enrichable,
+      content,
       saved: !!r.saved,
       low_fans: isLowFans,
       hours,
@@ -215,6 +242,8 @@ export class SourcesService {
       collects: metrics.collects,
       shares: metrics.shares,
       plays: metrics.plays,
+      reads: metrics.reads,
+      watch: metrics.watch,
       data_analysis: this.dataAnalysis(r, metrics, minLikes),
       selection_eligibility: {
         low_fans: isLowFans,
@@ -233,6 +262,284 @@ export class SourcesService {
       /** 这条到底有没有正文，前端「提取全文 / 查看全文」靠它切文案 */
       has_fulltext: this.hasRealFulltext(r.fulltext),
     };
+  }
+
+  /** 图片计数缓存：realRows 一次查全表计数，避免 decorate 逐行 N+1 */
+  private imageCounts = new Map<string, number>();
+
+  private refreshImageCounts(workspaceId: string) {
+    try {
+      const rows = this.db.all(
+        `SELECT si.source_id AS id, COUNT(*) AS n FROM source_images si
+         JOIN sources s ON s.id = si.source_id WHERE s.workspace_id = ? GROUP BY si.source_id`,
+        workspaceId,
+      ) as any[];
+      this.imageCounts = new Map(rows.map((r) => [String(r.id), Number(r.n) || 0]));
+    } catch { this.imageCounts = new Map(); }
+  }
+
+  /** sources 行 → 统一模型（卡片版：不带正文块；详情版带 body/blocks/images 全量） */
+  private toPlatformContent(r: any, workspaceId = '', opts: { detail?: boolean; metrics?: any } = {}): PlatformContent {
+    const metrics = opts.metrics ?? this.realMetrics(r);
+    const imageRows = opts.detail ? this.imageAssetsOf(r.id, workspaceId) : [];
+    const imageCount = opts.detail ? imageRows.length : (this.imageCounts.get(String(r.id)) ?? 0);
+    const coverSource = String(r.cover_url ?? '').trim();
+    const cover = toAsset(coverSource) ?? imageRows[0] ?? null;
+    if (cover && workspaceId && this.coverRef(r).url) {
+      cover.proxy_url = `/api/workspaces/${encodeURIComponent(workspaceId)}/sources/${encodeURIComponent(r.id)}/cover`;
+    }
+    const form = deriveForm({
+      form: r.form, kind: r.kind, platform: r.platform,
+      has_video: Boolean(r.video_url), image_count: imageCount, duration_s: this.durationOf(r),
+    });
+    const body = opts.detail ? strOrNull(r.fulltext) : null;
+    const storedBlocks = parseJson<any>(r.blocks_json, null);
+    const blocks = opts.detail
+      ? (Array.isArray(storedBlocks) && storedBlocks.length ? storedBlocks : blocksFromText(String(r.fulltext ?? ''), imageRows))
+      : null;
+    const completeness = completenessOf({
+      form, body: opts.detail ? body : strOrNull(r.fulltext), digest: strOrNull(r.digest),
+      cover, images: opts.detail ? imageRows : (imageCount ? [cover].filter(Boolean) as any[] : []),
+      video: toAsset(r.video_url), author_avatar_url: strOrNull(r.author_avatar_url), blocks,
+    });
+    // 卡片版 images 只给计数占位判断完整度，missing 里的 images 以真实计数为准
+    if (!opts.detail && imageCount > 0) {
+      completeness.missing = completeness.missing.filter((m) => m !== 'images');
+      if (!completeness.missing.filter((m) => m !== 'author_avatar').length) completeness.level = 'full';
+    }
+    return {
+      id: String(r.id),
+      platform: String(r.platform ?? 'other'),
+      form,
+      kind: kindOfForm(form),
+      source_id: String(r.aweme_id ?? ''),
+      url: String(r.url ?? ''),
+      availability_status: unavailableReasonOf(r.title) ? 'unavailable' : 'available',
+      unavailable_reason: unavailableReasonOf(r.title),
+      title: String(r.title ?? ''),
+      body,
+      digest: strOrNull(r.digest),
+      blocks,
+      topics: parseJson<string[]>(r.topics_json, []),
+      cover,
+      images: imageRows,
+      image_count: imageCount,
+      video: toAsset(r.video_url),
+      duration_s: this.durationOf(r),
+      author: {
+        id: strOrNull(r.author_id),
+        nickname: strOrNull(r.author),
+        avatar_url: strOrNull(r.author_avatar_url),
+        follower_count: metrics.fans,
+        verified: r.author_verified === null || r.author_verified === undefined ? null : Boolean(r.author_verified),
+      },
+      stats: {
+        likes: metrics.likes, collects: metrics.collects, comments: metrics.comments,
+        shares: metrics.shares, plays: metrics.plays, reads: metrics.reads, watch: metrics.watch,
+      },
+      published_at: strOrNull(r.published_at),
+      fetched_at: strOrNull(r.created_at),
+      completeness,
+      enrichable: completeness.level !== 'full' && /^https?:\/\//i.test(String(r.url ?? '')),
+    };
+  }
+
+  private cardContent(r: any, workspaceId: string, metrics: any): PlatformContent {
+    return this.toPlatformContent(r, workspaceId, { metrics });
+  }
+
+  /** 配图资产（代理 + 直链双地址，前端 MediaGallery 三级回退） */
+  private imageAssetsOf(sourceId: string, workspaceId = '') {
+    try {
+      const rows = this.db.all(
+        'SELECT url, width, height FROM source_images WHERE source_id=? ORDER BY position',
+        sourceId,
+      ) as any[];
+      return rows.map((row, i) => {
+        const asset = toAsset({ url: row.url, width: row.width, height: row.height }, 'parsed');
+        if (asset && workspaceId) {
+          asset.proxy_url = `/api/workspaces/${encodeURIComponent(workspaceId)}/library/${encodeURIComponent(sourceId)}/img/${i}`;
+        }
+        return asset;
+      }).filter(Boolean) as NonNullable<ReturnType<typeof toAsset>>[];
+    } catch { return []; }
+  }
+
+  /**
+   * 统一详情：GET /workspaces/:id/sources/:sid/detail
+   * 回完整 PlatformContent + 旧字段兼容（fulltext/images 字符串数组/author 字符串），
+   * 旧前端不改也能读，新组件只读统一字段。
+   */
+  detailUnified(workspaceId: string, id: string) {
+    const r = this.detail(id, workspaceId) as any;
+    const content = this.toPlatformContent(r, workspaceId, { detail: true });
+    return {
+      ...content,
+      workspace_id: workspaceId,
+      saved: !!r.saved,
+      library_favorite: Number(r.library_favorite ?? 0) === 1,
+      // 旧字段兼容层
+      author_name: content.author.nickname ?? '',
+      cover_url: String(r.cover_url ?? ''),
+      cover: content.cover?.proxy_url ?? '',
+      cover_source_url: String(r.cover_url ?? ''),
+      fulltext: String(r.fulltext ?? ''),
+      has_fulltext: this.hasRealFulltext(r.fulltext),
+      image_sources: content.images.map((a) => a.url),
+      fans: content.author.follower_count,
+      likes: content.stats.likes,
+      comments: content.stats.comments,
+      collects: content.stats.collects,
+      shares: content.stats.shares,
+      plays: content.stats.plays,
+      reads: content.stats.reads,
+      watch: content.stats.watch,
+      duration: content.duration_s,
+      video_ready: Boolean(r.video_url || (r.platform === 'douyin' && r.aweme_id)),
+      created_at: r.created_at,
+      content,
+    };
+  }
+
+  /** 补采冷却：同一条 10 分钟内不重复打上游（点开补 + 后台分批共用） */
+  private readonly enrichAt = new Map<string, number>();
+
+  /**
+   * 补采详情（completeness 非 full 时）：公众号走网关 parse 合并正文/内文图，
+   * 小红书/抖音走网关 url 详情合并图片数组/作者/指标，其余走网页解析兜底。
+   * 合并原则：指标取新（非 null 才覆盖）、媒体取全（只补缺失）、正文只补空。
+   */
+  async enrichDetail(workspaceId: string, id: string, ctx: { userId?: string } = {}) {
+    const r = this.detail(id, workspaceId) as any;
+    const before = this.toPlatformContent(r, workspaceId, { detail: true });
+    if (before.completeness.level === 'full' || !before.enrichable) {
+      return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: before.completeness.level === 'full' ? '内容已完整' : '没有可补采的原作链接' };
+    }
+    const last = this.enrichAt.get(id) ?? 0;
+    if (Date.now() - last < 10 * 60 * 1000) {
+      return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: '刚补采过，稍后再试' };
+    }
+    this.enrichAt.set(id, Date.now());
+    let note = '';
+    try {
+      if (before.form === 'rich_article' && this.gateway.configured) {
+        const contents = await this.fetchArticleContents(workspaceId, [before.url], ctx);
+        const c = contents.get(before.url)?.content;
+        if (c) this.mergeParsedArticle(r, c);
+        else note = contents.get(before.url)?.error ?? '文章解析未返回正文';
+      } else if (this.gateway.configured && ['xiaohongshu', 'douyin', 'wechat_channels', 'shipinhao'].includes(before.platform)) {
+        const res = await this.gateway.url(before.url, { workspaceId, userId: ctx.userId });
+        const v = toVideoItems(res.items ?? [], 'url')[0];
+        if (v) this.mergeVideoItem(r, v);
+        else note = '详情补采未返回该作品';
+      } else {
+        const got = await this.enrichWebArticle(id);
+        note = got.reason ?? '';
+      }
+    } catch (e: any) {
+      note = `补采失败：${e?.message ?? e}`;
+      this.logger.warn(`enrichDetail(${id}): ${note}`);
+    }
+    this.refreshCompleteness(id);
+    return { ...this.detailUnified(workspaceId, id), enriched: !note, enrich_note: note };
+  }
+
+  /** 网关 parse 结果合并进已有行（公众号 search 指标 + parse 正文按 URL 合并） */
+  private mergeParsedArticle(r: any, c: any) {
+    const preview = toArticlePreview(c, String(r.url ?? ''));
+    const fulltext = String(c.markdown ?? '').trim() || String(c.text ?? '').trim();
+    const images = toAssets(c.images, 'parsed');
+    const patch: string[] = [];
+    const args: any[] = [];
+    const set = (col: string, val: any) => { patch.push(`${col}=?`); args.push(val); };
+    if (!isRealTranscript(String(r.fulltext ?? '')) && fulltext) set('fulltext', fulltext);
+    if (!String(r.digest ?? '').trim() && strOrNull(c.summary ?? c.digest)) set('digest', strOrNull(c.summary ?? c.digest));
+    if (!String(r.cover_url ?? '').trim() && preview.cover_url) set('cover_url', preview.cover_url);
+    if (images.length && !this.imagesOf(r.id).length) this.saveImages(images, r.id);
+    const blocks = Array.isArray(c.blocks) && c.blocks.length ? c.blocks : blocksFromText(fulltext, images);
+    if (blocks?.length && !String(r.blocks_json ?? '').trim()) set('blocks_json', JSON.stringify(blocks));
+    if (!String(r.author ?? '').trim() || r.author === '本人导入') {
+      const name = preview.publisher || preview.author;
+      if (name) set('author', name);
+    }
+    const avatar = strOrNull(c.author?.avatar_url ?? c.publisher?.avatar_url);
+    if (avatar && !String(r.author_avatar_url ?? '').trim()) set('author_avatar_url', avatar);
+    set('form', 'rich_article');
+    set('kind', 'article');
+    if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, r.id);
+  }
+
+  /** 网关详情条目合并进已有行（小红书图片数组/作者/指标取全取新） */
+  private mergeVideoItem(r: any, v: VideoItem) {
+    const patch: string[] = [];
+    const args: any[] = [];
+    const set = (col: string, val: any) => { patch.push(`${col}=?`); args.push(val); };
+    const keepNum = (col: string, next: any, prev: any) => {
+      const n = numOrNull(next);
+      if (n !== null && n !== prev) set(col, n);
+    };
+    keepNum('likes', v.stats?.likes, r.likes);
+    keepNum('comments', v.stats?.comments, r.comments);
+    keepNum('collects', v.stats?.collects, r.collects);
+    keepNum('shares', v.stats?.shares, r.shares);
+    if (posOrNull(v.stats?.plays)) set('plays', posOrNull(v.stats?.plays));
+    if (numOrNull(v.stats?.reads)) set('reads', numOrNull(v.stats?.reads));
+    if (v.stats?.watch != null) set('watch', v.stats.watch);
+    if (posOrNull(v.author?.follower_count)) set('fans', posOrNull(v.author?.follower_count));
+    if (v.cover_url && !String(r.cover_url ?? '').trim()) set('cover_url', v.cover_url);
+    if (v.author?.avatar_url && !String(r.author_avatar_url ?? '').trim()) set('author_avatar_url', v.author.avatar_url);
+    if (v.author?.unique_id && !String(r.author_id ?? '').trim()) set('author_id', v.author.unique_id);
+    if (v.author?.nickname && (!String(r.author ?? '').trim() || /用户$/.test(String(r.author)))) set('author', v.author.nickname);
+    if (v.video_url && !String(r.video_url ?? '').trim()) set('video_url', v.video_url);
+    if (v.body && !isRealTranscript(String(r.fulltext ?? ''))) set('fulltext', v.body);
+    if (v.digest && !String(r.digest ?? '').trim()) set('digest', v.digest);
+    if (v.form) { set('form', v.form); set('kind', kindOfForm(v.form as ContentForm)); }
+    if (v.hashtags?.length && !String(r.topics_json ?? '').trim()) set('topics_json', JSON.stringify(v.hashtags));
+    if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, r.id);
+    const images = toAssets(v.images);
+    if (images.length && images.length > this.imagesOf(r.id).length) this.saveImages(images, r.id);
+  }
+
+  /** 按当前行内容重算 completeness 并落库 */
+  private refreshCompleteness(id: string) {
+    try {
+      const r = this.detail(id) as any;
+      const content = this.toPlatformContent(r, '', { detail: true });
+      this.db.run(
+        'UPDATE sources SET form=?, kind=?, completeness_json=? WHERE id=?',
+        content.form, content.kind, JSON.stringify(content.completeness), id,
+      );
+    } catch { /* 重算失败不阻塞详情 */ }
+  }
+
+  /**
+   * 存量后台分批补采：列表打开时触发，每工作台 30 分钟至多一批、每批 3 条、串行限速。
+   * 点开详情另有即时补采（enrichDetail），两条路共用冷却表，不重复打上游。
+   */
+  private readonly bgEnrichAt = new Map<string, number>();
+  private scheduleBackgroundEnrich(workspaceId: string) {
+    const nowMs = Date.now();
+    if (nowMs - (this.bgEnrichAt.get(workspaceId) ?? 0) < 30 * 60 * 1000) return;
+    this.bgEnrichAt.set(workspaceId, nowMs);
+    setTimeout(() => { void this.runBackgroundEnrich(workspaceId); }, 3000).unref?.();
+  }
+
+  private async runBackgroundEnrich(workspaceId: string) {
+    try {
+      const rows = this.db.all(
+        `SELECT id FROM sources WHERE workspace_id=? AND url LIKE 'http%'
+           AND (completeness_json IS NULL OR completeness_json NOT LIKE '%"full"%')
+         ORDER BY created_at DESC LIMIT 3`,
+        workspaceId,
+      ) as any[];
+      for (const row of rows) {
+        await this.enrichDetail(workspaceId, String(row.id)).catch(() => null);
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      if (rows.length) this.logger.log(`background enrich workspace=${workspaceId} batch=${rows.length}`);
+    } catch (e) {
+      this.logger.warn(`background enrich failed: ${(e as Error).message}`);
+    }
   }
 
   /** 视频时长（秒）：本行 duration 优先（采集入库直接存），没有再按 aweme_id 去视频情报找 */
@@ -262,8 +569,8 @@ export class SourcesService {
     }
     if (q.type && q.type !== 'all') {
       if (q.type === 'low_fans') out = out.filter((r) => this.isLowFans(r));
-      else if (q.type === 'hot') out = out.filter((r) => r.kind === 'hot');
-      else out = out.filter((r) => r.kind === q.type);
+      else if (q.type === 'hot') out = out.filter((r) => r.kind === 'hot' || r.form === 'hotspot');
+      else out = out.filter((r) => r.kind === q.type || r.form === q.type);
     }
     if (q.days) {
       const cut = Date.now() - q.days * 864e5;
@@ -271,10 +578,11 @@ export class SourcesService {
     }
     if (q.keyword) {
       const k = q.keyword.toLowerCase();
-      out = out.filter((r) => (r.title + r.author + (r.fulltext ?? '')).toLowerCase().includes(k));
+      out = out.filter((r) => (r.title + (r.author ?? '') + (r.excerpt ?? '') + (r.digest ?? '')).toLowerCase().includes(k));
     }
     // 排序按最新发布在前（2026-12-28 定版）；发布时间缺失/无效排最后，同刻按入库时间
     const ts = (v: any) => { const t = new Date(v ?? '').getTime(); return Number.isFinite(t) ? t : -Infinity; };
+    this.scheduleBackgroundEnrich(workspaceId);
     return [...out].sort((a, b) => ts(b.published_at) - ts(a.published_at) || ts(b.created_at) - ts(a.created_at));
   }
 
@@ -520,18 +828,19 @@ export class SourcesService {
       }
       const url = v.url || `https://www.douyin.com/video/${v.aweme_id}`;
       this.db.run(
-        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id,duration)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,form,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id,duration,author_avatar_url,video_url)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         uid(), workspaceId, 'douyin', v.title || '抖音视频', v.author_nickname || '抖音用户', url,
-        'work',
+        'video', 'short_video',
         fans, metrics.likes, metrics.comments, metrics.collects, metrics.shares, metrics.plays,
         v.fetched_at ?? now(), '', 0, now(), v.cover_url || '', v.aweme_id, metrics.duration,
+        v.author_avatar_url || null, v.video_url || null,
       );
       added++;
     }
     // 早期回填把低粉爆款写成了 kind=hot（热点线索），统一纠正为作品；低粉状态由低粉爆款分类规则派生
     this.db.run(
-      `UPDATE sources SET kind='work'
+      `UPDATE sources SET kind='video', form='short_video'
        WHERE workspace_id=? AND aweme_id IS NOT NULL AND aweme_id<>'' AND kind='hot'`,
       workspaceId,
     );
@@ -564,45 +873,76 @@ export class SourcesService {
 
   create(workspaceId: string, body: any) {
     const id = uid();
+    const images = toAssets(body.images, 'parsed');
+    const coverUrl = String(body.cover_url ?? body.cover?.url ?? images[0]?.url ?? '').trim();
+    const form = deriveForm({
+      form: body.form, kind: body.kind, platform: body.platform,
+      has_video: Boolean(body.video_url ?? body.video?.url),
+      image_count: images.length,
+      duration_s: posOrNull(body.duration),
+    });
+    const authorName = typeof body.author === 'object'
+      ? String(body.author?.nickname ?? '')
+      : String(body.author ?? '');
+    const completeness = completenessOf({
+      form, body: strOrNull(body.fulltext ?? body.body), digest: strOrNull(body.digest),
+      cover: toAsset(coverUrl), images, video: toAsset(body.video_url ?? body.video),
+      author_avatar_url: strOrNull(body.author_avatar_url ?? body.author?.avatar_url),
+      blocks: Array.isArray(body.blocks) ? body.blocks : null,
+    });
     this.db.run(
-      'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at,cover_url,aweme_id,duration) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,form,fans,likes,comments,collects,shares,plays,reads,watch,published_at,fulltext,digest,saved,created_at,cover_url,aweme_id,duration,author_id,author_avatar_url,author_verified,video_url,topics_json,blocks_json,completeness_json)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       id,
       workspaceId,
       body.platform ?? 'other',
       body.title ?? '未命名素材',
-      body.author ?? '本人导入',
+      authorName || '本人导入',
       body.url ?? '',
-      body.kind ?? 'work',
-      // 粉丝 0/缺失是「未取得」不是真零（与 realMetrics 口径一致），写 null 不写 0；
-      // 点赞缺失同样写 null，显式传入的 0 是真零互动，保留。
-      Number(body.fans) > 0 ? Number(body.fans) : null,
-      body.likes === null || body.likes === undefined || body.likes === '' || !Number.isFinite(Number(body.likes)) || Number(body.likes) < 0
-        ? null
-        : Number(body.likes),
+      kindOfForm(form),
+      form,
+      // 粉丝 0/缺失是「未取得」不是真零，写 null；点赞等显式 0 是真零，保留。
+      posOrNull(body.fans ?? body.author?.follower_count),
+      numOrNull(body.likes ?? body.stats?.likes),
+      numOrNull(body.comments ?? body.stats?.comments),
+      numOrNull(body.collects ?? body.stats?.collects),
+      numOrNull(body.shares ?? body.stats?.shares),
+      posOrNull(body.plays ?? body.stats?.plays),
+      numOrNull(body.reads ?? body.stats?.reads),
+      numOrNull(body.watch ?? body.stats?.watch),
       body.published_at ?? now(),
-      body.fulltext ?? '',
+      body.fulltext ?? body.body ?? '',
+      strOrNull(body.digest),
       body.saved ? 1 : 0,
       now(),
-      body.cover_url ?? '',
-      body.aweme_id ?? '',
-      Number(body.duration ?? 0) > 0 ? Number(body.duration) : null,
+      coverUrl,
+      body.aweme_id ?? body.source_id ?? '',
+      posOrNull(body.duration ?? body.duration_s),
+      strOrNull(body.author_id ?? body.author?.id),
+      strOrNull(body.author_avatar_url ?? body.author?.avatar_url),
+      typeof (body.author_verified ?? body.author?.verified) === 'boolean'
+        ? ((body.author_verified ?? body.author?.verified) ? 1 : 0) : null,
+      strOrNull(body.video_url ?? body.video?.url),
+      JSON.stringify(Array.isArray(body.topics) ? body.topics.map(String) : (body.hashtags ?? [])),
+      Array.isArray(body.blocks) && body.blocks.length ? JSON.stringify(body.blocks) : null,
+      JSON.stringify(completeness),
     );
     // 配图单独成表：一条长文可能十几张图，塞进 sources 的列既撑爆行也不好查
-    if (Array.isArray(body.images) && body.images.length) this.saveImages(body.images, id);
+    if (images.length) this.saveImages(images, id);
     return this.detail(id, workspaceId);
   }
 
   /** 写入素材配图（同一素材重复导入时整体替换，顺序即正文出现顺序） */
-  saveImages(images: string[], sourceId?: string) {
+  saveImages(images: any[], sourceId?: string) {
     if (!sourceId || !images.length) return;
-    const keep = [...new Set(images.map((u) => String(u ?? '').trim()).filter((u) => /^https?:\/\//.test(u)))].slice(0, 40);
+    const keep = toAssets(images, 'parsed');
     if (!keep.length) return;
     try {
       this.db.run('DELETE FROM source_images WHERE source_id=?', sourceId);
-      keep.forEach((url, i) => {
+      keep.forEach((asset, i) => {
         this.db.run(
-          'INSERT INTO source_images (id,source_id,url,position,created_at) VALUES (?,?,?,?,?)',
-          uid(), sourceId, url, i, now(),
+          'INSERT INTO source_images (id,source_id,url,position,created_at,width,height) VALUES (?,?,?,?,?,?,?)',
+          uid(), sourceId, asset.url, i, now(), asset.width, asset.height,
         );
       });
     } catch (e) {
@@ -656,6 +996,7 @@ export class SourcesService {
       if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, sourceId);
     } catch { /* 补字段失败不影响正文 */ }
 
+    this.refreshCompleteness(sourceId);
     return {
       fulltext,
       images: images.length ? images : art.images,
@@ -923,9 +1264,7 @@ export class SourcesService {
       const canonical = preview.canonical_url || row.url;
       const existing = this.findSourceByArticleUrl(workspaceId, [canonical, preview.source_url, row.url]);
       const fulltext = String(c.markdown ?? '').trim() || String(c.text ?? '').trim();
-      const images = (Array.isArray(c.images) ? c.images : [])
-        .map((im: any) => String(im?.url ?? '').trim())
-        .filter((u: string) => /^https?:\/\//i.test(u));
+      const images = toAssets(c.images, 'parsed');
       if (existing) {
         duplicates++;
         const patch: string[] = ['saved=1'];
@@ -935,7 +1274,8 @@ export class SourcesService {
         if (!String(existing.cover_url ?? '').trim() && preview.cover_url) { patch.push('cover_url=?'); args.push(preview.cover_url); }
         if (existing.platform === 'other' && preview.platform !== 'other') { patch.push('platform=?'); args.push(preview.platform); }
         this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=? AND workspace_id=?`, ...args, existing.id, workspaceId);
-        if (images.length && !this.imagesOf(existing.id).length) this.saveImages(images, existing.id);
+        this.mergeParsedArticle({ ...existing, url: canonical }, c);
+        this.refreshCompleteness(existing.id);
         results.push({ input: row.input, url: row.url, status: 'duplicate', id: existing.id, title: preview.title, preview });
         continue;
       }
@@ -944,11 +1284,19 @@ export class SourcesService {
         platform: preview.platform,
         title: preview.title,
         author,
+        author_avatar_url: strOrNull(c.author?.avatar_url ?? c.publisher?.avatar_url),
         url: canonical,
-        kind: 'work',
-        likes: typeof c.metrics?.likes === 'number' ? c.metrics.likes : null,
+        form: 'rich_article',
+        likes: numOrNull(c.metrics?.likes ?? c.stats?.likes),
+        reads: numOrNull(c.metrics?.reads ?? c.stats?.reads),
+        watch: numOrNull(c.metrics?.watch ?? c.stats?.watch),
+        comments: numOrNull(c.metrics?.comments ?? c.stats?.comments),
+        collects: numOrNull(c.metrics?.collects ?? c.stats?.collects),
+        shares: numOrNull(c.metrics?.shares ?? c.stats?.shares),
         published_at: preview.published_at ?? now(),
         fulltext,
+        digest: strOrNull(c.summary ?? c.digest),
+        blocks: Array.isArray(c.blocks) && c.blocks.length ? c.blocks : blocksFromText(fulltext, images),
         saved: 1,
         cover_url: preview.cover_url,
         images,
@@ -1025,11 +1373,25 @@ export class SourcesService {
             meta = {
               title: v.title || meta.title,
               author: v.author?.nickname || meta.author,
+              author_id: v.author?.unique_id || null,
+              author_avatar_url: v.author?.avatar_url || null,
               cover_url: v.cover_url || '',
               likes: v.stats?.likes ?? null,
+              comments: v.stats?.comments ?? null,
+              collects: v.stats?.collects ?? null,
+              shares: v.stats?.shares ?? null,
+              plays: v.stats?.plays ?? null,
+              reads: v.stats?.reads ?? null,
+              watch: v.stats?.watch ?? null,
               fans: v.author?.follower_count ?? null,
-              published_at: v.fetched_at ?? now(),
-              fulltext: '',
+              published_at: v.published_at ?? v.fetched_at ?? now(),
+              fulltext: v.body ?? '',
+              digest: v.digest ?? null,
+              form: v.form,
+              video_url: v.video_url || null,
+              duration: v.duration ?? null,
+              topics: v.hashtags ?? [],
+              images: v.images ?? [],
               aweme_id: v.aweme_id || '',
             };
           }
@@ -1062,8 +1424,8 @@ export class SourcesService {
       // 公众号 / 小红书 / 通用页面：走网页正文解析，把 fulltext 与配图一起带进 sources。
       // 以前这里只有抖音与 B 站两条路，其它平台一律落 meta 兜底（正文为空），
       // 素材库点开图文/文章就只剩一个封面。解析失败不抛：保持原兜底，链接照样入库。
-      let images: string[] = [];
-      if (!meta.fulltext) {
+      let images: any[] = Array.isArray(meta.images) ? meta.images : [];
+      if (!meta.fulltext && platform !== 'douyin') {
         try {
           const art = await resolveWebArticle(url);
           if (art) {
@@ -1081,10 +1443,10 @@ export class SourcesService {
           this.logger.warn(`网页正文解析失败，降级为纯链接: ${input.slice(0, 80)} · ${(e as Error).message}`);
         }
       }
-      return this.create(workspaceId, { ...meta, images, url: platform === 'douyin' ? url : input, platform: platform === 'bilibili' ? 'other' : platform, kind: 'work', saved: 1 });
+      return this.create(workspaceId, { ...meta, images, url: platform === 'douyin' ? url : input, platform: platform === 'bilibili' ? 'other' : platform, saved: 1 });
     } catch (e) {
       this.logger.warn(`导入解析失败，降级为纯链接: ${input.slice(0, 80)} · ${(e as Error).message}`);
-      return this.create(workspaceId, { ...meta, url: input, platform: platform === 'bilibili' ? 'other' : platform, kind: 'work', saved: 1 });
+      return this.create(workspaceId, { ...meta, url: input, platform: platform === 'bilibili' ? 'other' : platform, saved: 1 });
     }
   }
 
@@ -1103,6 +1465,7 @@ export class SourcesService {
     if (/douyin\.com|tiktok\.com/i.test(url)) return 'douyin';
     if (/bilibili\.com|b23\.tv/i.test(url)) return 'bilibili';
     if (/xiaohongshu\.com|xhslink\.com/i.test(url)) return 'xiaohongshu';
+    if (/mp\.weixin\.qq\.com/i.test(url)) return 'wechat';
     if (/youtube\.com|youtu\.be/i.test(url)) return 'youtube';
     if (/x\.com|twitter\.com/i.test(url)) return 'x';
     return 'other';
@@ -1325,6 +1688,7 @@ export class SourcesService {
   async analyzeAngles(workspaceId: string, sourceId: string, body: { mode?: string; industry?: string }) {
     const row = this.detail(sourceId, workspaceId);
     const rules = this.rules(workspaceId);
+    this.refreshImageCounts(workspaceId);
     const src = this.decorate(row, workspaceId, rules);
     const profile: any = this.db.get('SELECT * FROM profiles WHERE workspace_id = ?', workspaceId);
     const mode = body?.mode === 'hotspot' ? 'hotspot' : 'viral';
@@ -1467,8 +1831,16 @@ export class SourcesService {
         reason: reasonOf(r),
         source_id: r.id,
         cover_url: r.cover_url,
+        cover: r.cover,
         url: r.url,
         author: r.author,
+        author_info: r.author_info,
+        form: r.form,
+        platform: r.platform,
+        stats: r.stats,
+        image_count: r.image_count,
+        completeness: r.completeness,
+        content: r.content ? { ...r.content, title: `${track}：${r.title}` } : r.content,
         likes: r.metrics?.likes ?? null,
         fans: r.metrics?.fans ?? null,
       })),
@@ -1532,6 +1904,9 @@ export class SourcesService {
           { step: '行动收尾', time: '结尾', script: '留一个今天能完成的小任务，让观众带着动作离开，而不是带着信息。' },
         ],
         samples,
+        content: r.content,
+        form: r.form,
+        platform: r.platform,
         shareUrl: r.url || '',
         basis: `对比两段等长 7 天窗口；剔除跨天重复与同作者重复发稿；${previousRaw ? '' : '前窗快照待补，基线由同赛道热度估算。'}`,
       };
@@ -1907,43 +2282,83 @@ export class SourcesService {
     for (const v of items) {
       const url = v.url || (platform === 'douyin' && v.aweme_id ? `https://www.douyin.com/video/${v.aweme_id}` : '');
       if (!url) continue;
-      const likes = v.stats?.likes ?? null;
-      const comments = v.stats?.comments ?? null;
-      const collects = v.stats?.collects ?? null;
-      const shares = v.stats?.shares ?? null;
-      // 播放 0 = 搜索接口没给（gateway-item 折的 0），存 NULL 不冒充真零，与粉丝同口径
-      const plays = Number(v.stats?.plays ?? 0) > 0 ? Number(v.stats?.plays) : null;
-      const duration = Number(v.duration ?? 0) > 0 ? Number(v.duration) : null;
-      // 0 粉丝是「没取到」，不是「这个账号真的没有粉丝」——低粉爆款判定依赖这个区别
-      const fans = Number(v.author?.follower_count ?? 0) || null;
+      const likes = numOrNull(v.stats?.likes);
+      const comments = numOrNull(v.stats?.comments);
+      const collects = numOrNull(v.stats?.collects);
+      const shares = numOrNull(v.stats?.shares);
+      // 播放 0 = 搜索接口没给，存 NULL 不冒充真零，与粉丝同口径
+      const plays = posOrNull(v.stats?.plays);
+      const reads = numOrNull(v.stats?.reads);
+      const watch = v.stats?.watch ?? null;
+      const duration = posOrNull(v.duration);
+      const fans = posOrNull(v.author?.follower_count);
       const cover = v.cover_url ?? '';
       const aweme = v.aweme_id ?? '';
+      const images = toAssets(v.images);
+      const form = deriveForm({
+        form: v.form, platform, has_video: Boolean(v.video_url),
+        image_count: images.length, duration_s: duration,
+      });
+      const completeness = completenessOf({
+        form, body: v.body ?? null, digest: v.digest ?? null,
+        cover: toAsset(cover), images, video: toAsset(v.video_url),
+        author_avatar_url: strOrNull(v.author?.avatar_url),
+        blocks: Array.isArray(v.blocks) ? v.blocks as any : null,
+      });
       const exists = this.db.get('SELECT * FROM sources WHERE workspace_id=? AND url=?', workspaceId, url) as any;
       if (exists) {
         const keep = (next: any, prev: any) => (next === null || next === undefined ? prev : next);
         this.db.run(
-          'UPDATE sources SET likes=?, fans=?, comments=?, collects=?, shares=?, plays=?, duration=?, cover_url=CASE WHEN ?<>\'\' THEN ? ELSE cover_url END, aweme_id=CASE WHEN ?<>\'\' THEN ? ELSE aweme_id END WHERE id=?',
+          `UPDATE sources SET likes=?, fans=?, comments=?, collects=?, shares=?, plays=?, reads=?, watch=?, duration=?,
+             form=?, kind=?, completeness_json=?,
+             cover_url=CASE WHEN ?<>'' THEN ? ELSE cover_url END,
+             aweme_id=CASE WHEN ?<>'' THEN ? ELSE aweme_id END,
+             author_avatar_url=COALESCE(NULLIF(?, ''), author_avatar_url),
+             author_id=COALESCE(NULLIF(?, ''), author_id),
+             video_url=COALESCE(NULLIF(?, ''), video_url),
+             digest=COALESCE(?, digest),
+             fulltext=CASE WHEN (fulltext IS NULL OR fulltext='') AND ? IS NOT NULL THEN ? ELSE fulltext END,
+             topics_json=CASE WHEN (topics_json IS NULL OR topics_json='[]') AND ?<>'[]' THEN ? ELSE topics_json END,
+             blocks_json=COALESCE(blocks_json, ?)
+           WHERE id=?`,
           keep(likes, exists.likes), keep(fans, exists.fans),
           keep(comments, exists.comments), keep(collects, exists.collects),
-          keep(shares, exists.shares), keep(plays, exists.plays), keep(duration, exists.duration),
+          keep(shares, exists.shares), keep(plays, exists.plays),
+          keep(reads, exists.reads), keep(watch, exists.watch),
+          keep(duration, exists.duration),
+          form, kindOfForm(form), JSON.stringify(completeness),
           cover, cover, aweme, aweme,
+          v.author?.avatar_url ?? '', v.author?.unique_id ?? '', v.video_url ?? '',
+          v.digest ?? null, v.body ?? null, v.body ?? null,
+          JSON.stringify(v.hashtags ?? []), JSON.stringify(v.hashtags ?? []),
+          Array.isArray(v.blocks) && v.blocks.length ? JSON.stringify(v.blocks) : null,
           exists.id,
         );
+        if (images.length && images.length > this.imagesOf(exists.id).length) {
+          this.saveImages(images, exists.id);
+          this.refreshCompleteness(exists.id);
+        }
         updated++;
         ids.push(String(exists.id));
         continue;
       }
-      const ratio = likes !== null && fans !== null && fans > 0 ? likes / fans : null;
       const newId = uid();
       ids.push(newId);
       this.db.run(
-        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id,duration)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        newId, workspaceId, platform, v.title || `${platformLabel(platform as any)}作品`, v.author?.nickname || `${platformLabel(platform as any)}用户`, url,
-        ratio !== null && ratio >= 1 && fans! <= 10000 ? 'hot' : 'work',
-        fans, likes, comments, collects, shares, plays,
-        v.published_at ?? v.fetched_at ?? now(), '', 0, now(), cover, aweme, duration,
+        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,form,fans,likes,comments,collects,shares,plays,reads,watch,published_at,fulltext,digest,saved,created_at,cover_url,aweme_id,duration,author_id,author_avatar_url,author_verified,video_url,topics_json,blocks_json,completeness_json)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        newId, workspaceId, platform, v.title || `${platformLabel(platform as any)}作品`,
+        v.author?.nickname || `${platformLabel(platform as any)}用户`, url,
+        kindOfForm(form), form,
+        fans, likes, comments, collects, shares, plays, reads, watch,
+        v.published_at ?? v.fetched_at ?? now(), v.body ?? '', v.digest ?? null, 0, now(), cover, aweme, duration,
+        strOrNull(v.author?.unique_id), strOrNull(v.author?.avatar_url),
+        typeof v.author_verified === 'boolean' ? (v.author_verified ? 1 : 0) : null,
+        strOrNull(v.video_url), JSON.stringify(v.hashtags ?? []),
+        Array.isArray(v.blocks) && v.blocks.length ? JSON.stringify(v.blocks) : null,
+        JSON.stringify(completeness),
       );
+      if (images.length) this.saveImages(images, newId);
       added++;
     }
     return { added, updated, ids };

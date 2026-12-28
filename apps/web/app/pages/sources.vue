@@ -267,17 +267,19 @@
         </div>
         <template v-else>
           <ol v-if="topics.length" class="grid gap-2.5">
-            <li v-for="(t, i) in topics" :key="t.id" class="grid gap-2 rounded-[12px] border border-border p-3.5 sm:grid-cols-[110px_minmax(0,1fr)]">
-              <a v-if="t.cover_url" :href="t.url || '#'" target="_blank" class="aspect-video w-full overflow-hidden rounded-[8px] bg-selected"><img :src="t.cover_url" :alt="t.title" class="h-full w-full object-cover" loading="lazy" /></a>
-              <div v-else class="flex aspect-video w-full items-center justify-center rounded-[8px] bg-selected text-[18px] font-semibold text-muted">{{ String(i + 1).padStart(2, '0') }}</div>
-              <div class="grid content-start gap-1.5">
-                <strong class="text-[13.5px] font-semibold">{{ i + 1 }}. {{ t.title }}</strong>
-                <p class="text-[11.5px] leading-relaxed text-muted">{{ t.reason }}</p>
-                <div class="flex flex-wrap gap-1.5">
-                  <Button size="sm" @click="navigateTo(toWriting(`topic=${encodeURIComponent(t.title)}`))">按此选题写稿</Button>
-                  <a v-if="t.url" :href="t.url" target="_blank" class="inline-flex items-center rounded-[8px] border border-border px-2 py-1 text-[11.5px] hover:border-accent">看原视频</a>
-                </div>
-              </div>
+            <li v-for="(t, i) in topics" :key="t.id">
+              <ContentCard :item="t" layout="horizontal" @open="navigateTo(toWriting(`topic=${encodeURIComponent(t.title)}`))">
+                <template #badges>
+                  <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">推荐 {{ i + 1 }}</span>
+                </template>
+                <template #actions>
+                  <Button size="sm" @click.stop="navigateTo(toWriting(`topic=${encodeURIComponent(t.title)}`))">按此选题写稿</Button>
+                  <a v-if="t.url" :href="t.url" target="_blank" rel="noopener" class="inline-flex items-center rounded-[8px] border border-border px-2 py-1 text-[11.5px] hover:border-accent" @click.stop>看原作</a>
+                </template>
+                <template #footer>
+                  <p class="text-[11.5px] leading-relaxed text-muted">{{ t.reason }}</p>
+                </template>
+              </ContentCard>
             </li>
           </ol>
           <!-- 走到这里说明已加载完成且确实没推荐，才显示真实空状态 -->
@@ -371,32 +373,24 @@
           <SkeletonCards :count="8" :cols-class="gridColsClass()" />
         </div>
         <template v-else>
-          <!-- 与选题雷达、素材库共用同一张基础作品卡（media/BaseMediaItem） -->
+          <!-- 与选题雷达、素材库共用平台内容卡 ContentCard -->
           <div v-if="viList.length" :class="cn('grid grid-cols-2 gap-2.5 md:grid-cols-3', gridColsClass())" data-video-intel-list>
-            <BaseMediaItem
+            <ContentCard
               v-for="(v, i) in viList"
               :key="v.aweme_id ?? v.id"
-              :item="fromIntel(v)"
-              platform-label="抖音"
-              :clickable="false"
+              :item="{ ...v, form: 'short_video', platform: 'douyin' }"
               @open="openPreview('videoIntel', i)"
             >
               <template #badges>
-                <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">抖音</span>
+                <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">抖音 · {{ viSourceLabel(v.source) }}</span>
                 <span v-if="v.status === 'new'" class="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">新</span>
               </template>
-              <template #metrics>
-                <span>{{ viSourceLabel(v.source) }} · @{{ v.author?.nickname || v.author_nickname || '未知' }}</span>
-              </template>
               <template #actions>
-                <button type="button" class="rounded-md px-1.5 py-1 text-[11.5px] hover:bg-secondary" @click="viOpenDetail(v)">摘要/拆解</button>
-                <button type="button" class="rounded-md px-1.5 py-1 text-[11.5px] text-primary hover:bg-secondary" @click="viToInspiration(v)">转选题</button>
-                <a v-if="v.url" :href="v.url" target="_blank" class="ml-auto rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground hover:bg-secondary hover:text-foreground">原视频 ↗</a>
+                <button type="button" class="rounded-md px-1.5 py-1 text-[11.5px] hover:bg-secondary" @click.stop="viOpenDetail(v)">摘要/拆解</button>
+                <button type="button" class="rounded-md px-1.5 py-1 text-[11.5px] text-primary hover:bg-secondary" @click.stop="viToInspiration(v)">转选题</button>
+                <a v-if="v.url" :href="v.url" target="_blank" rel="noopener" class="ml-auto rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground hover:bg-secondary hover:text-foreground" @click.stop>原视频 ↗</a>
               </template>
-              <template #footer>
-                <p class="text-[11px] text-muted-foreground">点赞 {{ fmtNum(v.likes ?? v.stats?.likes) }} · 评论 {{ fmtNum(v.comments ?? v.stats?.comments) }} · 粉丝 {{ fmtNum(v.author_followers ?? v.author?.follower_count) }}</p>
-              </template>
-            </BaseMediaItem>
+            </ContentCard>
           </div>
           <Empty v-else mark="情" title="这个分组还没有视频" description="点上方任一采集入口抓一批视频情报。" />
         </template>
@@ -471,8 +465,8 @@ import FilterDrawer from '~/components/sources/FilterDrawer.vue';
 import SourceBoardCard from '~/components/sources/SourceBoardCard.vue';
 import type { SourceActionKind } from '~/components/sources/SourceBoardCard.vue';
 import SourceActionDrawer from '~/components/sources/SourceActionDrawer.vue';
-import BaseMediaItem from '~/components/media/BaseMediaItem.vue';
-import { fromIntel } from '~/components/media/shared';
+import ContentCard from '~/components/platform-content/ContentCard.vue';
+import { fmtStat } from '~/components/platform-content/types';
 import BenchmarkPanel from '~/components/sources/BenchmarkPanel.vue';
 
 const api = useApi();
@@ -728,7 +722,7 @@ const viList = computed(() => {
   return d?.url_videos ?? [];
 });
 const viSourceLabel = (s: string) => ({ hot_board: '热榜', keyword: '关键词', account: '账号', url: '链接' }[s] ?? s ?? '—');
-const fmtNum = (n: number) => n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0);
+const fmtNum = fmtStat;
 const views = [
   { key: 'board', label: '热点与采集结果', desc: '按关键词采集的素材，在这里筛选、批选、提取全文。' },
   { key: 'topics', label: '今日选题推荐', desc: ENTRY_DESC.topics },
@@ -974,7 +968,7 @@ const extractTranscript = async (item: any) => {
   actionDrawerOpen.value = true;
 
   // 已经有真正文：直接看，不重新排队也不重复扣分
-  if (isRealFulltext(item.fulltext)) return;
+  if (item.has_fulltext || isRealFulltext(item.fulltext)) return;
   // 已经在跑（不管是本次点击还是 resume 恢复的），不重复提交
   if (extractJobs.isRunning(String(item.id))) return;
 

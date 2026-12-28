@@ -151,6 +151,7 @@
 
 <script setup lang="ts">
 import { cn } from '~/lib/utils';
+import { fmtStat } from '~/components/platform-content/types';
 import { WORK_MODES } from '~/composables/useBenchmark';
 import type { MonitorAccount, MonitorWork } from '~/composables/useBenchmark';
 
@@ -190,7 +191,7 @@ const sync = async (a: MonitorAccount) => {
   }
 };
 
-const fmt = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0));
+const fmt = fmtStat;
 const syncLabel = (raw: string | null) => {
   if (!raw) return '尚未同步';
   const t = new Date(raw);

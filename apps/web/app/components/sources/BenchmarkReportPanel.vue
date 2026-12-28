@@ -84,6 +84,7 @@
 
 <script setup lang="ts">
 import { cn } from '~/lib/utils';
+import { fmtStat } from '~/components/platform-content/types';
 import type { MonitorReport } from '~/composables/useBenchmark';
 
 const props = defineProps<{ report: MonitorReport | null; loading: boolean }>();
@@ -95,5 +96,5 @@ const depths = [
 ] as const;
 
 const shownPlaybook = computed(() => (depth.value === 'full' ? props.report?.playbook ?? [] : (props.report?.playbook ?? []).slice(0, 2)));
-const fmt = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0));
+const fmt = fmtStat;
 </script>
