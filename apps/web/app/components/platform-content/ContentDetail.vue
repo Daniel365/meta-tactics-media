@@ -78,7 +78,7 @@
       </div>
       <h2 v-if="content.form !== 'rich_article'" class="mt-3 text-[14px] font-semibold leading-snug text-white">{{ content.title }}</h2>
       <StatsLine :content="content" variant="full" dark class="mt-3" />
-      <CompletenessHint :content="content" :loading="enriching" class="mt-3" @enrich="enrich" />
+      <CompletenessHint :content="content" :loading="enriching" class="mt-3" @enrich="enrich(true)" />
       <p v-if="enrichNote" class="mt-2 text-[11.5px] leading-relaxed text-amber-300/80">{{ enrichNote }}</p>
       <section v-if="content.form === 'card_note' && (content.body || content.digest)" class="mt-3 rounded-lg bg-white/5 p-3">
         <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">文案</h3>
@@ -176,7 +176,7 @@ const load = async () => {
   }
 };
 
-const enrich = async () => {
+const enrich = async (force = false) => {
   const id = String(props.item?.source_id ?? props.item?.id ?? '');
   if (!id || !props.workspaceId || enriching.value) return;
   enriching.value = true;
@@ -184,7 +184,7 @@ const enrich = async () => {
   try {
     const res = await api.post(
       `/workspaces/${encodeURIComponent(props.workspaceId)}/sources/${encodeURIComponent(id)}/enrich`,
-      {},
+      { force },
     );
     detail.value = res;
     if (res?.enrich_note) enrichNote.value = res.enrich_note;

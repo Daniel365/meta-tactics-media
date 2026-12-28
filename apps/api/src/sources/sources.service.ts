@@ -5,9 +5,11 @@ import { JobsService } from '../tasks/jobs.service';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { toVideoItems, unavailableReasonOf } from '../collect/gateway-item';
 import {
-  blocksFromText, completenessOf, deriveForm, kindOfForm, numOrNull, parseJson, posOrNull,
-  strOrNull, toAsset, toAssets, type ContentForm, type PlatformContent,
+  blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue,
+  kindOfForm, numOrNull, parseJson, posOrNull,
+  strOrNull, toAsset, toAssets, type ContentForm, type DetailStatus, type PlatformContent,
 } from '../content/platform-content';
+import { resolveMedia, type ResolvedMedia } from '../resources/resolvers';
 import { TO_GATEWAY } from '../collect/gateway-platform';
 import { quote } from '../common/pricing';
 import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
@@ -340,7 +342,14 @@ export class SourcesService {
       published_at: strOrNull(r.published_at),
       fetched_at: strOrNull(r.created_at),
       completeness,
-      enrichable: completeness.level !== 'full' && /^https?:\/\//i.test(String(r.url ?? '')),
+      detail_status: (strOrNull(r.detail_status) as DetailStatus | null)
+        ?? classifyDetailLink(String(r.platform ?? ''), String(r.url ?? ''), r.aweme_id)?.status ?? null,
+      detail_reason: strOrNull(r.detail_reason)
+        ?? classifyDetailLink(String(r.platform ?? ''), String(r.url ?? ''), r.aweme_id)?.reason ?? null,
+      detail_next_retry_at: strOrNull(r.detail_next_retry_at),
+      enrichable: completeness.level !== 'full'
+        && !classifyDetailLink(String(r.platform ?? ''), String(r.url ?? ''), r.aweme_id)
+        && detailDue(strOrNull(r.detail_status), strOrNull(r.detail_next_retry_at)),
     };
   }
 
@@ -409,14 +418,61 @@ export class SourcesService {
    * 小红书/抖音走网关 url 详情合并图片数组/作者/指标，其余走网页解析兜底。
    * 合并原则：指标取新（非 null 才覆盖）、媒体取全（只补缺失）、正文只补空。
    */
-  async enrichDetail(workspaceId: string, id: string, ctx: { userId?: string } = {}) {
+  /** 降级标记落库：状态+原因+下次重试，重启后仍停手（内存冷却不够，会重复烧付费通道） */
+  private markDetail(id: string, status: DetailStatus | null, reason: string | null, retryMs = 0) {
+    try {
+      this.db.run(
+        `UPDATE sources SET detail_status=?, detail_reason=?, detail_attempts=COALESCE(detail_attempts,0)+1,
+           detail_last_attempt_at=?, detail_next_retry_at=? WHERE id=?`,
+        status, reason, now(), retryMs > 0 ? new Date(Date.now() + retryMs).toISOString() : null, id,
+      );
+    } catch (e) { this.logger.warn(`markDetail(${id}): ${(e as Error).message}`); }
+  }
+
+  /** 免费直连解析结果合并（抖音/小红书分享页，含图片数组/头像/正文） */
+  private mergeResolved(r: any, m: ResolvedMedia) {
+    const patch: string[] = []; const args: any[] = [];
+    const set = (col: string, val: any) => { patch.push(`${col}=?`); args.push(val); };
+    if (m.cover_url && !String(r.cover_url ?? '').trim()) set('cover_url', m.cover_url);
+    if (m.author_avatar_url && !String(r.author_avatar_url ?? '').trim()) set('author_avatar_url', m.author_avatar_url);
+    if (m.video_url && !String(r.video_url ?? '').trim()) set('video_url', m.video_url);
+    if (m.body && !isRealTranscript(String(r.fulltext ?? ''))) set('fulltext', m.body);
+    if (m.author && (!String(r.author ?? '').trim() || /用户$/.test(String(r.author)))) set('author', m.author);
+    if (m.author_id && !String(r.author_id ?? '').trim()) set('author_id', m.author_id);
+    if (m.duration && !Number(r.duration)) set('duration', m.duration);
+    const keepNum = (col: string, next: any, prev: any) => { const n = numOrNull(next); if (n !== null && n !== prev) set(col, n); };
+    keepNum('likes', m.likes, r.likes); keepNum('comments', m.comments, r.comments);
+    keepNum('collects', m.collects, r.collects); keepNum('shares', m.shares, r.shares);
+    if (m.hashtags?.length && !String(r.topics_json ?? '').trim()) set('topics_json', JSON.stringify(m.hashtags));
+    if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, r.id);
+    const images = toAssets(m.images ?? []);
+    if (images.length && images.length > this.imagesOf(r.id).length) this.saveImages(images, r.id);
+  }
+
+  async enrichDetail(
+    workspaceId: string, id: string,
+    ctx: { userId?: string; background?: boolean; force?: boolean } = {},
+  ) {
     const r = this.detail(id, workspaceId) as any;
     const before = this.toPlatformContent(r, workspaceId, { detail: true });
-    if (before.completeness.level === 'full' || !before.enrichable) {
-      return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: before.completeness.level === 'full' ? '内容已完整' : '没有可补采的原作链接' };
+    if (before.completeness.level === 'full') {
+      return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: '内容已完整' };
+    }
+    const linkIssue = classifyDetailLink(before.platform, before.url, r.aweme_id);
+    if (linkIssue) {
+      this.markDetail(id, linkIssue.status, linkIssue.reason);
+      return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: linkIssue.reason };
+    }
+    // 降级未到期：后台/点开自动补采停手；只有用户显式点「重新补采」(force) 才再试，
+    // 且 force 才允许落到网关付费通道（6 分/次），自动路径永不烧钱重试。
+    if (!ctx.force && !detailDue(before.detail_status, before.detail_next_retry_at)) {
+      return {
+        ...this.detailUnified(workspaceId, id), enriched: false,
+        enrich_note: before.detail_reason ?? '详情暂取不到，已暂停自动补采',
+      };
     }
     const last = this.enrichAt.get(id) ?? 0;
-    if (Date.now() - last < 10 * 60 * 1000) {
+    if (!ctx.force && Date.now() - last < 10 * 60 * 1000) {
       return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: '刚补采过，稍后再试' };
     }
     this.enrichAt.set(id, Date.now());
@@ -428,7 +484,25 @@ export class SourcesService {
         const c = contents.get(before.url)?.content;
         if (c) { this.mergeParsedArticle(r, c); merged = true; }
         else note = contents.get(before.url)?.error ?? '文章解析未返回正文';
-      } else if (this.gateway.configured && ['xiaohongshu', 'douyin', 'wechat_channels', 'shipinhao'].includes(before.platform)) {
+      } else if (['douyin', 'xiaohongshu'].includes(before.platform)) {
+        // 免费直连优先：分享页 SSR 字段最全（图片数组/头像/直链），不走网关付费链
+        try {
+          const m = await resolveMedia(before.url);
+          this.mergeResolved(r, m);
+          merged = true;
+        } catch (e: any) {
+          const cls = classifyDetailError(e?.message ?? String(e));
+          if (ctx.force && this.gateway.configured) {
+            const res = await this.gateway.url(before.url, { workspaceId, userId: ctx.userId });
+            const v = toVideoItems(res.items ?? [], 'url')[0];
+            if (v) { this.mergeVideoItem(r, v); merged = true; }
+            else { this.markDetail(id, cls.status, cls.reason, cls.retry_ms); note = cls.reason; }
+          } else {
+            this.markDetail(id, cls.status, cls.reason, cls.retry_ms);
+            note = cls.reason;
+          }
+        }
+      } else if (this.gateway.configured && ['wechat_channels', 'shipinhao'].includes(before.platform)) {
         const res = await this.gateway.url(before.url, { workspaceId, userId: ctx.userId });
         const v = toVideoItems(res.items ?? [], 'url')[0];
         if (v) { this.mergeVideoItem(r, v); merged = true; }
@@ -438,18 +512,26 @@ export class SourcesService {
         note = got.reason ?? '';
       }
     } catch (e: any) {
-      note = `补采失败：${e?.message ?? e}`;
+      const cls = classifyDetailError(e?.message ?? String(e));
+      this.markDetail(id, cls.status, cls.reason, cls.retry_ms);
+      note = cls.reason;
       this.logger.warn(`enrichDetail(${id}): ${note}`);
     }
     this.refreshCompleteness(id);
     const detail = this.detailUnified(workspaceId, id);
-    if (merged && !note) {
-      // 合并成功但上游仍缺字段时明示缺什么，不假装完整（小红书详情不给图片数组/头像实测）
+    if (merged) {
       const missing = (detail.completeness?.missing ?? []).filter((m: string) => m !== 'author_avatar');
       const labels: Record<string, string> = { images: '图片数组', video: '视频直链', body: '正文', cover: '封面' };
-      if (missing.length) note = `已合并可得字段；上游详情未提供${missing.map((m: string) => labels[m] ?? m).join('、')}`;
+      if (missing.length) {
+        // 合并成功但上游仍缺字段：明示+降级停手（RedFox 只给单封面实测），不假装完整
+        note = `已合并可得字段；上游详情未提供${missing.map((m: string) => labels[m] ?? m).join('、')}，已暂停自动补采`;
+        this.markDetail(id, 'upstream_incomplete', note, 30 * 86400e3);
+      } else {
+        this.markDetail(id, null, null);
+      }
     }
-    return { ...detail, enriched: merged || !note, enrich_note: note };
+    const finalDetail = this.detailUnified(workspaceId, id);
+    return { ...finalDetail, enriched: merged, enrich_note: note };
   }
 
   /** 网关 parse 结果合并进已有行（公众号 search 指标 + parse 正文按 URL 合并） */
@@ -532,7 +614,8 @@ export class SourcesService {
   }
 
   /**
-   * 存量后台分批补采：列表打开时触发，每工作台 30 分钟至多一批、每批 10 条、串行限速，缺封面优先。
+   * 存量后台分批补采：列表打开时触发，每工作台 30 分钟至多一批、每批 5 条、串行限速，缺封面优先。
+   * 降级/无效/未到期行不进批次，自动路径只走免费直连，不落付费通道。
    * 点开详情另有即时补采（enrichDetail），两条路共用冷却表，不重复打上游。
    */
   private readonly bgEnrichAt = new Map<string, number>();
@@ -547,13 +630,18 @@ export class SourcesService {
     try {
       const rows = this.db.all(
         `SELECT id FROM sources WHERE workspace_id=? AND url LIKE 'http%'
+           AND url NOT LIKE '%example.com%' AND url NOT LIKE '%/video/null'
            AND (completeness_json IS NULL OR completeness_json NOT LIKE '%"full"%')
-         ORDER BY (cover_url IS NULL OR cover_url='') DESC, created_at DESC LIMIT 10`,
-        workspaceId,
+           AND (detail_status IS NULL OR detail_status IN ('pending','risk_shell','upstream_blocked','upstream_incomplete'))
+           AND (detail_next_retry_at IS NULL OR detail_next_retry_at <= ?)
+         ORDER BY (cover_url IS NULL OR cover_url='') DESC, created_at DESC LIMIT 5`,
+        workspaceId, now(),
       ) as any[];
       for (const row of rows) {
-        await this.enrichDetail(workspaceId, String(row.id)).catch(() => null);
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const got: any = await this.enrichDetail(workspaceId, String(row.id), { background: true }).catch(() => null);
+        // 撞到风控壳页立刻停批：继续连打只会把风控打得更久（201 条批量失败实证）
+        if (got?.detail_status === 'risk_shell') break;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
       }
       if (rows.length) this.logger.log(`background enrich workspace=${workspaceId} batch=${rows.length}`);
     } catch (e) {

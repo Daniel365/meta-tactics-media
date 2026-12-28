@@ -144,6 +144,10 @@ export interface ResolvedMedia {
   title: string;
   author: string;
   author_id: string;
+  author_avatar_url?: string;
+  /** 图文/图集图片数组（小红书 imageList、抖音 note images）；单封面不冒充数组 */
+  images?: string[];
+  body?: string;
   cover_url: string;
   duration: number | null;
   likes: number;
@@ -288,19 +292,28 @@ const xhsCount = (v: any): number => num(String(v ?? '').replace(/,/g, ''));
  * 图文笔记没有 video 字段——这不是失败，是另一种作品类型，封面取 imageList 首图。
  */
 async function resolveXiaohongshu(url: string, noteId: string): Promise<ResolvedMedia> {
-  const res = await request(url, {
-    headers: { 'user-agent': UA_MOBILE, 'accept-language': 'zh-CN,zh;q=0.9' },
+  // explore 裸链接与 discovery/item 同等对待，保留 xsec_token（分享令牌）query；
+  // 无令牌时上游常 302 到 /404/sec_* 安全页（2026-12-28 存量抽样含对照组全中），
+  // 那是需登录/安全验证，不是笔记已删除，必须分类明示、停自动重试。
+  const qs = url.includes('?') ? url.slice(url.indexOf('?')) : '';
+  const target = noteId ? `https://www.xiaohongshu.com/discovery/item/${noteId}${qs}` : url;
+  const res = await request(target, {
+    headers: { 'user-agent': UA_MOBILE, 'accept-language': 'zh-CN,zh;q=0.9', referer: 'https://www.xiaohongshu.com/' },
     timeoutMs: 20_000,
   });
   const html = await res.text();
+  if (/\/404\/sec_|website-login\/captcha|xhs_sec_server/i.test(res.url || '')) {
+    throw new Error('upstream_blocked: 小红书分享页被安全验证拦截（需登录或分享令牌 xsec_token）');
+  }
   const state = parseInitialState(html);
   const note = state?.noteData?.data?.noteData;
   if (!note?.noteId) {
-    throw new Error(`小红书分享页没有返回笔记数据（HTTP ${res.status}），链接可能已删除或需要登录`);
+    throw new Error(`upstream_blocked: 小红书分享页没有返回笔记数据（HTTP ${res.status}），可能需登录/安全验证或链接已删除`);
   }
 
   const images: any[] = Array.isArray(note.imageList) ? note.imageList : [];
-  const cover = strip(images[0]?.urlDefault ?? images[0]?.url);
+  const imageUrls = images.map((im: any) => strip(im?.urlDefault ?? im?.url)).filter(Boolean);
+  const cover = imageUrls[0] ?? '';
 
   const formats: ResolvedFormat[] = [];
   const stream = note.video?.media?.stream ?? {};
@@ -343,6 +356,9 @@ async function resolveXiaohongshu(url: string, noteId: string): Promise<Resolved
     title: strip(note.title) || strip(note.desc).split('\n')[0].slice(0, 60) || '未命名笔记',
     author: strip(note.user?.nickName ?? note.user?.nickname),
     author_id: strip(note.user?.userId),
+    author_avatar_url: strip(note.user?.avatar ?? note.user?.image ?? note.user?.avatarUrl),
+    images: imageUrls,
+    body: strip(note.desc),
     cover_url: cover,
     duration: num(note.video?.capa?.duration) || null,
     likes: xhsCount(note.interactInfo?.likedCount),
@@ -368,28 +384,44 @@ const douyinPlayUrl = (videoId: string, ratio: string) =>
   `https://aweme.snssdk.com/aweme/v1/play/?video_id=${encodeURIComponent(videoId)}&ratio=${ratio}&line=0`;
 
 async function resolveDouyin(url: string, awemeId: string): Promise<ResolvedMedia> {
-  const share = `https://www.iesdouyin.com/share/video/${awemeId}/`;
-  const res = await request(share, {
-    headers: {
-      'user-agent': UA_MOBILE,
-      'accept-language': 'zh-CN,zh;q=0.9',
-      referer: 'https://www.douyin.com/',
-    },
-    timeoutMs: 20_000,
-  });
-  const html = await res.text();
-  const data = parseRouterData(html);
-  const list = data?.loaderData
-    ? Object.values<any>(data.loaderData).flatMap((v) => v?.videoInfoRes?.item_list ?? [])
-    : [];
-  const item = list.find((i: any) => String(i?.aweme_id ?? '') === awemeId) ?? list[0];
+  // 图文 note 走 share/note 字段更全；先 video、拿不到作品再 note（低量单次，不批量连打）。
+  // 无 _ROUTER_DATA = 风控壳页（批量补采实证），与作品已失效分开分类。
+  const kinds = /\/note\//.test(url) ? ['note', 'video'] : ['video', 'note'];
+  let item: any = null;
+  let lastStatus = 0;
+  let sawRouter = false;
+  for (const kind of kinds) {
+    const share = `https://www.iesdouyin.com/share/${kind}/${awemeId}/`;
+    const res = await request(share, {
+      headers: {
+        'user-agent': UA_MOBILE,
+        'accept-language': 'zh-CN,zh;q=0.9',
+        referer: 'https://www.douyin.com/',
+      },
+      timeoutMs: 20_000,
+    });
+    lastStatus = res.status;
+    const html = await res.text();
+    const data = parseRouterData(html);
+    if (data) sawRouter = true;
+    const list = data?.loaderData
+      ? Object.values<any>(data.loaderData).flatMap((v) => v?.videoInfoRes?.item_list ?? [])
+      : [];
+    item = list.find((i: any) => String(i?.aweme_id ?? '') === awemeId) ?? list[0] ?? null;
+    if (item && (strip(item.video?.play_addr?.uri) || (Array.isArray(item.images) && item.images.length))) break;
+    if (item && kind === kinds[kinds.length - 1]) break;
+    item = item ?? null;
+  }
   if (!item) {
-    throw new Error(`抖音分享页没有返回作品数据（HTTP ${res.status}），链接可能已删除或需要登录`);
+    if (!sawRouter) throw new Error(`risk_shell: 抖音分享页无 _ROUTER_DATA（风控壳页，HTTP ${lastStatus}）`);
+    throw new Error(`not_found: 抖音分享页没有返回作品数据（HTTP ${lastStatus}），链接可能已删除或需要登录`);
   }
 
   const videoId = strip(item.video?.play_addr?.uri);
   const watermark = firstUrl(item.video?.play_addr);
-  if (!videoId) throw new Error('抖音分享页未给出 video_id，无法拼无水印地址');
+  const imageUrls = (Array.isArray(item.images) ? item.images : [])
+    .map((im: any) => firstUrl(im)).filter(Boolean);
+  if (!videoId && !imageUrls.length) throw new Error('not_found: 抖音分享页未给出 video_id 或图片，作品可能已失效');
 
   const durationMs = num(item.video?.duration);
   const ratios = ['1080p', '720p'];
@@ -412,7 +444,10 @@ async function resolveDouyin(url: string, awemeId: string): Promise<ResolvedMedi
     title: strip(item.desc) || `抖音作品 ${awemeId}`,
     author: strip(item.author?.nickname),
     author_id: strip(item.author?.unique_id),
-    cover_url: firstUrl(item.video?.cover) || firstUrl(item.video?.origin_cover),
+    author_avatar_url: firstUrl(item.author?.avatar_medium) || firstUrl(item.author?.avatar_thumb) || firstUrl(item.author?.avatar_larger),
+    images: imageUrls,
+    body: strip(item.desc),
+    cover_url: firstUrl(item.video?.cover) || firstUrl(item.video?.origin_cover) || imageUrls[0] || '',
     duration: durationMs ? Math.round(durationMs / 1000) : null,
     likes: num(item.statistics?.digg_count),
     comments: num(item.statistics?.comment_count),
@@ -421,7 +456,7 @@ async function resolveDouyin(url: string, awemeId: string): Promise<ResolvedMedi
     hashtags: (Array.isArray(item.text_extra) ? item.text_extra : [])
       .map((t: any) => strip(t?.hashtag_name))
       .filter(Boolean),
-    video_url: douyinPlayUrl(videoId, '1080p'),
+    video_url: videoId ? douyinPlayUrl(videoId, '1080p') : '',
     watermark_url: watermark,
     formats,
     resolver: 'douyin_share_page',
@@ -576,14 +611,18 @@ export async function resolveMedia(input: string): Promise<ResolvedMedia> {
     try {
       return await resolveXiaohongshu(url, url.match(/xiaohongshu\.com\/(?:explore|discovery\/item)\/([0-9a-f]{24})/i)?.[1] ?? '');
     } catch (e) {
-      errors.push(`小红书分享页：${(e as Error).message}`);
+      const msg = (e as Error).message;
+      if (/upstream_blocked|risk_shell|not_found/.test(msg)) throw e;
+      errors.push(`小红书分享页：${msg}`);
     }
   }
   if (platform === 'douyin' && awemeId) {
     try {
       return await resolveDouyin(url, awemeId);
     } catch (e) {
-      errors.push(`分享页：${(e as Error).message}`);
+      const msg = (e as Error).message;
+      if (/upstream_blocked|risk_shell|not_found/.test(msg)) throw e;
+      errors.push(`分享页：${msg}`);
     }
   }
   if (platform === 'douyin' && !awemeId) errors.push('链接里没有作品 id，先确认是作品链接而不是主页链接');

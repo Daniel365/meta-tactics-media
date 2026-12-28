@@ -65,7 +65,62 @@ export interface PlatformContent {
   published_at: string | null;
   fetched_at: string | null;
   completeness: { level: 'full' | 'summary' | 'stub'; missing: string[] };
+  /** 自动补采是否可跑（降级/未到期/无效链接为 false；手动重新补采走 force） */
   enrichable: boolean;
+  detail_status?: DetailStatus | null;
+  detail_reason?: string | null;
+  detail_next_retry_at?: string | null;
+}
+
+/**
+ * 详情补采降级状态（2026-12-28 存量实证）：
+ * 抖音批量直连会触发无 _ROUTER_DATA 壳页、小红书裸链接（无 xsec_token）被安全页拦、
+ * RedFox 详情只给单封面。失败必须落状态+下次重试时间，后台/自动补采据此停手，
+ * 不再每打开列表就重复打上游（付费通道 6 分/次）。
+ */
+export type DetailStatus =
+  | 'pending' | 'invalid_link' | 'risk_shell' | 'upstream_blocked' | 'not_found' | 'upstream_incomplete';
+
+/** 链接本身能不能补：测试数据/example/null id/无作品 id 直接判无效，不打上游 */
+export function classifyDetailLink(
+  platform: string, url: string, awemeId?: string | null,
+): { status: DetailStatus; reason: string } | null {
+  const u = String(url ?? '').trim();
+  const id = String(awemeId ?? '').trim();
+  if (!/^https?:\/\//i.test(u)) return { status: 'invalid_link', reason: '没有可补采的原作链接' };
+  if (/example\.com/i.test(u)) return { status: 'invalid_link', reason: '测试数据链接，无法补采详情' };
+  if (platform === 'douyin') {
+    if (/^\d{10,}$/.test(id) || /\/(?:video|note|slides)\/\d{10,}/.test(u) || /v\.douyin\.com/i.test(u)) return null;
+    return { status: 'invalid_link', reason: '抖音链接里没有有效作品 id，无法补采详情' };
+  }
+  if (platform === 'xiaohongshu') {
+    if (/[0-9a-f]{24}/i.test(u) || /^[0-9a-f]{24}$/i.test(id)) return null;
+    return { status: 'invalid_link', reason: '小红书链接里没有有效笔记 id，无法补采详情' };
+  }
+  return null;
+}
+
+/** 降级状态是否到期可再自动补：无效/已失效永不自动重试 */
+export function detailDue(status: string | null | undefined, nextRetryAt: string | null | undefined, nowMs = Date.now()): boolean {
+  if (!status || status === 'pending') return true;
+  if (status === 'invalid_link' || status === 'not_found') return false;
+  const t = nextRetryAt ? new Date(nextRetryAt).getTime() : NaN;
+  return !Number.isFinite(t) || t <= nowMs;
+}
+
+/** 上游失败分类：壳页/安全验证/已失效分开，决定重试间隔与前端文案 */
+export function classifyDetailError(message: string): { status: DetailStatus; reason: string; retry_ms: number } {
+  const m = String(message ?? '');
+  if (/_ROUTER_DATA|壳页|risk_shell/i.test(m)) {
+    return { status: 'risk_shell', reason: '抖音分享页返回风控壳页（无作品数据），已暂停自动补采，稍后再试', retry_ms: 6 * 3600e3 };
+  }
+  if (/sec_|安全验证|website-login|captcha|需登录|需要登录|upstream_blocked/i.test(m)) {
+    return { status: 'upstream_blocked', reason: '上游要求登录/安全验证（链接无分享令牌），图片数组与头像暂取不到，已暂停自动补采', retry_ms: 7 * 86400e3 };
+  }
+  if (/不存在|已删除|已失效|下架|not_found|item_list[^0-9]*空|没有返回作品数据/i.test(m)) {
+    return { status: 'not_found', reason: '原作可能已删除/失效，详情取不到，不再自动补采', retry_ms: 0 };
+  }
+  return { status: 'upstream_incomplete', reason: `详情补采未取全：${m.slice(0, 120)}`, retry_ms: 86400e3 };
 }
 
 export const numOrNull = (v: any): number | null => {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blocksFromText, completenessOf, deriveForm, kindOfForm, toAssets } from './platform-content';
+import { blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, kindOfForm, toAssets } from './platform-content';
 
 test('形态判定：平台+媒体事实，不靠页面猜', () => {
   assert.equal(deriveForm({ platform: 'xiaohongshu', image_count: 6 }), 'card_note');
@@ -31,4 +31,19 @@ test('块序列：内文图按位置进块，未定位图补文末不丢', () =>
   assert.ok(blocks?.some((b) => b.type === 'list'));
   const last = blocks?.[blocks.length - 1];
   assert.equal(last?.type, 'image');
+});
+
+test('详情降级分类：无效链接不打上游，壳页/安全页/失效分开停手', () => {
+  assert.equal(classifyDetailLink('douyin', 'https://example.com/e2e-1', '')?.status, 'invalid_link');
+  assert.equal(classifyDetailLink('douyin', 'https://www.douyin.com/video/null', 'null')?.status, 'invalid_link');
+  assert.equal(classifyDetailLink('douyin', 'https://www.douyin.com/video/7723183108085927218', '7723183108085927218'), null);
+  assert.equal(classifyDetailLink('xiaohongshu', 'https://www.xiaohongshu.com/explore/6b28a2950000000014022b64', ''), null);
+  assert.equal(classifyDetailLink('xiaohongshu', '', '')?.status, 'invalid_link');
+  assert.equal(classifyDetailError('未找到 _ROUTER_DATA').status, 'risk_shell');
+  assert.equal(classifyDetailError('小红书分享页被安全验证拦截（/404/sec_x）').status, 'upstream_blocked');
+  assert.equal(classifyDetailError('作品不存在').status, 'not_found');
+  assert.equal(detailDue('invalid_link', null), false);
+  assert.equal(detailDue('upstream_blocked', new Date(Date.now() + 86400e3).toISOString()), false);
+  assert.equal(detailDue('upstream_blocked', new Date(Date.now() - 1000).toISOString()), true);
+  assert.equal(detailDue(null, null), true);
 });

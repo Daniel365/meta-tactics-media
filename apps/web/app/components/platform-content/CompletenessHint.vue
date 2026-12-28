@@ -8,14 +8,14 @@
     <Info class="h-3.5 w-3.5 shrink-0 text-amber-600" />
     <span class="min-w-0 flex-1">{{ hintText }}</span>
     <Button
-      v-if="content.enrichable && showAction"
+      v-if="showAction && canEnrich"
       size="sm"
       variant="ghost"
       class="h-6 shrink-0 px-1.5 text-[11px]"
       :disabled="loading"
       data-enrich-button
       @click.stop="emit('enrich')"
-    >{{ loading ? '补采中…' : '补采详情' }}</Button>
+    >{{ loading ? '补采中…' : (content.enrichable ? '补采详情' : '重新补采') }}</Button>
   </div>
 </template>
 
@@ -33,6 +33,11 @@ const emit = defineEmits<{ enrich: [] }>();
 const hintText = computed(() => {
   const missing = props.content.completeness.missing.map((m) => MISSING_LABEL[m] ?? m);
   const level = props.content.completeness.level === 'stub' ? '只有线索' : '摘要级';
-  return missing.length ? `${level} · 缺${missing.join('、')}` : level;
+  const base = missing.length ? `${level} · 缺${missing.join('、')}` : level;
+  // 降级原因明示：取不到就说清为什么、自动补采已停，不假装能补齐
+  return props.content.detail_reason ? `${base} · ${props.content.detail_reason}` : base;
 });
+// 无效/已失效不给按钮；降级停手的可由用户显式重新补采（force）
+const canEnrich = computed(() => props.content.enrichable
+  || ['upstream_blocked', 'upstream_incomplete', 'risk_shell'].includes(String(props.content.detail_status ?? '')));
 </script>

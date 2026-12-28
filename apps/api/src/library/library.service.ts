@@ -117,7 +117,9 @@ export class LibraryService {
       duration_s: pos(r.duration), author: authorInfo, stats,
       published_at: r.published_at ?? null, fetched_at: r.created_at ?? null,
       completeness: completeness ?? { level: 'summary', missing: [] },
-      enrichable: Boolean(url && completeness?.level !== 'full'),
+      enrichable: Boolean(url && completeness?.level !== 'full'
+        && !['invalid_link', 'not_found'].includes(String(r.detail_status ?? ''))
+        && (!r.detail_next_retry_at || String(r.detail_next_retry_at) <= new Date().toISOString())),
     };
     return {
       form, kind, platform: source, author_info: authorInfo, stats,

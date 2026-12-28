@@ -98,8 +98,11 @@ export class SourcesController {
   /** 补采详情：completeness 非 full 时后端 enrich 回填（公众号 parse / 小红书详情），前端原按钮 loading */
   @UseGuards(CollectRiskGuard)
   @Post(':sid/enrich')
-  enrich(@Req() req: any, @Param('id') id: string, @Param('sid') sid: string) {
-    return this.svc.enrichDetail(id, sid, { userId: this.risk.userIdForRequest(req, id) });
+  enrich(@Req() req: any, @Param('id') id: string, @Param('sid') sid: string, @Body() body: any) {
+    // force=true 只来自用户显式点「重新补采」；点开自动补采不带 force，永不落付费通道
+    return this.svc.enrichDetail(id, sid, {
+      userId: this.risk.userIdForRequest(req, id), force: body?.force === true,
+    });
   }
 
   @Get(':sid')

@@ -1380,6 +1380,8 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         form: 'TEXT', digest: 'TEXT', author_id: 'TEXT', author_avatar_url: 'TEXT',
         author_verified: 'INTEGER', reads: 'INTEGER', watch: 'INTEGER', video_url: 'TEXT',
         topics_json: 'TEXT', blocks_json: 'TEXT', completeness_json: 'TEXT',
+        detail_status: 'TEXT', detail_reason: 'TEXT', detail_attempts: 'INTEGER',
+        detail_last_attempt_at: 'TEXT', detail_next_retry_at: 'TEXT',
       };
       for (const [col, def] of Object.entries(defs)) {
         if (colsNow.length && !colsNow.includes(col)) {
