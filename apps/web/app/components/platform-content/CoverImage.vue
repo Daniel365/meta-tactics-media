@@ -1,28 +1,49 @@
 <template>
   <!--
-    封面三级回退全站一处实现：代理 → 直链 → 平台色首字牌。
+    封面三级回退全站一处实现：代理 → 直链 → 中性占位。
+    有图居中不丢主体：与框比例接近时 object-cover 铺满；
+    比例差大（如公众号 2.35:1 横图进 3:4 竖框）时同图模糊垫底 +
+    前景 object-contain 完整居中。无图占位做减法：中性面随亮暗主题 +
+    细平台色条 + 小号首字，不再整片饱和色。
     失败文案「封面未取到」，不冒充原作失效。
   -->
-  <div :class="cn('relative overflow-hidden bg-secondary', ratioClass, props.class)" data-cover-image>
-    <img
-      v-if="src && !failed"
-      :src="src"
-      :alt="alt"
-      class="absolute inset-0 h-full w-full object-cover"
-      loading="lazy"
-      decoding="async"
-      referrerpolicy="no-referrer"
-      @error="onError"
-    />
-    <div v-else class="absolute inset-0" :style="{ background: placeholderBg }" aria-hidden="true">
-      <span class="absolute inset-0 bg-[radial-gradient(120%_75%_at_50%_0%,rgba(255,255,255,0.16),transparent_65%)]" />
+  <div :class="cn('@container relative overflow-hidden bg-secondary', ratioClass, props.class)" data-cover-image>
+    <template v-if="src && !failed">
+      <img
+        v-if="needsContain"
+        :src="src"
+        alt=""
+        aria-hidden="true"
+        class="absolute inset-0 h-full w-full scale-110 object-cover object-center opacity-70 blur-xl saturate-150"
+        loading="lazy"
+        decoding="async"
+        referrerpolicy="no-referrer"
+      />
+      <img
+        :src="src"
+        :alt="alt"
+        :class="cn(
+          'absolute inset-0 h-full w-full object-center',
+          needsContain ? 'object-contain' : 'object-cover',
+        )"
+        :data-cover-fit="needsContain ? 'contain' : 'cover'"
+        loading="lazy"
+        decoding="async"
+        referrerpolicy="no-referrer"
+        @load="onLoad"
+        @error="onError"
+      />
+    </template>
+    <!-- bg-subtle 才是浅中性面；本项目 bg-muted 映射 muted-foreground 灰字色 -->
+    <div v-else class="absolute inset-0 bg-subtle" aria-hidden="true" data-cover-placeholder>
+      <span class="absolute inset-x-0 top-0 h-[3px]" :style="{ background: platformColor }" />
       <span
         v-if="!failed"
-        class="absolute inset-0 grid place-items-center select-none font-serif text-[40px] font-bold leading-none text-white/90 drop-shadow-sm"
+        class="absolute inset-0 grid place-items-center select-none font-serif text-[clamp(12px,16cqw,28px)] font-semibold leading-none text-muted-foreground/60"
       >{{ initial }}</span>
       <span v-else class="absolute inset-0 flex flex-col items-center justify-center gap-1 px-2 text-center" data-cover-unavailable>
-        <ImageOff class="h-4 w-4 text-white/75" stroke-width="1.75" />
-        <span class="text-[10.5px] font-medium leading-tight text-white/90">封面未取到</span>
+        <ImageOff class="h-4 w-4 text-muted-foreground/70" stroke-width="1.75" />
+        <span class="text-[10.5px] font-medium leading-tight text-muted-foreground">封面未取到</span>
       </span>
     </div>
     <slot />
@@ -50,15 +71,23 @@ const proxy = computed(() => String(props.asset?.proxy_url ?? props.proxyUrl ?? 
 const direct = computed(() => String(props.asset?.url ?? props.directUrl ?? '').trim());
 const proxyFailed = ref(false);
 const failed = ref(false);
-watch([proxy, direct], () => { proxyFailed.value = false; failed.value = false; });
+const imageRatio = ref<number | null>(null);
+watch([proxy, direct], () => { proxyFailed.value = false; failed.value = false; imageRatio.value = null; });
 
 const src = computed(() => {
   if (proxy.value && !proxyFailed.value) return proxy.value;
   return direct.value;
 });
+const onLoad = (e: Event) => {
+  const img = e.target as HTMLImageElement;
+  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+    imageRatio.value = img.naturalWidth / img.naturalHeight;
+  }
+};
 const onError = () => {
   if (!proxyFailed.value && proxy.value && direct.value && direct.value !== proxy.value) {
     proxyFailed.value = true;
+    imageRatio.value = null;
     return;
   }
   failed.value = true;
@@ -68,23 +97,31 @@ const ratioClass = computed(() => ({
   '3:4': 'aspect-[3/4]', '4:5': 'aspect-[4/5]', '16:9': 'aspect-video',
   '2.35:1': 'aspect-[2.35/1]', none: '',
 }[props.ratio]));
+const frameRatio = computed<number | null>(() => ({
+  '3:4': 3 / 4, '4:5': 4 / 5, '16:9': 16 / 9, '2.35:1': 2.35, none: null,
+}[props.ratio]));
+/** 与框比例差超过约 35% 就完整居中，避免 cover 把主体裁掉 */
+const needsContain = computed(() => {
+  if (!imageRatio.value || !frameRatio.value) return false;
+  const diff = imageRatio.value / frameRatio.value;
+  return diff > 1.35 || diff < 1 / 1.35;
+});
 
-const PLATFORM_GRADIENTS: Record<string, string> = {
-  douyin: 'linear-gradient(160deg,#2b3445,#10141c 70%)',
-  xiaohongshu: 'linear-gradient(160deg,#ff5a72,#c81e3a 75%)',
-  wechat: 'linear-gradient(160deg,#38d07f,#0d8f4e 75%)',
-  wechat_channels: 'linear-gradient(160deg,#38d07f,#0d8f4e 75%)',
-  x: 'linear-gradient(160deg,#2f3336,#0b0b0d 75%)',
-  youtube: 'linear-gradient(160deg,#ff4b5c,#b30014 75%)',
+const PLATFORM_COLORS: Record<string, string> = {
+  douyin: '#3a4356',
+  xiaohongshu: '#e0334f',
+  wechat: '#1aad5c',
+  wechat_channels: '#1aad5c',
+  x: '#3f4347',
+  youtube: '#e02b3c',
 };
-const placeholderBg = computed(() => {
-  const fixed = PLATFORM_GRADIENTS[props.platform ?? ''];
+const platformColor = computed(() => {
+  const fixed = PLATFORM_COLORS[props.platform ?? ''];
   if (fixed) return fixed;
   let h = 0;
   const seed = `${props.platform}:${props.title}`;
   for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0;
-  const hue = Math.abs(h) % 360;
-  return `linear-gradient(135deg, hsl(${hue} 42% 58%), hsl(${(hue + 42) % 360} 46% 36%))`;
+  return `hsl(${Math.abs(h) % 360} 42% 52%)`;
 });
 const initial = computed(() => String(props.title ?? '').trim().charAt(0) || '素');
 </script>

@@ -1,8 +1,9 @@
 <template>
   <!--
     平台内容卡片：形态决定展现，平台差异只进角标文案。
-    card_note 封面 3:4 + 图数徽标；rich_article 封面 2.35:1 + 阅读量；
-    short_video 封面 + 时长 + 播放；hotspot 词 + 热度（点赞）。
+    竖卡封面统一 3:4 等高（横图在框内完整居中，见 CoverImage），
+    横版 16:9；card_note 图数徽标、short_video 时长 + 播放、
+    rich_article 阅读量、hotspot 热度（点赞）只进角标与指标行。
     页面只组合插槽（badges/actions/footer），不再猜字段。
   -->
   <article
@@ -28,8 +29,8 @@
         :asset="content.cover"
         :title="content.title"
         :platform="content.platform"
-        :ratio="horizontal ? '16:9' : coverRatio"
-        class="h-full w-full"
+        :ratio="horizontal ? '16:9' : '3:4'"
+        class="w-full"
       >
         <div class="absolute left-2 top-2 flex max-w-[78%] flex-wrap items-center gap-1">
           <slot name="badges">
@@ -135,9 +136,6 @@ const emit = defineEmits<{
 
 const content = computed<PlatformContent>(() => normalizeContent(props.item));
 const horizontal = computed(() => props.layout === 'horizontal');
-const coverRatio = computed(() => ({
-  card_note: '3:4', short_video: '3:4', rich_article: '2.35:1', hotspot: '16:9',
-} as const)[content.value.form]);
 const durLabel = computed(() => (content.value.form === 'short_video' ? fmtDuration(content.value.duration_s) : ''));
 const timeLabel = computed(() => {
   const raw = content.value.published_at ?? content.value.fetched_at;
