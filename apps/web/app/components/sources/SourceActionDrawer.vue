@@ -630,7 +630,8 @@ const enrich = async () => {
   enriching.value = true;
   enrichNote.value = '';
   try {
-    const res = await api.post(`/workspaces/${encodeURIComponent(id)}/sources/${encodeURIComponent(props.item.id)}/enrich`, {});
+    // 手动重新补采统一 force：绕自动冷却/降级停手（公众号/小红书/抖音等所有平台一致）
+    const res = await api.post(`/workspaces/${encodeURIComponent(id)}/sources/${encodeURIComponent(props.item.id)}/enrich`, { force: true });
     detailItem.value = res;
     if (res?.enrich_note) enrichNote.value = res.enrich_note;
   } catch (e: any) {

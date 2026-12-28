@@ -1,5 +1,5 @@
 <template>
-  <!-- 选题卡 = 平台内容卡 ContentCard + 雷达插槽（低粉徽标/⋯/缺指标提示）。只 emit，不请求。 -->
+  <!-- 选题卡 = 平台内容卡 ContentCard + 雷达插槽（低粉徽标/⋯/完整度与手动重新补采）。 -->
   <ContentCard
     :item="item"
     selectable
@@ -31,7 +31,9 @@
       </button>
     </template>
     <template #footer>
-      <CompletenessHint :content="content" :show-action="false" />
+      <!-- 所有平台信息不全都可手动重新补采（force 绕自动冷却，loading 改原按钮） -->
+      <CompletenessHint :content="content" :loading="enriching" @enrich="manualEnrich" />
+      <p v-if="enrichNote" class="mt-1 text-[11px] leading-relaxed text-amber-600" data-enrich-note>{{ enrichNote }}</p>
     </template>
   </ContentCard>
 </template>
@@ -56,9 +58,30 @@ const emit = defineEmits<{
   save: [item: any];
   batch: [item: any];
   action: [payload: { kind: SourceActionKind; item: any }];
+  enriched: [item: any];
 }>();
 
+const api = useApi();
+const enriching = ref(false);
+const enrichNote = ref('');
 const content = computed(() => normalizeContent(props.item));
+/** 手动重新补采：所有平台统一 force，绕自动冷却/降级停手；结果回父级合并进列表 */
+const manualEnrich = async () => {
+  const ws = useWorkspace().value?.id || '';
+  const id = String(props.item?.source_id ?? props.item?.id ?? '');
+  if (!ws || !id || enriching.value) return;
+  enriching.value = true;
+  enrichNote.value = '';
+  try {
+    const res = await api.post(`/workspaces/${encodeURIComponent(ws)}/sources/${encodeURIComponent(id)}/enrich`, { force: true });
+    if (res?.enrich_note) enrichNote.value = res.enrich_note;
+    emit('enriched', res);
+  } catch (e: any) {
+    enrichNote.value = e?.message ?? '补采失败，稍后再试';
+  } finally {
+    enriching.value = false;
+  }
+};
 const ratio = computed(() => props.item?.data_analysis?.ratio ?? null);
 const lowFans = computed(() => Boolean(props.item?.low_fans || props.item?.selection_eligibility?.low_fans));
 </script>

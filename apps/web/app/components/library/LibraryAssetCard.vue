@@ -39,12 +39,19 @@
         <Trash2 class="h-3.5 w-3.5" />
       </button>
     </template>
+    <template v-if="(item as any).completeness" #footer>
+      <!-- 所有平台信息不全都可手动重新补采（force，loading 改原按钮） -->
+      <CompletenessHint :content="content" :loading="enriching" @enrich="manualEnrich" />
+      <p v-if="enrichNote" class="mt-1 text-[11px] leading-relaxed text-amber-600" data-enrich-note>{{ enrichNote }}</p>
+    </template>
   </ContentCard>
 </template>
 
 <script setup lang="ts">
 import { ExternalLink, Trash2 } from 'lucide-vue-next';
 import ContentCard from '~/components/platform-content/ContentCard.vue';
+import CompletenessHint from '~/components/platform-content/CompletenessHint.vue';
+import { normalizeContent } from '~/components/platform-content/types';
 import type { LibraryItem } from './shared';
 import { sourceLabel } from './shared';
 
@@ -58,6 +65,28 @@ const emit = defineEmits<{
   'toggle-favorite': [LibraryItem];
   remove: [number];
   open: [LibraryItem];
+  enriched: [item: any];
 }>();
 const isHttp = computed(() => /^https?:\/\//i.test(props.item.url ?? ''));
+const content = computed(() => normalizeContent(props.item));
+const api = useApi();
+const enriching = ref(false);
+const enrichNote = ref('');
+/** 手动重新补采：所有平台统一 force，绕自动冷却/降级停手 */
+const manualEnrich = async () => {
+  const ws = useWorkspace().value?.id || '';
+  const id = String((props.item as any)?.source_id ?? props.item?.id ?? '');
+  if (!ws || !id || enriching.value) return;
+  enriching.value = true;
+  enrichNote.value = '';
+  try {
+    const res = await api.post(`/workspaces/${encodeURIComponent(ws)}/sources/${encodeURIComponent(id)}/enrich`, { force: true });
+    if (res?.enrich_note) enrichNote.value = res.enrich_note;
+    emit('enriched', res);
+  } catch (e: any) {
+    enrichNote.value = e?.message ?? '补采失败，稍后再试';
+  } finally {
+    enriching.value = false;
+  }
+};
 </script>

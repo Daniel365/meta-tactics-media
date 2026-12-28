@@ -218,6 +218,7 @@
                 @action="onCardAction"
                 @save="toggleSave"
                 @batch="toggleBatch"
+                @enriched="onEnriched"
               />
             </div>
             <Empty
@@ -739,6 +740,18 @@ const boardItems = computed(() => filtered.value);
 /** 批选：落到后端已有的 /save 接口，等价于批量收藏 */
 const batchIds = ref<string[]>([]);
 const batchBusy = ref(false);
+/** 手动重新补采结果合并回列表行（保留列表专属的分析字段，不整表刷新） */
+const onEnriched = (res: any) => {
+  const idx = items.value.findIndex((it) => String(it.id) === String(res?.id));
+  if (idx < 0) return;
+  const old = items.value[idx];
+  items.value[idx] = {
+    ...old, ...res,
+    data_analysis: old.data_analysis,
+    low_fans: old.low_fans,
+    selection_eligibility: old.selection_eligibility,
+  };
+};
 const toggleBatch = (item: any) => {
   batchIds.value = batchIds.value.includes(item.id)
     ? batchIds.value.filter((x) => x !== item.id)

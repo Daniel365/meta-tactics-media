@@ -456,8 +456,9 @@ export class SourcesService {
     ctx: { userId?: string; background?: boolean; force?: boolean } = {},
   ) {
     const r = this.detail(id, workspaceId) as any;
-    // 手动回填的正文是用户确认过的真相，自动补采永不覆盖、也不再打上游
-    if (String(r.body_source ?? '') === 'manual_paste') {
+    // 手动回填的正文是用户确认过的真相：自动补采不打上游；用户显式重新补采(force)
+    // 仍可补封面/图片/头像等缺项，各 merge 只补空、正文永不被覆盖。
+    if (String(r.body_source ?? '') === 'manual_paste' && !ctx.force) {
       return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: '正文已手动回填，不再自动补采' };
     }
     const before = this.toPlatformContent(r, workspaceId, { detail: true });
@@ -514,7 +515,9 @@ export class SourcesService {
         if (v) { this.mergeVideoItem(r, v); merged = true; }
         else note = '详情补采未返回该作品';
       } else {
-        const got = await this.enrichWebArticle(id);
+        const beforeImages = this.imagesOf(id).length;
+        const got = await this.enrichWebArticle(id, { force: ctx.force });
+        merged = Boolean(got.fulltext && got.fulltext !== String(r.fulltext ?? '')) || this.imagesOf(id).length > beforeImages;
         note = got.reason ?? '';
       }
     } catch (e: any) {
@@ -535,6 +538,9 @@ export class SourcesService {
       } else {
         this.markDetail(id, null, null);
       }
+    }
+    if (merged && String(r.body_source ?? '') === 'manual_paste') {
+      note = note ? `${note}；正文保留手动回填未覆盖` : '已补齐可得字段；正文保留手动回填未覆盖';
     }
     const finalDetail = this.detailUnified(workspaceId, id);
     return { ...finalDetail, enriched: merged, enrich_note: note };
@@ -1132,7 +1138,7 @@ export class SourcesService {
    * 冷却 10 分钟：用户来回切上一条/下一条时，同一条素材不会反复打原站。
    * 抓不到正文如实返回 reason，不写空串、不拼假正文。
    */
-  async enrichWebArticle(sourceId: string): Promise<{ fulltext: string; images: string[]; text_source: string; reason?: string }> {
+  async enrichWebArticle(sourceId: string, opts: { force?: boolean } = {}): Promise<{ fulltext: string; images: string[]; text_source: string; reason?: string }> {
     const row = this.detail(sourceId) as any;
     const url = String(row?.url ?? '').trim();
     const existing = String(row?.fulltext ?? '');
@@ -1141,7 +1147,8 @@ export class SourcesService {
     if (!/^https?:\/\//i.test(url)) return empty;
 
     const last = this.webFetchedAt.get(sourceId) ?? 0;
-    if (Date.now() - last < 10 * 60 * 1000) return empty;
+    // 手动重新补采(force)绕 10 分钟冷却；自动路径仍防重复打原站
+    if (!opts.force && Date.now() - last < 10 * 60 * 1000) return empty;
     this.webFetchedAt.set(sourceId, Date.now());
 
     let art: Awaited<ReturnType<typeof resolveWebArticle>> = null;
@@ -1484,13 +1491,17 @@ export class SourcesService {
   private async fetchArticleContents(
     workspaceId: string,
     urls: string[],
-    ctx: { userId?: string },
+    ctx: { userId?: string; force?: boolean },
   ): Promise<Map<string, { content?: any; error?: string }>> {
     const out = new Map<string, { content?: any; error?: string }>();
     for (let start = 0; start < urls.length; start += ARTICLE_PARSE_CHUNK) {
       const chunk = urls.slice(start, start + ARTICLE_PARSE_CHUNK);
       const digest = createHash('sha256').update(chunk.join('\n')).digest('hex').slice(0, 24);
-      const idempotencyKey = `metadream:${workspaceId}:${digest}:${Math.floor(Date.now() / 600_000)}`;
+      // 手动重新补采(force)幂等键每次唯一，不命中 10 分钟桶里的旧失败结果；
+      // 网关侧微信验证熔断冷却仍生效，冷却中会明示截止时间、不打微信。
+      const idempotencyKey = ctx.force
+        ? `metadream:${workspaceId}:${digest}:force:${Date.now()}`
+        : `metadream:${workspaceId}:${digest}:${Math.floor(Date.now() / 600_000)}`;
       try {
         const resp = await this.gateway.parseArticles(
           chunk.map((url, i) => ({ url, client_ref: `row-${start + i}` })),

@@ -39,7 +39,8 @@ const hintText = computed(() => {
     ? ' · 不会稍后自动补齐，可在下方粘贴正文回填' : '';
   return (props.content.detail_reason ? `${base} · ${props.content.detail_reason}` : base) + guide;
 });
-// 无效/已失效不给按钮；降级停手的可由用户显式重新补采（force）
-const canEnrich = computed(() => props.content.enrichable
-  || ['upstream_blocked', 'upstream_incomplete', 'risk_shell'].includes(String(props.content.detail_status ?? '')));
+// 所有平台来源信息不全都给手动重新补采入口（公众号/小红书/抖音/视频号/其余一致）：
+// 自动补采的冷却/降级停手只管后台与点开自动路径，不挡用户显式点击（force）；
+// 链接无效/原作失效时点了也由后端明示原因，不假装能补齐。
+const canEnrich = computed(() => props.content.completeness.level !== 'full');
 </script>
