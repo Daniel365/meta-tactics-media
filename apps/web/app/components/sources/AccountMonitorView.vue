@@ -5,7 +5,7 @@
         <div class="grid gap-0.5">
           <h2 class="text-[15px] font-semibold leading-snug sm:text-[16px]">已监控对标账号 · 作品采集与对标报告（{{ accounts.length }} 个）</h2>
           <p class="text-[11.5px] leading-relaxed text-muted-foreground">
-            来自「发现对标博主」、选题卡加入或手动添加。同步能力按平台明示：小红书可同步新作；抖音、公众号暂不支持自动采集新作，作品来自既有采集的同 ID/同名匹配，不假装同步。作品时间是采集观测时间，不是发布时间。
+            来自系统推荐、「发现对标博主」、选题卡加入或自己添加。{{ bm.syncSettings.value?.note ?? '默认上限 20 个账号、每账号每天同步 1 次。' }}作品时间是采集观测时间，不是发布时间。
           </p>
         </div>
         <Button size="sm" variant="ghost" @click="emit('back')">← 返回发现对标博主</Button>
@@ -15,19 +15,29 @@
         type="button"
         class="inline-flex w-fit items-center gap-1 rounded-md border border-border px-2 py-1 text-[11.5px] transition-colors hover:border-primary hover:text-primary"
         @click="addOpen = !addOpen"
-      >{{ addOpen ? '收起' : '＋ 手动添加账号' }}</button>
+      >{{ addOpen ? '收起' : '＋ 自己添加账号' }}</button>
 
-      <form v-if="addOpen" class="grid gap-2 rounded-lg border border-border/70 bg-secondary/25 p-2.5 sm:grid-cols-[90px_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end" @submit.prevent="submitAdd">
-        <Label label="平台">
-          <Select v-model="form.platform" class="h-8 text-[12px]"><option value="douyin">抖音</option></Select>
-        </Label>
-        <Label label="账号主页或 ID">
-          <Input v-model="form.url" class="h-8 text-[12px]" placeholder="抖音号、昵称或抖音主页链接" />
-        </Label>
-        <Label label="备注（可选）">
-          <Input v-model="form.name" class="h-8 text-[12px]" placeholder="留空则自动识别昵称" />
-        </Label>
-        <Button size="sm" type="submit" :disabled="adding || !form.url.trim()">{{ adding ? '保存中…' : '保存账号' }}</Button>
+      <form v-if="addOpen" class="grid gap-2 rounded-lg border border-border/70 bg-secondary/25 p-2.5" @submit.prevent="submitAdd">
+        <div class="grid gap-2 sm:grid-cols-[110px_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+          <Label label="平台">
+            <Select v-model="form.platform" class="h-8 text-[12px]">
+              <option value="">自动识别</option>
+              <option value="douyin">抖音</option>
+              <option value="xiaohongshu">小红书</option>
+              <option value="wechat">公众号</option>
+            </Select>
+          </Label>
+          <Label label="粘贴主页链接或账号">
+            <Input v-model="form.url" class="h-8 text-[12px]" placeholder="抖音/小红书主页链接、抖音号、小红书 userId 或公众号名" />
+          </Label>
+          <Label label="昵称（可选）">
+            <Input v-model="form.name" class="h-8 text-[12px]" placeholder="留空则按已采集数据回填" />
+          </Label>
+          <Button size="sm" type="submit" :disabled="adding || !form.url.trim()">{{ adding ? '保存中…' : '保存账号' }}</Button>
+        </div>
+        <p class="text-[10.5px] leading-relaxed text-muted-foreground">
+          粘贴主页链接会自动识别平台；作品/笔记短链识别不到账号会明说。小红书每天自动同步 1 次新作；抖音暂不支持自动采集；公众号只手动添加、不自动监控。
+        </p>
       </form>
     </section>
 
@@ -63,7 +73,7 @@
               <a v-if="a.url" :href="a.url" target="_blank" class="truncate text-[13px] font-semibold hover:underline">{{ a.name }}</a>
               <strong v-else class="truncate text-[13px] font-semibold">{{ a.name }}</strong>
               <p class="text-[10.5px] text-muted-foreground">
-                {{ platformLabel(a.platform) }} · 最近采集到作品 {{ syncLabel(a.last_fetched_at ?? a.last_sync_at) }}<template v-if="a.followers"> · {{ fmt(a.followers) }} 粉</template><template v-if="a.sync_note"> · {{ a.sync_note }}</template>
+                {{ platformLabel(a.platform) }} · 最近采集到作品 {{ syncLabel(a.last_fetched_at ?? null) }}<template v-if="a.follower_count"> · {{ fmt(a.follower_count) }} 粉</template><template v-else> · 粉丝未取到</template><template v-if="a.sync_note"> · {{ a.sync_note }}</template><template v-if="a.last_synced_at"> · 上次同步 {{ syncLabel(a.last_synced_at) }}</template><template v-if="a.next_sync_at"> · 下次自动同步 {{ syncLabel(a.next_sync_at) }}</template><template v-if="a.syncing"> · 同步中…</template><template v-if="a.last_error"> · 上次同步失败：{{ a.last_error }}</template>
               </p>
             </div>
           </div>
@@ -162,14 +172,14 @@ const { accounts, accountsError, showAccountsSkeleton, worksById, worksLoading, 
 
 const addOpen = ref(false);
 const adding = ref(false);
-const form = reactive({ platform: 'douyin', url: '', name: '' });
+const form = reactive({ platform: '', url: '', name: '' });
 const syncing = reactive(new Set<string>());
 
 const submitAdd = async () => {
   if (!form.url.trim()) return;
   adding.value = true;
   try {
-    await props.bm.addAccount({ url: form.url.trim(), name: form.name.trim() || undefined });
+    await props.bm.addAccount({ input: form.url.trim(), platform_hint: form.platform || undefined, name: form.name.trim() || undefined });
     form.url = '';
     form.name = '';
     addOpen.value = false;

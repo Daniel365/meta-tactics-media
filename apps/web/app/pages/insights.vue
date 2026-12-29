@@ -305,6 +305,10 @@
             <p class="text-[11px] text-muted-foreground"><span v-if="summary">数据截至 {{ fmtTime(summary.as_of) }} · 近 {{ summary.window_days }} 天窗口 · {{ summary.method }}</span><span v-else>当前仅抖音样本</span></p></div>
           <button type="button" class="shrink-0 text-[11.5px] text-muted-foreground hover:text-foreground" @click="navigateTo({ path: '/sources', query: { tab: 'accounts', view: '01' } })">去发现对标博主 →</button>
         </header>
+        <button v-if="candidates.length" type="button" class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/[0.04] px-3.5 py-2.5 text-left transition-colors hover:border-primary/60" @click="navigateTo({ path: '/sources', query: { tab: 'accounts', view: '01' } })">
+          <span class="text-[12.5px]">发现 <b>{{ candidates.length }}</b> 位值得对标的作者<span class="text-muted-foreground">（从已采集选题作者聚合，理由带门槛；名单在对标页确认加入）</span></span>
+          <span class="shrink-0 text-[11.5px] font-medium text-primary">去确认 →</span>
+        </button>
         <div v-if="summaryLoading && !summary" class="grid gap-3 lg:grid-cols-2" aria-busy="true" aria-label="正在加载赛道升温">
           <div v-for="i in 2" :key="i" class="h-56 animate-pulse rounded-xl bg-secondary/60" />
         </div>
@@ -383,7 +387,7 @@ const topRailRef = ref<HTMLElement | null>(null);
 const topRailOverflow = ref(false);
 const topRailCanPrev = ref(false);
 const topRailCanNext = ref(false);
-const { summary, summaryLoading, summaryError, loadSummary } = useBenchmark();
+const { summary, summaryLoading, summaryError, loadSummary, candidates, loadCandidates } = useBenchmark();
 
 const conclusionLabel = (kind: string) => ({ opportunity: '机会', keyword: '关键词成效', health: '数据健康' }[kind] ?? '结论');
 const missingLabel = (f: string) => ({ body: '正文', cover: '封面', images: '图片数组', video: '视频直链', author_avatar: '作者头像', form_probe: '形态待探' }[f] ?? f);
@@ -674,7 +678,7 @@ const runsSpec = computed<Record<string, any> | null>(() => {
   };
 });
 
-watch(() => workspace.value?.id, (id, prev) => { if (id && id !== prev) { void load(); void loadHotWords(); void loadSummary(); } });
+watch(() => workspace.value?.id, (id, prev) => { if (id && id !== prev) { void load(); void loadHotWords(); void loadSummary(); void loadCandidates(); } });
 /** 锚点直达（#trend-change / #sector-heating）：区块随异步数据渲染，重试定位到出现为止 */
 const scrollToHash = () => {
   const id = route.hash.replace(/^#/, '');
@@ -696,5 +700,6 @@ onMounted(() => {
   void load();
   void loadHotWords();
   void loadSummary();
+  void loadCandidates();
 });
 </script>

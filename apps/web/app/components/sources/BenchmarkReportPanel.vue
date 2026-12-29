@@ -53,6 +53,28 @@
         </div>
       </div>
 
+      <section v-if="report.topic_terms?.length || report.time_buckets?.length" class="grid gap-1.5 sm:grid-cols-2">
+        <div v-if="report.topic_terms?.length" class="grid content-start gap-1 rounded-md border border-border/70 bg-card px-2.5 py-2">
+          <h5 class="text-[11.5px] font-semibold">选题词分布（已匹配作品真实标签）</h5>
+          <p class="flex flex-wrap gap-1">
+            <span v-for="t in report.topic_terms" :key="t.term" class="rounded bg-secondary px-1.5 py-0.5 text-[10.5px]">{{ t.term }} ×{{ t.count }}</span>
+          </p>
+        </div>
+        <div v-if="report.time_buckets?.length" class="grid content-start gap-1 rounded-md border border-border/70 bg-card px-2.5 py-2">
+          <h5 class="text-[11.5px] font-semibold">采集时段分布（非发布时间）</h5>
+          <p class="text-[10.5px] text-muted-foreground">{{ report.time_buckets.map((b) => `${b.label} ${b.count} 条`).join(' · ') }}</p>
+        </div>
+      </section>
+
+      <section v-if="report.reusable_angles?.length" class="grid gap-1.5">
+        <h5 class="text-[11.5px] font-semibold">可复用角度（规则算自高赞原作）</h5>
+        <ul class="grid gap-1">
+          <li v-for="(r, i) in report.reusable_angles" :key="i" class="rounded-md border border-border/70 bg-card px-2.5 py-2 text-[11px] leading-relaxed">
+            {{ r.angle }}<span class="text-muted-foreground">（{{ r.evidence }}）</span>
+          </li>
+        </ul>
+      </section>
+
       <section class="grid gap-1.5">
         <h5 class="text-[11.5px] font-semibold">可验证的打法</h5>
         <div v-if="report.playbook.length" class="grid gap-1.5">

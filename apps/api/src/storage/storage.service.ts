@@ -807,8 +807,88 @@ CREATE TABLE IF NOT EXISTS video_intel_accounts (
   followers INTEGER DEFAULT 0,
   note TEXT,
   last_fetched_at TEXT,
-  created_at TEXT
+  created_at TEXT,
+  -- 七点 P1 对标监控扩表（字段全下划线）：platform 不再靠 note 前缀猜
+  platform TEXT DEFAULT 'douyin',
+  avatar_url TEXT,
+  source TEXT DEFAULT 'manual',
+  status TEXT DEFAULT 'active',
+  sync_interval_hours INTEGER DEFAULT 24,
+  last_synced_at TEXT,
+  next_sync_at TEXT,
+  last_sync_job_id TEXT,
+  last_error TEXT,
+  updated_at TEXT
 );
+
+-- 七点 P1：系统推荐候选（选题作者聚合，四类理由；确认才进监控表，忽略不再推）
+CREATE TABLE IF NOT EXISTS benchmark_candidates (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  author_id TEXT,
+  name TEXT NOT NULL,
+  avatar_url TEXT,
+  follower_count INTEGER,
+  reason_codes_json TEXT NOT NULL DEFAULT '[]',
+  reasons_json TEXT NOT NULL DEFAULT '[]',
+  work_count INTEGER NOT NULL DEFAULT 0,
+  recent_30d_count INTEGER NOT NULL DEFAULT 0,
+  best_likes INTEGER,
+  median_likes INTEGER,
+  low_fans_hits INTEGER NOT NULL DEFAULT 0,
+  sample_title TEXT,
+  sample_url TEXT,
+  last_published_at TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  generated_at TEXT NOT NULL,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_candidates_ws ON benchmark_candidates(workspace_id, status);
+
+-- 七点 P1 快照埋点：自己池子每日一行（总量/平台构成/主题构成），积累后才有真趋势
+CREATE TABLE IF NOT EXISTS pool_daily_snapshots (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  total INTEGER NOT NULL DEFAULT 0,
+  by_platform_json TEXT NOT NULL DEFAULT '{}',
+  by_keyword_json TEXT NOT NULL DEFAULT '{}',
+  low_fans_count INTEGER NOT NULL DEFAULT 0,
+  taken_at TEXT NOT NULL,
+  UNIQUE(workspace_id, day)
+);
+
+-- 对标账号每日快照（已知样本口径：粉丝/作品数/点赞中位，抖音公众号不假装新采）
+CREATE TABLE IF NOT EXISTS benchmark_account_snapshots (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  follower_count INTEGER,
+  work_count INTEGER NOT NULL DEFAULT 0,
+  median_likes INTEGER,
+  best_likes INTEGER,
+  taken_at TEXT NOT NULL,
+  UNIQUE(account_id, day)
+);
+
+-- 素材指标快照埋点：同一素材同一天一行，NULL 保持 NULL 不假零
+CREATE TABLE IF NOT EXISTS source_metric_snapshots (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  platform TEXT,
+  day TEXT NOT NULL,
+  likes INTEGER,
+  collects INTEGER,
+  comments INTEGER,
+  reads INTEGER,
+  plays INTEGER,
+  taken_at TEXT NOT NULL,
+  UNIQUE(source_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_source_metric_snapshots_ws ON source_metric_snapshots(workspace_id, day);
 
 CREATE TABLE IF NOT EXISTS video_intel_jobs (
   id TEXT PRIMARY KEY,
@@ -1142,6 +1222,31 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
+    }
+    // 七点 P1：对标监控扩 platform/同步状态列；存量平台按 note 前缀回填，其余抖音存量
+    try {
+      const accCols = cols('video_intel_accounts').map((c) => c.name);
+      const add: Array<[string, string]> = [
+        ['platform', "TEXT DEFAULT 'douyin'"], ['avatar_url', 'TEXT'],
+        ['source', "TEXT DEFAULT 'manual'"], ['status', "TEXT DEFAULT 'active'"],
+        ['sync_interval_hours', 'INTEGER DEFAULT 24'], ['last_synced_at', 'TEXT'],
+        ['next_sync_at', 'TEXT'], ['last_sync_job_id', 'TEXT'], ['last_error', 'TEXT'], ['updated_at', 'TEXT'],
+      ];
+      for (const [col, def] of add) {
+        if (accCols.length && !accCols.includes(col)) {
+          this.db.exec(`ALTER TABLE video_intel_accounts ADD COLUMN ${col} ${def}`);
+          this.logger.log(`migrate: video_intel_accounts.${col} added`);
+        }
+      }
+      if (accCols.length) {
+        this.db.exec("UPDATE video_intel_accounts SET platform='xiaohongshu' WHERE note LIKE 'source_card:xiaohongshu%'");
+        this.db.exec("UPDATE video_intel_accounts SET platform='wechat' WHERE note LIKE 'source_card:wechat%'");
+        this.db.exec("UPDATE video_intel_accounts SET platform='douyin' WHERE platform IS NULL OR platform=''");
+        this.db.exec("UPDATE video_intel_accounts SET status='active' WHERE status IS NULL OR status=''");
+        this.db.exec('UPDATE video_intel_accounts SET sync_interval_hours=24 WHERE sync_interval_hours IS NULL OR sync_interval_hours<=0');
+      }
+    } catch (e) {
+      this.logger.warn(`migrate video_intel_accounts failed: ${(e as Error).message}`);
     }
     // 模型中心：CREATE TABLE IF NOT EXISTS 不会给已存在的表补列，新字段单独迁移
     try {

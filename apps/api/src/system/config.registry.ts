@@ -130,6 +130,23 @@ export const CONFIG_ITEMS: ConfigItem[] = [
     fallback: 'AI 工具,Agent 工作流,AI 编程,AI 剪辑,AI 变现',
   },
   {
+    key: 'BENCHMARK_SYNC_ENABLED', group: 'schedule', label: '对标账号定时同步开关',
+    desc: '每天同步已监控账号新作（仅小红书可真同步；抖音、公众号明示暂不支持，不假同步）',
+    fallback: 'on', type: 'switch',
+  },
+  {
+    key: 'BENCHMARK_MAX_ACCOUNTS', group: 'schedule', label: '对标监控账号上限（个/工作台）',
+    desc: '个人规模默认 20 个，超限需先移除旧账号', fallback: '20', type: 'number',
+  },
+  {
+    key: 'BENCHMARK_SYNC_INTERVAL_HOURS', group: 'schedule', label: '对标同步间隔（小时）',
+    desc: '每个账号两次自动同步之间隔多少小时，默认每天 1 次', fallback: '24', type: 'number',
+  },
+  {
+    key: 'BENCHMARK_SYNC_MAX_ITEMS', group: 'schedule', label: '对标单次同步条数',
+    desc: '每个账号单次最多拉多少条新作', fallback: '20', type: 'number',
+  },
+  {
     key: 'SCHEDULE_WORKSPACES', group: 'schedule', label: '参与采集的工作台',
     desc: '留空 = 只跑作品最多的那个工作台；填工作台 ID 逗号分隔可指定多个。上游数据源是全局的，逐个工作台重复抓取只会重复烧额度。',
     fallback: '',

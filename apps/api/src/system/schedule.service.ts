@@ -4,6 +4,8 @@ import { ConfigService } from './config.service';
 import { VideoIntelService } from '../video-intel/video-intel.service';
 import { SectorMapService } from '../benchmark/sector-map.service';
 import { AccountMonitorService } from '../benchmark/account-monitor.service';
+import { BenchmarkSnapshotService } from '../benchmark/benchmark-snapshot.service';
+import { BenchmarkCandidatesService } from '../benchmark/benchmark-candidates.service';
 import { RealtimeService } from '../realtime/realtime.service';
 
 const now = () => new Date().toISOString();
@@ -31,6 +33,8 @@ export class ScheduleService implements OnModuleInit, OnModuleDestroy {
     private readonly vi: VideoIntelService,
     private readonly sector: SectorMapService,
     private readonly monitors: AccountMonitorService,
+    @Optional() private readonly snapshots?: BenchmarkSnapshotService,
+    @Optional() private readonly candidates?: BenchmarkCandidatesService,
     @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
@@ -41,6 +45,12 @@ export class ScheduleService implements OnModuleInit, OnModuleDestroy {
     this.realtime?.registerTask({
       id: 'auto-collect', title: '自动采集（赛道地图）', intervalMs: this.TICK_MS,
       run: () => this.tick('interval'),
+    });
+    // 七点 P1：对标每日同步（默认 20 账号/每天1次，仅小红书真同步）+ 快照埋点 + 候选刷新
+    setTimeout(() => { void this.benchmarkTick('startup'); }, 30_000);
+    this.realtime?.registerTask({
+      id: 'benchmark-daily', title: '对标账号每日同步与快照', intervalMs: this.TICK_MS,
+      run: () => this.benchmarkTick('interval'),
     });
     this.logger.log(`自动采集调度已注册 · 周期 ${this.intervalDays()} 天 · 开关 ${this.enabled() ? 'on' : 'off'}`);
   }
@@ -163,6 +173,30 @@ export class ScheduleService implements OnModuleInit, OnModuleDestroy {
 
   // ── 触发 ──────────────────────────────────────────────────
 
+  /**
+   * 对标每日任务：快照埋点（纯本地）+ 候选刷新（纯本地聚合）+ 到期账号同步。
+   * 同步只对真支持的小红书账号起 job；抖音/公众号在 syncDue 里明示计数、不假同步。
+   * 存量账号 next_sync_at 为空时先排下一周期，避免重启即全量外采。
+   */
+  async benchmarkTick(reason: 'startup' | 'interval' | 'manual' = 'manual') {
+    try {
+      const snap = this.snapshots?.captureAll();
+      const wsRows = this.db.db.prepare(
+        'SELECT DISTINCT workspace_id AS id FROM video_intel_accounts WHERE workspace_id IS NOT NULL',
+      ).all() as Array<{ id: string }>;
+      const syncResults = wsRows.map((w) => this.monitors.syncDue(w.id));
+      for (const w of wsRows) {
+        try { this.candidates?.refresh(w.id); } catch (e) { this.logger.warn(`候选刷新失败 ${w.id}: ${(e as Error).message}`); }
+      }
+      const started = syncResults.reduce((n, r: any) => n + (r.started ?? 0), 0);
+      this.logger.log(`对标每日任务（${reason}）：快照 ${snap?.workspaces ?? 0} 个工作台，同步启动 ${started} 个账号`);
+      return { ok: true, reason, snapshots: snap, sync: syncResults };
+    } catch (e) {
+      this.logger.warn(`对标每日任务失败: ${(e as Error).message}`);
+      return { ok: false, reason, error: (e as Error).message };
+    }
+  }
+
   /** 周期检查：到点且不在跑才执行 */
   private async tick(reason: 'startup' | 'interval') {
     if (this.running) return;
@@ -200,13 +234,15 @@ export class ScheduleService implements OnModuleInit, OnModuleDestroy {
         steps.push(await this.step(ws.id, 'hot-board', () =>
           this.vi.fetchHotBoard(ws.id, { max_items: max })));
 
-        // ② 已监控账号：02 的数据来源
+        // ② 已监控账号：只传真支持同步的小红书 userId（旧代码传行 ID 会被通道跳过却报 done，是假同步）
         const accounts = (this.db.db.prepare(
-          'SELECT id FROM video_intel_accounts WHERE workspace_id=?',
-        ).all(ws.id) as Array<{ id: string }>).map((a) => a.id);
+          "SELECT external_uid FROM video_intel_accounts WHERE workspace_id=? AND platform='xiaohongshu'",
+        ).all(ws.id) as Array<{ external_uid: string }>)
+          .map((a) => String(a.external_uid ?? '').trim())
+          .filter((id) => /^[0-9a-f]{24,64}$/i.test(id));
         if (accounts.length) {
           steps.push(await this.step(ws.id, 'accounts', () =>
-            this.vi.fetchAccounts(ws.id, { account_ids: accounts, max_items: max })));
+            this.vi.fetchAccounts(ws.id, { account_ids: accounts, max_items: max, platform: 'xiaohongshu' })));
         }
 
         // ③ 赛道关键词：01 的细分样本

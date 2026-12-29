@@ -69,9 +69,25 @@ export interface SectorCreator {
 
 export interface MonitorAccount {
   id: string; name: string; url: string; platform: string; external_uid: string; note: string;
-  followers: number; avatar_url: string; synced_count: number; last_sync_at: string | null;
-  last_fetched_at?: string | null; sync_supported?: boolean; sync_note?: string;
+  followers: number; follower_count?: number | null; avatar_url: string; synced_count: number; last_sync_at: string | null;
+  last_fetched_at?: string | null; last_synced_at?: string | null; next_sync_at?: string | null;
+  last_error?: string | null; syncing?: boolean; source?: string; status?: string;
+  sync_supported?: boolean; sync_note?: string;
   source_label: string; identity_verified: boolean;
+}
+
+export interface BenchmarkCandidate {
+  id: string; platform: string; author_id: string; name: string;
+  avatar_url: string | null; follower_count: number | null;
+  reason_codes: string[]; reasons: string[];
+  work_count: number; recent_30d_count: number;
+  best_likes: number | null; median_likes: number | null; low_fans_hits: number;
+  sample_title: string; sample_url: string; last_published_at: string | null; status: string;
+}
+
+export interface SyncSettings {
+  enabled: boolean; max_accounts: number; account_count: number;
+  interval_hours: number; max_items: number; note: string;
 }
 
 export interface MonitorWork {
@@ -89,6 +105,10 @@ export interface MonitorReport {
   high_likes_threshold: number;
   playbook: Array<{ source_work: { title: string; url: string; likes: number }; formula: string; reusable_angle: string }>;
   samples: Array<{ title: string; url: string; likes: number; at: string }>;
+  work_count?: number; median_likes?: number;
+  topic_terms?: Array<{ term: string; count: number }>;
+  time_buckets?: Array<{ label: string; count: number }>;
+  reusable_angles?: Array<{ angle: string; evidence: string; source_url: string }>;
 }
 
 export const WORK_MODES = [
@@ -111,6 +131,10 @@ export function useBenchmark() {
 
   /** 02 首屏：账号壳 */
   const accounts = ref<MonitorAccount[]>([]);
+  const syncSettings = ref<SyncSettings | null>(null);
+  const candidates = ref<BenchmarkCandidate[]>([]);
+  const candidatesLoading = ref(false);
+  const candidatesNote = ref('');
   const accountsLoading = ref(false);
   const accountsError = ref('');
   const showAccountsSkeleton = useDeferredLoading(accountsLoading);
@@ -161,8 +185,9 @@ export function useBenchmark() {
     try {
       const id = await wsId();
       if (!id) return;
-      const res = await api.get<{ items: MonitorAccount[] }>(`/workspaces/${id}/benchmark/account-monitors`);
+      const res = await api.get<{ items: MonitorAccount[]; settings?: SyncSettings }>(`/workspaces/${id}/benchmark/account-monitors`);
       accounts.value = res?.items ?? [];
+      syncSettings.value = res?.settings ?? null;
     } catch (e: any) {
       accountsError.value = e?.message ?? '监控账号加载失败';
     } finally {
@@ -235,12 +260,49 @@ export function useBenchmark() {
     }
   };
 
-  const addAccount = async (payload: { url?: string; name?: string; note?: string }) => {
+  /** 系统推荐候选：后端从选题作者聚合四类理由，确认才加入、忽略不再推 */
+  const loadCandidates = async () => {
+    if (candidatesLoading.value) return;
+    candidatesLoading.value = true;
+    try {
+      const id = await wsId();
+      if (!id) return;
+      const res = await api.get<{ items: BenchmarkCandidate[]; note?: string }>(`/workspaces/${id}/benchmark/candidates`);
+      candidates.value = res?.items ?? [];
+      candidatesNote.value = res?.note ?? '';
+    } catch (e: any) {
+      notify(e?.message ?? '推荐候选加载失败');
+    } finally {
+      candidatesLoading.value = false;
+    }
+  };
+
+  const acceptCandidate = async (c: BenchmarkCandidate) => {
+    const id = await wsId();
+    if (!id) return;
+    const res: any = await api.post(`/workspaces/${id}/benchmark/candidates/${c.id}/accept`, {});
+    candidates.value = candidates.value.filter((x) => x.id !== c.id);
+    notify(res?.sync_supported ? `已加入对标并开始同步：${c.name}` : `已加入对标：${c.name}（${res?.sync_note ?? '暂不支持自动采集新作'}）`);
+    await loadAccounts();
+  };
+
+  const ignoreCandidate = async (c: BenchmarkCandidate) => {
+    const id = await wsId();
+    if (!id) return;
+    await api.post(`/workspaces/${id}/benchmark/candidates/${c.id}/ignore`, {});
+    candidates.value = candidates.value.filter((x) => x.id !== c.id);
+    notify(`已忽略，不再推荐：${c.name}`);
+  };
+
+  const addAccount = async (payload: { input?: string; platform_hint?: string; url?: string; name?: string; note?: string }) => {
     const id = await wsId();
     if (!id) return;
     const acc = await api.post(`/workspaces/${id}/benchmark/account-monitors`, payload);
     await loadAccounts();
-    notify(`已添加监控账号：${acc?.name ?? payload.name ?? payload.url}`);
+    notify(acc?.already_exists ? `该账号已在监控中：${acc?.name}` : `已添加监控账号：${acc?.name ?? payload.name ?? payload.input ?? payload.url}${acc?.recognized ? `（${acc.recognized}）` : ''}`); 
+    if (acc?.platform === 'wechat') notify('公众号只手动添加，不自动监控；作品靠既有采集匹配');
+    else if (acc?.platform === 'douyin') notify('抖音暂不支持自动采集新作，作品靠既有采集同 ID/同名匹配');
+    else if (acc?.platform === 'xiaohongshu') notify('小红书账号将每天自动同步 1 次新作'); 
     return acc;
   };
 
@@ -302,7 +364,8 @@ export function useBenchmark() {
     accounts, accountsLoading, accountsError, showAccountsSkeleton,
     creators, creatorsLoading, showCreatorsSkeleton, drill,
     worksById, worksLoading, worksMode, reportById, reportLoading,
-    loadSummary, loadAccounts, loadFirstScreen,
+    syncSettings, candidates, candidatesLoading, candidatesNote,
+    loadSummary, loadAccounts, loadFirstScreen, loadCandidates, acceptCandidate, ignoreCandidate,
     loadCreators, clearDrill,
     loadWorks, toggleWorks, loadReport,
     addAccount, removeAccount, followCreator, isFollowed, syncAccount,
