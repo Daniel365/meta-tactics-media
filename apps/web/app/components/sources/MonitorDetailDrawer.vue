@@ -103,15 +103,16 @@
           <span class="ml-auto text-[11px] tabular-nums text-muted-foreground">共 {{ worksTotal }} 条</span>
         </div>
         <div v-if="worksLoading" class="grid gap-2" aria-busy="true">
-          <div v-for="n in 3" :key="n" class="h-24 animate-pulse rounded-lg bg-secondary/60" />
+          <div v-for="n in 3" :key="n" class="h-[120px] animate-pulse rounded-xl bg-secondary/60" />
         </div>
         <p v-else-if="!works.length" class="rounded-md border border-dashed border-border px-3 py-2 text-[12px] text-muted-foreground">
           {{ emptyWorksNote }}
         </p>
-        <div v-else class="grid gap-2.5 sm:grid-cols-2">
-          <article v-for="w in works" :key="w.work_key" class="grid content-start gap-1.5">
-            <ContentCard :item="{ ...w, author: account.name, author_avatar_url: account.avatar_url }" />
-            <div class="flex flex-wrap items-center gap-1">
+        <!-- 横向形态：单列横卡行（左 16:9 封面右标题指标），与爆款拆解同用 ContentCard horizontal 变体 -->
+        <div v-else class="grid gap-2">
+          <article v-for="w in works" :key="w.work_key" class="grid content-start gap-1">
+            <ContentCard :item="{ ...w, author: account.name, author_avatar_url: account.avatar_url }" layout="horizontal" />
+            <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1 pl-0.5">
               <span v-if="w.multiplier !== null" class="rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-semibold text-primary" :title="w.multiplier_note">
                 {{ w.multiplier }}x{{ levelLabel(w.outlier_level) }}
               </span>
@@ -121,16 +122,15 @@
               <span class="text-[10.5px] tabular-nums text-muted-foreground">
                 {{ w.metric_label }} {{ fmt(w.metric_value) }} · {{ w.time_basis === 'published_at' ? '发布' : '采集' }} {{ (w.effective_at ?? '').slice(0, 10) || '时间未取到' }}
               </span>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <a v-if="w.url" :href="w.url" target="_blank" class="inline-flex h-6 items-center rounded-md border border-border px-2 text-[10.5px] hover:border-accent">看原作 ↗</a>
-              <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" @click="emit('extract', account, w)">拆解这条</Button>
-              <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" :disabled="handoffBusy.has(`w-${w.work_key}`)" @click="handoff(w, 'writing')">
-                {{ handoffBusy.has(`w-${w.work_key}`) ? '建选题中…' : '加入选题' }}
-              </Button>
-              <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" :disabled="handoffBusy.has(`r-${w.work_key}`)" @click="handoff(w, 'repurpose')">
-                {{ handoffBusy.has(`r-${w.work_key}`) ? '带入中…' : '一稿多吃' }}
-              </Button>
+              <span class="ml-auto flex flex-wrap gap-1">
+                <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" @click="emit('extract', account, w)">拆解这条</Button>
+                <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" :disabled="handoffBusy.has(`w-${w.work_key}`)" @click="handoff(w, 'writing')">
+                  {{ handoffBusy.has(`w-${w.work_key}`) ? '建选题中…' : '加入选题' }}
+                </Button>
+                <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" :disabled="handoffBusy.has(`r-${w.work_key}`)" @click="handoff(w, 'repurpose')">
+                  {{ handoffBusy.has(`r-${w.work_key}`) ? '带入中…' : '一稿多吃' }}
+                </Button>
+              </span>
             </div>
           </article>
         </div>
