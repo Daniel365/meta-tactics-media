@@ -735,6 +735,15 @@ export class AgenticService {
   private ruleBasedToolCalls(messages: Array<{ role: string; content: string }>, preparsed?: string): ModelToolCall[] {
     const q = preparsed ?? this.userInstruction(messages);
     const intent = this.detectRuleIntent(q);
+    // 热点分析意图（P1）：跳 /insights 带范围参数，不落选题页筛选兜底
+    if (/(热点分析|看看.*热点|看一下.*热点|热点.*怎么样|这周热点|本周热点|采集结果.*怎么样)/.test(q)
+      && !/(采集一批|采一批|去采集|开始采集|成片|成稿|做.{0,6}视频)/.test(q)) {
+      const days = /(今天|24\s*小时)/.test(q) ? 1 : /(30\s*天|本月|这个月)/.test(q) ? 30 : 7;
+      return [{
+        id: `call_${randomUUID()}`, type: 'function',
+        function: { name: 'navigate', arguments: JSON.stringify({ path: `/insights?days=${days}` }) },
+      }] as ModelToolCall[];
+    }
     if (intent === 'general') return [];
 
     // 平台别名由 catalog 单一来源生成；parsePlatformKeys 内部长别名优先 + 命中即剔除，

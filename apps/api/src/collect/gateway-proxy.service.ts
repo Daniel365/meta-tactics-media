@@ -234,6 +234,30 @@ export class GatewayProxyService {
     };
   }
 
+  /**
+   * 稿序赛道热词（热点分析 P1 图8）：指定 source=gxai_topics 只走稿序通道
+   * （live 热点优先、rising 趋势兜底，成本 0），不落付费热榜通道。
+   * 返回 HotWord 原形（word/hot_value/rank/platform_fields），来源标记由调用方拆。
+   * 雷达首拉可达 75 秒，超时给足；调用方必须异步加载、失败降级，不进首屏同步链。
+   */
+  async hotWords(platform: string, max: number, ctx: GatewayCollectCtx = {}) {
+    const p = toGatewayPlatform(platform as any);
+    const r = await this.post(
+      '/v1/collect/hot',
+      { platform: p, max, source: 'gxai_topics' },
+      ctx,
+      { timeoutMs: 120_000 },
+    );
+    return {
+      words: Array.isArray(r?.words) ? r.words : [],
+      notes: Array.isArray(r?.notes) ? r.notes : [],
+      channel: r?.channel ?? null,
+      cached: Boolean(r?.cached ?? r?.meta?.cached ?? r?.meta?.cache_hit),
+      fetched_at: r?.fetched_at ?? r?.meta?.fetched_at ?? null,
+      meta: r?.meta,
+    };
+  }
+
   /** 单条链接解析。 */
   async url(link: string, ctx: GatewayCollectCtx = {}) {
     const r = await this.post('/v1/collect/url', { url: link }, ctx);

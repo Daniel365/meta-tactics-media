@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
+import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { normalizePlatform, platformLabel } from '../common/catalog/catalog';
 import { DEFAULT_PLATFORM_MIN_LIKES, DEFAULT_PLATFORM_MIN_READS } from '../workspaces/templates';
 
@@ -40,9 +41,52 @@ export function nativeMetricOf(platform: string, rows: any[]): { key: string; la
 }
 const metricValue = (r: any, key: string) => (key === 'plays' || key === 'fans' ? pos(r[key]) : num(r[key]));
 
+/** 形态构成（图9）：form 四类 + 未知；热点线索单列，不与作品混算占比 */
+export const FORM_META: Record<string, { label: string; drill_kinds: string[] }> = {
+  card_note: { label: '图文笔记', drill_kinds: ['图文'] },
+  rich_article: { label: '富文本长文', drill_kinds: ['具体作品'] },
+  short_video: { label: '短视频', drill_kinds: ['具体作品'] },
+  hotspot: { label: '热点线索', drill_kinds: ['热点'] },
+  unknown: { label: '未知形态', drill_kinds: [] },
+};
+
+/**
+ * 网关 HotWord → 分析页 hot_words[]（纯函数可单测）。
+ * source 只认稿序两路：platform_fields.live=雷达热点、rising=趋势建议；
+ * 原始 platform_fields 不下发（体积大且含上游原文），hot_value 缺失保持 null 不假零。
+ */
+export function mapHotWords(words: any[], platform: string): any[] {
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const w of Array.isArray(words) ? words : []) {
+    const word = String(w?.word ?? '').trim();
+    if (!word || seen.has(word)) continue;
+    seen.add(word);
+    const pf = w?.platform_fields && typeof w.platform_fields === 'object' ? w.platform_fields : {};
+    out.push({
+      word,
+      hot_value: num(w?.hot_value),
+      rank: num(w?.rank),
+      platform,
+      platform_label: platformLabel(platform as any),
+      source: pf.rising ? 'gxai_rising' : 'gxai_radar',
+      source_label: pf.rising ? '稿序趋势建议' : '稿序雷达热点',
+      fetched_at: w?.fetched_at ?? null,
+      url: typeof w?.url === 'string' ? w.url : null,
+    });
+  }
+  return out;
+}
+
 @Injectable()
 export class SourcesAnalysisService {
-  constructor(private readonly db: StorageService) {}
+  constructor(
+    private readonly db: StorageService,
+    @Optional() private readonly gateway?: GatewayProxyService,
+  ) {}
+
+  /** 热词内存缓存：稿序雷达本身 5 分钟缓存，梦媒再挡一层防页面反复刷新打网关 */
+  private hotWordsCache = new Map<string, { at: number; value: any }>();
 
   private rules(workspaceId: string) {
     const row = this.db.get('SELECT collect_rules FROM workspace_settings WHERE workspace_id = ?', workspaceId) as any;
@@ -193,8 +237,54 @@ export class SourcesAnalysisService {
       by_platform: [...compByPlatform.entries()].map(([platform, v]): any => ({ platform, label: platformLabel(platform as any), ...v })),
     };
 
+    // 形态构成（图9）：热点线索单列；作品占比分母剔除热点线索并明示
+    const formCounts = new Map<string, number>();
+    for (const { r } of enriched) {
+      const form = FORM_META[r.form] ? r.form : 'unknown';
+      formCounts.set(form, (formCounts.get(form) ?? 0) + 1);
+    }
+    const hotspotCount = formCounts.get('hotspot') ?? 0;
+    const worksTotal = Math.max(0, rows.length - hotspotCount);
+    const by_form = [...formCounts.entries()].map(([form, count]) => ({
+      form, label: FORM_META[form].label, count,
+      share: rows.length ? count / rows.length : 0,
+      share_of_works: form === 'hotspot' ? null : (worksTotal ? count / worksTotal : 0),
+      is_hotspot: form === 'hotspot',
+      drill: { kinds: FORM_META[form].drill_kinds },
+    })).sort((a, b) => b.count - a.count);
+
+    // 采集批次（图7 近 N 批）：读 collect_runs 落库行；表未建/无批次时空数组明示
+    let collect_runs: any[] = [];
+    try {
+      const runRows = this.db.all(
+        `SELECT * FROM collect_runs WHERE workspace_id = ?
+         ORDER BY finished_at DESC, started_at DESC LIMIT 8`,
+        workspaceId,
+      ) as any[];
+      collect_runs = runRows.map((r) => {
+        const summary = parseJson(r.channel_summary, {});
+        const { cost_fen: _costFen, ...channelSummary } = summary ?? {};
+        const filteredTotal = ['filtered_exclude', 'filtered_min_likes', 'filtered_min_reads', 'filtered_days', 'filtered_unavailable']
+          .reduce((n, k) => n + (Number(r[k]) || 0), 0);
+        return {
+          id: r.id, workspace_id: r.workspace_id,
+          started_at: r.started_at, finished_at: r.finished_at, mode: r.mode,
+          fetched: Number(r.fetched) || 0, added: Number(r.added) || 0, updated: Number(r.updated) || 0,
+          filtered_exclude: Number(r.filtered_exclude) || 0,
+          filtered_min_likes: Number(r.filtered_min_likes) || 0,
+          filtered_min_reads: Number(r.filtered_min_reads) || 0,
+          filtered_days: Number(r.filtered_days) || 0,
+          filtered_unavailable: Number(r.filtered_unavailable) || 0,
+          filtered_total: filteredTotal,
+          degraded: Boolean(r.degraded),
+          channel_summary: channelSummary,
+        };
+      });
+    } catch { collect_runs = []; }
+
     const latestPublished = Math.max(...rows.map((r) => ts(r.published_at) ?? -Infinity), -Infinity);
-    const lastCollected = Math.max(...all.map((r) => ts(r.created_at) ?? -Infinity), -Infinity);
+    const lastRunAt = collect_runs.length ? ts(collect_runs[0].finished_at) : null;
+    const lastCollected = lastRunAt ?? Math.max(...all.map((r) => ts(r.created_at) ?? -Infinity), -Infinity);
     const lowFansCount = enriched.filter((e) => e.low).length;
     const kpis = {
       total: rows.length, platform_count: by_platform.length,
@@ -277,9 +367,71 @@ export class SourcesAnalysisService {
 
     return {
       range: { days, platforms, generated_at: new Date().toISOString(), sample_total: rows.length, workspace_total: all.length },
-      conclusions: conclusions.slice(0, 3), kpis, by_platform, by_keyword, publish_buckets,
+      conclusions: conclusions.slice(0, 3), kpis, by_platform, by_keyword, by_form, collect_runs, publish_buckets,
       low_fans_points, low_fans_points_total: lowPointsAll.length,
       completeness, rules_snapshot: rules, top_items: top_items.slice(0, 10),
     };
+  }
+
+  /**
+   * 热词区（图8，单独接口异步加载）：稿序 live/rising 透传，标来源、非官方热榜。
+   * 只走 gxai_topics（成本 0）；网关未配置/通道失败逐平台降级明示，不拖垮整页。
+   * 平台范围：显式 platforms 优先，否则工作台采集规则平台；最多 3 个平台防慢接口堆叠。
+   */
+  async hotWords(workspaceId: string, q: { platforms?: string } = {}) {
+    const rules = this.rules(workspaceId);
+    const requested = String(q.platforms ?? '').split(',').map((p) => p.trim()).filter(Boolean)
+      .map((p) => normalizePlatform(p));
+    void rules;
+    const platforms = (requested.length ? requested : ['douyin', 'xiaohongshu', 'wechat'])
+      .filter((p, i, arr) => arr.indexOf(p) === i).slice(0, 3);
+    const generatedAt = new Date().toISOString();
+    if (!this.gateway?.configured) {
+      return {
+        hot_words: [], generated_at: generatedAt, degraded: true,
+        reason: '采集通道未配置，热词暂不可用；下方作品分析不受影响。',
+        source_note: '稿序赛道热词，非平台官方热榜',
+        per_platform: platforms.map((platform) => ({ platform, platform_label: platformLabel(platform as any), count: 0, error: 'gateway_not_configured' })),
+      };
+    }
+    const cacheKey = `${workspaceId}|${platforms.join(',')}`;
+    const cached = this.hotWordsCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 5 * 60_000) return cached.value;
+    const settled = await Promise.allSettled(
+      platforms.map((platform) => this.gateway!.hotWords(platform, 15, { workspaceId })),
+    );
+    const hotWords: any[] = [];
+    const perPlatform: any[] = [];
+    settled.forEach((res, i) => {
+      const platform = platforms[i];
+      if (res.status === 'fulfilled') {
+        const mapped = mapHotWords(res.value.words, platform);
+        hotWords.push(...mapped);
+        perPlatform.push({
+          platform, platform_label: platformLabel(platform as any), count: mapped.length,
+          channel: res.value.channel, cached: res.value.cached, fetched_at: res.value.fetched_at,
+          notes: res.value.notes, error: null,
+        });
+      } else {
+        perPlatform.push({
+          platform, platform_label: platformLabel(platform as any), count: 0,
+          channel: null, cached: false, fetched_at: null, notes: [],
+          error: String((res.reason as Error)?.message ?? res.reason ?? '热词通道失败').slice(0, 300),
+        });
+      }
+    });
+    const degraded = perPlatform.some((p) => p.error) || !hotWords.length;
+    const value = {
+      hot_words: hotWords.slice(0, 45),
+      generated_at: generatedAt,
+      degraded,
+      reason: hotWords.length
+        ? (perPlatform.some((p) => p.error) ? '部分平台热词未取到，已明示在下方口径里。' : '')
+        : '稿序热词本轮未取到（通道可能冷却或登录态过期），作品分析不受影响。',
+      source_note: '稿序赛道热词（雷达热点/趋势建议），非平台官方热榜；热度值只在同平台内可比',
+      per_platform: perPlatform,
+    };
+    if (hotWords.length) this.hotWordsCache.set(cacheKey, { at: Date.now(), value });
+    return value;
   }
 }

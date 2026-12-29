@@ -2482,6 +2482,50 @@ export class SourcesService {
   }
 
   /**
+   * 采集批次落库（热点分析 P1）：collect job 完成（成功/降级/demo）写一行，
+   * 数字与当次 collect 响应同源，图7 近 N 批直接读这里，不再靠前端 localStorage。
+   * 落库失败只记日志不拖垮采集结果——批次是分析证据，不是采集本身。
+   */
+  private recordCollectRun(input: {
+    workspaceId: string; startedAt: string; mode: string;
+    fetched: number; added: number; updated: number;
+    filtered_exclude?: number; filtered_min_likes?: number; filtered_min_reads?: number;
+    filtered_days?: number; filtered_unavailable?: number;
+    degraded?: boolean; channelSummary?: Record<string, unknown>;
+  }): string | null {
+    try {
+      const id = uid();
+      this.db.run(
+        `CREATE TABLE IF NOT EXISTS collect_runs (
+          id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, started_at TEXT NOT NULL,
+          finished_at TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'rules',
+          fetched INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL DEFAULT 0,
+          updated INTEGER NOT NULL DEFAULT 0, filtered_exclude INTEGER NOT NULL DEFAULT 0,
+          filtered_min_likes INTEGER NOT NULL DEFAULT 0, filtered_min_reads INTEGER NOT NULL DEFAULT 0,
+          filtered_days INTEGER NOT NULL DEFAULT 0, filtered_unavailable INTEGER NOT NULL DEFAULT 0,
+          degraded INTEGER NOT NULL DEFAULT 0, channel_summary TEXT NOT NULL DEFAULT '{}')`,
+      );
+      const n = (v: unknown) => Math.max(0, Math.round(Number(v) || 0));
+      this.db.run(
+        `INSERT INTO collect_runs
+          (id, workspace_id, started_at, finished_at, mode, fetched, added, updated,
+           filtered_exclude, filtered_min_likes, filtered_min_reads, filtered_days,
+           filtered_unavailable, degraded, channel_summary)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        id, input.workspaceId, input.startedAt, now(), input.mode,
+        n(input.fetched), n(input.added), n(input.updated),
+        n(input.filtered_exclude), n(input.filtered_min_likes), n(input.filtered_min_reads),
+        n(input.filtered_days), n(input.filtered_unavailable),
+        input.degraded ? 1 : 0, JSON.stringify(input.channelSummary ?? {}),
+      );
+      return id;
+    } catch (e) {
+      this.logger.warn(`collect_runs 落库失败：${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
    * 按规则采集 / 热点采集。
    *
    * 旧实现的问题（用户反馈「规则采集不出来数据」的根因）：
@@ -2527,12 +2571,17 @@ export class SourcesService {
       credits: q.credits,
       payload: { mode, rules: r, words },
       run: async () => {
+        const startedAt = now();
         if (!channel.configured && demo) {
           const allowed = new Set<string>(r.platforms);
           const added = this.ensureSeed(workspaceId, true, allowed).filter((row: any) => allowed.has(row.platform));
           const total = this.ensureSeed(workspaceId, false, allowed).filter((row: any) => allowed.has(row.platform)).length;
           this.risk?.finishCollectAttempt(usageId, { added: added.length, status: 'demo' });
-          return { added: added.length, updated: 0, total, rules: r, words, adapter: 'seed_fixture', mode, free: true, credits: 0, topic_ids: added.map((row: any) => String(row.id)) };
+          const collectRunId = this.recordCollectRun({
+            workspaceId, startedAt, mode, fetched: added.length, added: added.length, updated: 0,
+            channelSummary: { adapter: 'seed_fixture', per_platform: {} },
+          });
+          return { added: added.length, updated: 0, total, rules: r, words, adapter: 'seed_fixture', mode, free: true, credits: 0, collect_run_id: collectRunId, topic_ids: added.map((row: any) => String(row.id)) };
         }
 
         const stats = {
@@ -2656,16 +2705,36 @@ export class SourcesService {
               : '采集通道返回 0 条：关键词可能太窄，或该平台供给账号/额度未开通，请换宽一点的关键词或联系管理员检查网关采集供给。';
           this.logger.warn(`选题采集无入库(${workspaceId}, ${mode}): ${reason}`);
           this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'degraded' });
+          const collectRunId = this.recordCollectRun({
+            workspaceId, startedAt, mode, ...stats, degraded: true,
+            channelSummary: {
+              adapter: 'genesis_gateway', per_platform: perPlatform, errors,
+              cache_hits: stats.cache_hits, gateway_calls: stats.gateway_calls,
+              cost_fen: stats.cost_fen, kept: stats.kept, duplicates: stats.duplicates,
+              unknown_time: stats.unknown_time, unknown_metric: stats.unknown_metric, reason,
+            },
+          });
           return {
             ...stats, total, rules: r, words, mode, adapter: 'genesis_gateway',
-            degraded: true, partial: true, free: true, credits: 0, reason, errors, per_platform: perPlatform, channel, topic_ids: [...new Set(topicIds)],
+            degraded: true, partial: true, free: true, credits: 0, reason, errors, per_platform: perPlatform, channel,
+            collect_run_id: collectRunId, topic_ids: [...new Set(topicIds)],
           };
         }
         // 共享池在网关：cache_hits/gateway_calls 只记运维成本账（collect_usage_log），
         // 用户侧采集免费，不再预扣后按命中退差。
         this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'done' });
+        const collectRunId = this.recordCollectRun({
+          workspaceId, startedAt, mode, ...stats, degraded: errors.length > 0,
+          channelSummary: {
+            adapter: 'genesis_gateway', per_platform: perPlatform, errors,
+            cache_hits: stats.cache_hits, gateway_calls: stats.gateway_calls,
+            cost_fen: stats.cost_fen, kept: stats.kept, duplicates: stats.duplicates,
+            unknown_time: stats.unknown_time, unknown_metric: stats.unknown_metric,
+          },
+        });
         return {
           ...stats, total, rules: r, words, mode, adapter: 'genesis_gateway', free: true, credits: 0,
+          collect_run_id: collectRunId,
           // 有入库但部分平台/关键词失败：如实带上，不假装全成功
           ...(errors.length ? { errors } : {}),
           ...(filteredTotal ? { filtered_total: filteredTotal } : {}),

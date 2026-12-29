@@ -59,6 +59,11 @@ export const SERIES_COLORS: string[] = [
   '#2f9e44',
 ]
 
+/** 系列色板（每次调用重解析主色）：所有多系列图统一从这里取色，不再各页硬编码 */
+export function seriesColors(): string[] {
+  return [tokenColor('--primary'), '#e8590c', '#7048e8', '#0c8599', '#c2255c', '#2f9e44']
+}
+
 /** 每次渲染重新解析主题主色，保证切换深浅/项目主题后颜色跟着变 */
 export const chartColors = {
   primary: () => tokenColor('--primary'),

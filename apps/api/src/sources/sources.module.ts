@@ -6,6 +6,7 @@ import { SourcesAnalysisService } from './sources-analysis.service';
 import { BillingModule } from '../billing/billing.module';
 import { TasksModule } from '../tasks/tasks.module';
 import { VideoIntelModule } from '../video-intel/video-intel.module';
+import { CollectModule } from '../collect/collect.module';
 
 /**
  * VideoIntelModule 只为拿到预览接口里的评论样本（文案分析的「评论需求」段）。
@@ -15,7 +16,7 @@ import { VideoIntelModule } from '../video-intel/video-intel.module';
  * 采集与封面统一走 genesis-gateway（docs/COLLECT_GATEWAY_MIGRATION.md）。
  */
 @Module({
-  imports: [BillingModule, TasksModule, VideoIntelModule],
+  imports: [BillingModule, TasksModule, VideoIntelModule, CollectModule],
   controllers: [SourcesController],
   providers: [SourcesService, SourceAnalysisService, SourcesAnalysisService],
   exports: [SourcesService],

@@ -767,6 +767,28 @@ CREATE TABLE IF NOT EXISTS collect_spend (
 );
 CREATE INDEX IF NOT EXISTS idx_collect_spend_day ON collect_spend(day, channel);
 
+-- 采集批次（热点分析 P1 图7）：collect 完成写一行，近 N 批趋势/漏斗的唯一真相源。
+-- 字段全下划线；channel_summary 存 per_platform/errors/cache 等明细 JSON，
+-- 成本只进库供运维核对，分析接口不向创作者展示金额。
+CREATE TABLE IF NOT EXISTS collect_runs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'rules',
+  fetched INTEGER NOT NULL DEFAULT 0,
+  added INTEGER NOT NULL DEFAULT 0,
+  updated INTEGER NOT NULL DEFAULT 0,
+  filtered_exclude INTEGER NOT NULL DEFAULT 0,
+  filtered_min_likes INTEGER NOT NULL DEFAULT 0,
+  filtered_min_reads INTEGER NOT NULL DEFAULT 0,
+  filtered_days INTEGER NOT NULL DEFAULT 0,
+  filtered_unavailable INTEGER NOT NULL DEFAULT 0,
+  degraded INTEGER NOT NULL DEFAULT 0,
+  channel_summary TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_collect_runs_ws_finished ON collect_runs(workspace_id, finished_at DESC);
+
 CREATE TABLE IF NOT EXISTS video_intel_keywords (
   id TEXT PRIMARY KEY,
   workspace_id TEXT,

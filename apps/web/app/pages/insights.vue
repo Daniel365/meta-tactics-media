@@ -79,6 +79,37 @@
         <span v-if="data.kpis.published_at_missing" class="text-muted-foreground">发布时间未知 {{ data.kpis.published_at_missing }} 条</span>
       </section>
 
+      <!-- 图8 热词区：结论区下方独立小区，异步加载不挡首屏；稿序热词非官方热榜 -->
+      <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5" aria-label="赛道热词">
+        <header class="flex flex-wrap items-start justify-between gap-2">
+          <div class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">现在大家在聊什么词？</h3>
+            <p class="text-[11px] text-muted-foreground">{{ hotWordsData?.source_note ?? '稿序赛道热词（雷达热点/趋势建议），非平台官方热榜；热度值只在同平台内可比' }}<span v-if="hotWordsData"> · 取词 {{ fmtTime(hotWordsData.generated_at) }}</span></p></div>
+          <button type="button" class="shrink-0 text-[11.5px] text-muted-foreground hover:text-foreground" :disabled="hotWordsLoading" @click="loadHotWords">{{ hotWordsLoading ? '取词中…' : '重新取词' }}</button>
+        </header>
+        <div v-if="hotWordsLoading && !hotWordsData" class="flex flex-wrap gap-1.5" aria-busy="true" aria-label="正在取热词">
+          <span v-for="i in 10" :key="i" class="h-7 w-24 animate-pulse rounded-full bg-secondary/60" />
+        </div>
+        <template v-else-if="hotWordsData?.hot_words?.length">
+          <div v-for="group in hotWordGroups" :key="group.platform" class="grid gap-1.5">
+            <p class="text-[11.5px] text-muted-foreground">{{ group.platform_label }} · {{ group.words[0]?.source_label }}<span v-if="group.fetched_at"> · 通道时间 {{ fmtTime(group.fetched_at) }}</span></p>
+            <div class="flex flex-wrap gap-1.5">
+              <button v-for="w in group.words" :key="`${w.platform}-${w.word}`" type="button"
+                class="rounded-full border border-border bg-secondary/50 px-3 py-1.5 text-[12.5px] transition-colors hover:border-foreground"
+                @click="drill({ keyword: w.word, platforms: [w.platform] })">
+                {{ w.word }}<span v-if="w.hot_value != null" class="ml-1 text-[11px] text-muted-foreground">{{ fmtStat(Math.round(w.hot_value)) }}</span>
+              </button>
+            </div>
+          </div>
+          <p v-if="hotWordsData.reason" class="text-[11.5px] text-muted-foreground">{{ hotWordsData.reason }}</p>
+          <p class="text-[11px] text-muted-foreground">点词去选题页按这个词挑素材；词是趋势线索，不等于已入库作品。</p>
+        </template>
+        <div v-else class="grid gap-1 py-4 text-center text-[12px] text-muted-foreground">
+          <p>{{ hotWordsData?.reason ?? '热词暂未取到，下方作品分析不受影响。' }}
+            <button type="button" class="underline" @click="loadHotWords">重试</button></p>
+          <p v-for="p in (hotWordsData?.per_platform ?? []).filter((x: any) => x.error)" :key="p.platform" class="text-[11px]">{{ p.platform_label }}：{{ p.error }}</p>
+        </div>
+      </section>
+
       <div class="grid gap-3 lg:grid-cols-2">
         <!-- 图1 平台构成 -->
         <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
@@ -166,24 +197,83 @@
           </ul>
         </section>
 
-        <!-- 图7 最近一批采集漏斗（单批，本地留存） -->
+        <!-- 图9 形态构成：热点线索单列，不与作品混算 -->
         <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
-          <header class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">最近采集都采了什么、过滤掉了什么？</h3>
-            <p class="text-[11px] text-muted-foreground">只显示最近一批（本机留存）；当前门槛：抖音点赞 ≥{{ data.rules_snapshot.platform_min_likes.douyin ?? '—' }}、小红书 ≥{{ data.rules_snapshot.platform_min_likes.xiaohongshu ?? '—' }}、公众号阅读 ≥{{ data.rules_snapshot.platform_min_reads.wechat ?? '—' }}</p></header>
-          <template v-if="lastBatch">
-            <p class="text-[11.5px] text-muted-foreground">{{ fmtTime(lastBatch.at) }} · 通道返回 {{ lastBatch.fetched ?? 0 }} 条</p>
-            <ul class="grid gap-1.5 text-[12.5px]">
-              <li v-for="row in batchRows" :key="row.label" class="grid grid-cols-[110px_1fr_52px] items-center gap-2">
-                <span>{{ row.label }}</span>
-                <span class="h-2.5 rounded bg-secondary"><span class="block h-full rounded bg-primary/70" :style="{ width: batchPct(row.value) }" /></span>
-                <span class="text-right tabular-nums">{{ row.value }}</span>
+          <header class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">这批素材是什么形态？</h3>
+            <p class="text-[11px] text-muted-foreground">样本 {{ data.range.sample_total }} 条 · 热点线索单列、不计入作品形态占比 · 点扇区或行去选题页</p></header>
+          <div class="flex flex-wrap items-center gap-3">
+            <div class="relative h-[148px] w-[148px] shrink-0">
+              <VChart :spec="formSpec" :height="148" aria-label="形态构成环形图" empty-text="这个范围没有素材" @chart-click="onFormClick" />
+              <div class="pointer-events-none absolute inset-0 grid place-content-center text-center">
+                <strong class="text-[13px] font-semibold leading-none">{{ data.range.sample_total }} 条</strong>
+                <span class="mt-1 text-[8.5px] leading-none text-muted-foreground">样本</span>
+              </div>
+            </div>
+            <ul class="grid min-w-0 flex-1 gap-1">
+              <li v-for="(f, i) in data.by_form" :key="f.form">
+                <button type="button" class="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-selected" @click="drill({ kinds: f.drill?.kinds })">
+                  <span class="h-2.5 w-2.5 shrink-0 rounded-sm" :style="{ background: formColor(i) }" />
+                  <span class="min-w-0 flex-1 truncate text-[12px]">{{ f.label }}<span v-if="f.is_hotspot" class="text-muted-foreground">（线索，非作品）</span></span>
+                  <span class="shrink-0 text-[11.5px] tabular-nums text-muted-foreground">{{ f.count }} 条 · {{ f.share_of_works == null ? '单列' : `作品内 ${Math.round(f.share_of_works * 100)}%` }}</span>
+                </button>
               </li>
+              <li v-if="!data.by_form?.some((f: any) => f.is_hotspot)" class="px-1.5 text-[11px] text-muted-foreground">热点线索 0 条（本样本没有纯线索形态，不画假扇区）</li>
             </ul>
-            <p v-if="lastBatch.reason" class="text-[11.5px] text-muted-foreground">{{ lastBatch.reason }}</p>
-          </template>
-          <p v-else class="py-6 text-center text-[12px] text-muted-foreground">还没有本机采集记录，点上方「按规则采集一批」后这里显示过滤明细。</p>
+          </div>
         </section>
       </div>
+
+      <!-- 图7 近 N 批采集趋势/漏斗：读后端 collect_runs 落库 -->
+      <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
+        <header class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">最近几批采集都采了什么、过滤掉了什么？</h3>
+          <p class="text-[11px] text-muted-foreground">近 {{ collectRuns.length }} 批（后端批次记录，时间=批次完成时间）；当前门槛：抖音点赞 ≥{{ data.rules_snapshot.platform_min_likes.douyin ?? '—' }}、小红书 ≥{{ data.rules_snapshot.platform_min_likes.xiaohongshu ?? '—' }}、公众号阅读 ≥{{ data.rules_snapshot.platform_min_reads.wechat ?? '—' }}</p></header>
+        <template v-if="collectRuns.length">
+          <VChart :spec="runsSpec" :height="190" aria-label="近几批采集新增更新过滤堆叠图" />
+          <ul class="grid gap-1 text-[11.5px] text-muted-foreground">
+            <li v-for="run in collectRuns" :key="run.id" class="flex flex-wrap justify-between gap-2 border-t border-border/60 pt-1">
+              <span>{{ fmtTime(run.finished_at) }} · {{ runModeLabel(run.mode) }}<span v-if="run.degraded" class="text-destructive"> · 部分通道未取到</span></span>
+              <span>返回 {{ run.fetched }} · 新增 {{ run.added }} · 更新 {{ run.updated }} · 过滤 {{ run.filtered_total }}</span>
+            </li>
+          </ul>
+          <p class="pt-1 text-[12px] font-medium">最新一批漏斗（{{ fmtTime(latestRun.finished_at) }}）</p>
+          <ul class="grid gap-1.5 text-[12.5px]">
+            <li v-for="row in batchRows" :key="row.label" class="grid grid-cols-[110px_1fr_52px] items-center gap-2">
+              <span>{{ row.label }}</span>
+              <span class="h-2.5 rounded bg-secondary"><span class="block h-full rounded bg-primary/70" :style="{ width: batchPct(row.value) }" /></span>
+              <span class="text-right tabular-nums">{{ row.value }}</span>
+            </li>
+          </ul>
+          <p v-if="latestRun.channel_summary?.reason" class="text-[11.5px] text-muted-foreground">{{ latestRun.channel_summary.reason }}</p>
+        </template>
+        <template v-else-if="lastBatch">
+          <p class="text-[11.5px] text-muted-foreground">后端暂无批次记录（旧版本采集），以下为本机留存的最近一批：{{ fmtTime(lastBatch.at) }} · 通道返回 {{ lastBatch.fetched ?? 0 }} 条</p>
+          <ul class="grid gap-1.5 text-[12.5px]">
+            <li v-for="row in batchRows" :key="row.label" class="grid grid-cols-[110px_1fr_52px] items-center gap-2">
+              <span>{{ row.label }}</span>
+              <span class="h-2.5 rounded bg-secondary"><span class="block h-full rounded bg-primary/70" :style="{ width: batchPct(row.value) }" /></span>
+              <span class="text-right tabular-nums">{{ row.value }}</span>
+            </li>
+          </ul>
+        </template>
+        <p v-else class="py-6 text-center text-[12px] text-muted-foreground">还没有采集批次记录，点上方「按规则采集一批」后这里显示近几批趋势与过滤明细。</p>
+      </section>
+
+      <!-- 图10 赛道升温：与对标页同源（useBenchmark summary），不重算 -->
+      <section class="grid content-start gap-2" aria-label="赛道升温">
+        <header class="flex flex-wrap items-start justify-between gap-2">
+          <div class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">哪个赛道在升温？</h3>
+            <p class="text-[11px] text-muted-foreground">与选题页对标视图同源<span v-if="summary"> · 数据截至 {{ fmtTime(summary.as_of) }} · 近 {{ summary.window_days }} 天窗口 · {{ summary.method }}</span></p></div>
+          <button type="button" class="shrink-0 text-[11.5px] text-muted-foreground hover:text-foreground" @click="navigateTo({ path: '/sources', query: { tab: 'accounts', view: '01' } })">去对标页看博主 →</button>
+        </header>
+        <div v-if="summaryLoading && !summary" class="grid gap-3 lg:grid-cols-2" aria-busy="true" aria-label="正在加载赛道升温">
+          <div v-for="i in 2" :key="i" class="h-56 animate-pulse rounded-xl bg-secondary/60" />
+        </div>
+        <SectorCharts v-else-if="summary?.groups?.length" :groups="summary.groups" :best-group="summary.best_group" @drill="onSectorDrill" />
+        <Card v-else class="flex flex-wrap items-center justify-between gap-2 p-4">
+          <p class="text-[12.5px] text-muted-foreground">{{ summaryError ? `赛道升温暂未取到：${summaryError}` : '赛道样本还不够，先多采一批；对标页保留博主列表与黑马雷达。' }}</p>
+          <Button size="sm" variant="outline" @click="navigateTo({ path: '/sources', query: { tab: 'accounts', view: '01' } })">去对标页 →</Button>
+        </Card>
+      </section>
 
       <!-- Top 素材 -->
       <section class="grid gap-2" aria-label="先挑这几条">
@@ -201,9 +291,11 @@
 
 <script setup lang="ts">
 import ContentCard from '~/components/platform-content/ContentCard.vue';
+import SectorCharts from '~/components/sources/SectorCharts.vue';
+import { useBenchmark } from '~/composables/useBenchmark';
 import { fmtStat } from '~/components/platform-content/types';
 import { SOURCE_PLATFORMS } from '~/composables/useSourcesFilter';
-import { chartAxes, chartColors, chartLegend, chartTooltip } from '~/utils/chart-theme';
+import { chartAxes, chartColors, chartLegend, chartTooltip, seriesColors } from '~/utils/chart-theme';
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -223,6 +315,9 @@ const error = ref('');
 const collecting = ref(false);
 const collectStatus = ref('');
 const lastBatch = ref<any>(null);
+const hotWordsData = ref<any>(null);
+const hotWordsLoading = ref(false);
+const { summary, summaryLoading, summaryError, loadSummary } = useBenchmark();
 
 const conclusionLabel = (kind: string) => ({ opportunity: '机会', keyword: '关键词成效', health: '数据健康' }[kind] ?? '结论');
 const missingLabel = (f: string) => ({ body: '正文', cover: '封面', images: '图片数组', video: '视频直链', author_avatar: '作者头像', form_probe: '形态待探' }[f] ?? f);
@@ -269,7 +364,37 @@ const togglePlatform = (key: string) => {
     ? selectedPlatforms.value.filter((p) => p !== key)
     : [...selectedPlatforms.value, key];
   void load();
+  void loadHotWords();
 };
+
+/** 热词单独接口异步取：慢通道不挡 analysis 首屏，失败只降级本区 */
+const loadHotWords = async () => {
+  if (hotWordsLoading.value) return;
+  const id = await resolveWs();
+  if (!id) return;
+  hotWordsLoading.value = true;
+  try {
+    const qs = new URLSearchParams();
+    if (selectedPlatforms.value.length) qs.set('platforms', selectedPlatforms.value.join(','));
+    hotWordsData.value = await api.get(`/workspaces/${id}/sources/analysis/hot-words?${qs}`);
+  } catch (e: any) {
+    hotWordsData.value = { hot_words: [], degraded: true, reason: `热词取词失败：${e?.message ?? '未知错误'}，作品分析不受影响。`, generated_at: new Date().toISOString() };
+  } finally {
+    hotWordsLoading.value = false;
+  }
+};
+const hotWordGroups = computed(() => {
+  const groups = new Map<string, any>();
+  for (const w of hotWordsData.value?.hot_words ?? []) {
+    if (!groups.has(w.platform)) {
+      const meta = (hotWordsData.value?.per_platform ?? []).find((p: any) => p.platform === w.platform);
+      groups.set(w.platform, { platform: w.platform, platform_label: w.platform_label, fetched_at: meta?.fetched_at ?? w.fetched_at, words: [] });
+    }
+    groups.get(w.platform).words.push(w);
+  }
+  return [...groups.values()];
+});
+const onSectorDrill = () => navigateTo({ path: '/sources', query: { tab: 'accounts', view: '01' } });
 
 /** 下钻协议：筛选参数经 URL query 交给选题页（platforms/keyword/kinds/days/sort） */
 const drill = (d: any = {}) => {
@@ -319,8 +444,11 @@ const collect = async () => {
   }
 };
 
+const collectRuns = computed<any[]>(() => data.value?.collect_runs ?? []);
+const latestRun = computed<any>(() => collectRuns.value[0] ?? null);
+const runModeLabel = (mode: string) => ({ rules: '按规则采集', hot: '热点采集', keyword: '关键词采集' }[mode] ?? mode);
 const batchRows = computed(() => {
-  const r = lastBatch.value ?? {};
+  const r = latestRun.value ?? lastBatch.value ?? {};
   return [
     { label: '通道返回', value: Number(r.fetched ?? 0) },
     { label: '排除词过滤', value: Number(r.filtered_exclude ?? 0) },
@@ -332,7 +460,13 @@ const batchRows = computed(() => {
     { label: '更新已有', value: Number(r.updated ?? 0) },
   ];
 });
-const batchPct = (v: number) => `${Math.min(100, (v / Math.max(1, Number(lastBatch.value?.fetched ?? 0))) * 100)}%`;
+const batchPct = (v: number) => `${Math.min(100, (v / Math.max(1, Number((latestRun.value ?? lastBatch.value)?.fetched ?? 0))) * 100)}%`;
+const formColor = (i: number) => seriesColors()[i % seriesColors().length];
+const onFormClick = (params: any) => {
+  const form = datumOf(params).form;
+  const row = (data.value?.by_form ?? []).find((f: any) => f.form === form);
+  if (row) drill({ kinds: row.drill?.kinds });
+};
 
 const platformSpec = computed<Record<string, any> | null>(() => {
   const list = data.value?.by_platform ?? [];
@@ -405,9 +539,45 @@ const scatterSpec = computed<Record<string, any> | null>(() => {
   };
 });
 
-watch(() => workspace.value?.id, (id, prev) => { if (id && id !== prev) void load(); });
+const formSpec = computed<Record<string, any> | null>(() => {
+  const list = data.value?.by_form ?? [];
+  if (!list.length) return null;
+  const values = list.map((f: any) => ({
+    ...f, value: f.count, countText: `${f.count} 条`,
+    shareText: f.share_of_works == null ? '线索单列' : `作品内 ${Math.round(f.share_of_works * 100)}%`,
+  }));
+  return {
+    type: 'pie', background: 'transparent',
+    data: [{ id: 'forms', values }], categoryField: 'form', valueField: 'value',
+    outerRadius: 0.94, innerRadius: 0.62, padAngle: 0.02,
+    color: { type: 'ordinal', domain: values.map((v: any) => v.form), range: values.map((_: any, i: number) => formColor(i)) },
+    label: { visible: false }, legends: chartLegend(false),
+    tooltip: { ...chartTooltip, content: [{ key: '形态', value: 'label' }, { key: '条数', value: 'countText' }, { key: '占比', value: 'shareText' }] },
+  };
+});
+
+const runsSpec = computed<Record<string, any> | null>(() => {
+  const runs = [...collectRuns.value].reverse();
+  if (!runs.length) return null;
+  const values = runs.flatMap((run: any) => [
+    { batch: fmtTime(run.finished_at), name: '新增', value: run.added },
+    { batch: fmtTime(run.finished_at), name: '更新', value: run.updated },
+    { batch: fmtTime(run.finished_at), name: '过滤', value: run.filtered_total },
+  ]);
+  return {
+    type: 'bar', stack: true, background: 'transparent',
+    data: [{ id: 'runs', values }], xField: 'batch', yField: 'value', seriesField: 'name',
+    color: { type: 'ordinal', domain: ['新增', '更新', '过滤'], range: [seriesColors()[0], seriesColors()[3], chartColors.grid()] },
+    axes: chartAxes(), legends: chartLegend(true),
+    tooltip: { ...chartTooltip, content: [{ key: '类别', value: 'name' }, { key: '条数', value: 'value' }] },
+  };
+});
+
+watch(() => workspace.value?.id, (id, prev) => { if (id && id !== prev) { void load(); void loadHotWords(); void loadSummary(); } });
 onMounted(() => {
   try { lastBatch.value = JSON.parse(localStorage.getItem('metadream:last-collect-batch') ?? 'null'); } catch { lastBatch.value = null; }
   void load();
+  void loadHotWords();
+  void loadSummary();
 });
 </script>

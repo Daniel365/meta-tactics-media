@@ -85,6 +85,15 @@ check('Planner 规则：半自动委托到待发布不含发布步', () => {
   assert.equal(q!.steps.length, 0);
   assert.ok(q!.answer);
   assert.equal(rulePlan('随便聊聊天气'), null);
+  // 热点分析意图：跳 /insights 带范围，不吞进选题
+  const hot = rulePlan('看看这周热点');
+  assert.equal(hot!.plan_source, 'rule_hotspot');
+  assert.equal(hot!.steps[0].tool, 'client.navigate');
+  assert.equal((hot!.steps[0].args as any).path, '/insights?days=7');
+  const hotDy = rulePlan('看看今天抖音热点怎么样');
+  assert.equal((hotDy!.steps[0].args as any).path, '/insights?days=1&platforms=douyin');
+  const hot30 = rulePlan('热点分析看近30天小红书');
+  assert.equal((hot30!.steps[0].args as any).path, '/insights?days=30&platforms=xiaohongshu');
   assert.ok(fallbackPlan('某个主题').steps.length >= 5);
 });
 

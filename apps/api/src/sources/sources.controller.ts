@@ -26,6 +26,10 @@ export class SourcesController {
   @Get('analysis')
   hotspotAnalysis(@Param('id') id: string, @Query() q: any) { return this.analysisSvc.analysis(id, q ?? {}); }
 
+  /** 热词区（P1 图8）：单独接口异步加载，慢通道不进 analysis 首屏同步链 */
+  @Get('analysis/hot-words')
+  hotspotHotWords(@Param('id') id: string, @Query() q: any) { return this.analysisSvc.hotWords(id, q ?? {}); }
+
   @Post()
   create(@Param('id') id: string, @Body() body: any) { return this.svc.create(id, body); }
 

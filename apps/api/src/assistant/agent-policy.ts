@@ -107,7 +107,7 @@ export function stepNeedsConfirmation(input: {
 /* ---------------- Planner：确定性规则先行 ---------------- */
 
 export interface PlannerRuleResult {
-  plan_source: 'rule_pipeline' | 'rule_one_shot_video' | 'rule_topics' | 'rule_draft' | 'rule_review' | 'rule_repurpose' | 'rule_answer';
+  plan_source: 'rule_pipeline' | 'rule_one_shot_video' | 'rule_topics' | 'rule_draft' | 'rule_review' | 'rule_repurpose' | 'rule_answer' | 'rule_hotspot';
   intent: string;
   goal: string;
   steps: PlanStepInput[];
@@ -155,6 +155,24 @@ export function rulePlan(message: string, ctx: { thread_id?: string; title?: str
     return {
       plan_source: 'rule_answer', intent: 'answer', goal, steps: [],
       answer: '我是你的内容搭档：可以委托我从选题自动推进到待发布（成稿/成片/封面/一稿多吃），预算封顶、关键点停卡，发布前一定等你确认。直接说一句委托就行，例如「半自动把『AI 工具避坑』从选题跑到待发布」。',
+    };
+  }
+  // 热点分析意图（P1）：「看看热点/热点分析」直接跳分析页带范围，不吞进选题采集。
+  // 采集动作（采一批/采集热点做成…）与流水线/成片/成稿仍走原路。
+  const hotspotAnalysis = /(热点分析|看看.*热点|看一下.*热点|热点.*怎么样|这周热点|本周热点|采集结果.*怎么样|采集.*怎么样)/.test(q)
+    && !/(采集一批|采一批|去采集|开始采集)/.test(q);
+  if (hotspotAnalysis && !pipeline && !video && !draft) {
+    const days = /(今天|24\s*小时|近\s*1\s*天)/.test(q) ? 1 : /(30\s*天|本月|这个月|近一个月)/.test(q) ? 30 : 7;
+    const platformMap: Array<[RegExp, string]> = [
+      [/抖音/, 'douyin'], [/小红书/, 'xiaohongshu'], [/公众号/, 'wechat'], [/视频号/, 'wechat_channels'],
+    ];
+    const platforms = platformMap.filter(([re]) => re.test(q)).map(([, key]) => key);
+    const params = new URLSearchParams({ days: String(days) });
+    if (platforms.length) params.set('platforms', platforms.join(','));
+    return {
+      plan_source: 'rule_hotspot', intent: 'hotspot_analysis', goal,
+      steps: [{ tool: 'client.navigate', args: { path: `/insights?${params}` } }],
+      answer: `打开热点分析（近 ${days} 天${platforms.length ? '，已按你说的平台筛选' : ''}）：结论在前，热词、形态、赛道升温和近几批采集都在一页。`,
     };
   }
   if (review && !pipeline && !video && !draft) {

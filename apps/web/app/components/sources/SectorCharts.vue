@@ -79,7 +79,7 @@
 <script setup lang="ts">
 import type { SectorGroup } from '~/composables/useBenchmark';
 import { fmtStat } from '~/components/platform-content/types';
-import { chartAxes, chartColors, chartLegend, chartTooltip, tokenColor } from '~/utils/chart-theme';
+import { chartAxes, chartColors, chartLegend, chartTooltip, seriesColors, tokenColor } from '~/utils/chart-theme';
 
 const props = defineProps<{
   groups: SectorGroup[];
@@ -90,7 +90,7 @@ const props = defineProps<{
 const emit = defineEmits<{ drill: [group: string, sub: string] }>();
 
 /** 配色：与 RisingTopicCard 同源（主色 + 五个语义色），由 VChart 主题工具解析令牌 */
-const palette = () => [chartColors.primary(), '#e8590c', '#7048e8', '#0c8599', '#c2255c', '#2f9e44'];
+const palette = () => seriesColors();
 const colorOf = (macro: string) => {
   const i = props.groups.findIndex((g) => g.key === macro);
   const list = palette();
