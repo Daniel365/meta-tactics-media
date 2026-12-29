@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, Post, Put, Query, Req, Res, UseGuards } f
 import type { Response } from 'express';
 import { SourcesService } from './sources.service';
 import { SourcesAnalysisService } from './sources-analysis.service';
+import { TopicCollectScheduleService } from './topic-collect-schedule.service';
 import { CollectRiskGuard } from '../risk/collect-risk.guard';
 import { RiskService } from '../risk/risk.service';
 
@@ -11,6 +12,7 @@ export class SourcesController {
     private readonly svc: SourcesService,
     private readonly risk: RiskService,
     private readonly analysisSvc: SourcesAnalysisService,
+    private readonly topicSchedule: TopicCollectScheduleService,
   ) {}
 
   @Get()
@@ -93,6 +95,10 @@ export class SourcesController {
     res.setHeader('cache-control', 'public, max-age=604800');
     res.end(buffer);
   }
+
+  /** 定时同步状态：上次/下次同步明示，不做实时假象（字段全下划线） */
+  @Get('collect/schedule-status')
+  collectScheduleStatus(@Param('id') id: string) { return this.topicSchedule.status(id); }
 
   /** 已保存的采集规则 + 通道状态：筛选抽屉打开时回显，和按规则采集读同一份 */
   @Get('collect/rules')

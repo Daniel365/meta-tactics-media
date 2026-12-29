@@ -448,6 +448,9 @@ export class SourcesAnalysisService {
         return {
           id: r.id, workspace_id: r.workspace_id,
           started_at: r.started_at, finished_at: r.finished_at, mode: r.mode,
+          trigger: r.trigger === 'schedule' ? 'schedule' : 'manual',
+          trigger_label: r.trigger === 'schedule' ? '定时' : '手动',
+          mode_label: ({ rules: '按规则采集', hot: '热点采集', incremental: '增量同步' } as Record<string, string>)[r.mode] ?? r.mode,
           fetched: Number(r.fetched) || 0, added: Number(r.added) || 0, updated: Number(r.updated) || 0,
           filtered_exclude: Number(r.filtered_exclude) || 0,
           filtered_min_likes: Number(r.filtered_min_likes) || 0,

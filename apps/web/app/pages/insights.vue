@@ -271,7 +271,7 @@
           <VChart :spec="runsSpec" :height="190" aria-label="近几批采集新增更新过滤堆叠图" />
           <ul class="grid gap-1 text-[11.5px] text-muted-foreground">
             <li v-for="run in collectRuns" :key="run.id" class="flex flex-wrap justify-between gap-2 border-t border-border/60 pt-1">
-              <span>{{ fmtTime(run.finished_at) }} · {{ runModeLabel(run.mode) }}<span v-if="run.degraded" class="text-destructive"> · 部分通道未取到</span></span>
+              <span>{{ fmtTime(run.finished_at) }} · {{ run.trigger_label ?? (run.trigger === 'schedule' ? '定时' : '手动') }} · {{ run.mode_label ?? runModeLabel(run.mode) }}<span v-if="run.degraded" class="text-destructive"> · 部分通道未取到</span></span>
               <span>返回 {{ run.fetched }} · 新增 {{ run.added }} · 更新 {{ run.updated }} · 过滤 {{ run.filtered_total }}</span>
             </li>
           </ul>
@@ -585,7 +585,7 @@ const collect = async () => {
 
 const collectRuns = computed<any[]>(() => data.value?.collect_runs ?? []);
 const latestRun = computed<any>(() => collectRuns.value[0] ?? null);
-const runModeLabel = (mode: string) => ({ rules: '按规则采集', hot: '热点采集', keyword: '关键词采集' }[mode] ?? mode);
+const runModeLabel = (mode: string) => ({ rules: '按规则采集', hot: '热点采集', keyword: '关键词采集', incremental: '增量同步' }[mode] ?? mode);
 const batchRows = computed(() => {
   const r = latestRun.value ?? lastBatch.value ?? {};
   return [

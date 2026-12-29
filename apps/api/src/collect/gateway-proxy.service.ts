@@ -23,6 +23,37 @@ import { toGatewayPlatform } from './gateway-platform';
 export interface GatewayCollectCtx {
   workspaceId?: string;
   userId?: string;
+  /** 网关契约 trigger：manual=手动 / scheduled=定时（body 字段，以 body 为准，不再发旧头） */
+  trigger?: 'manual' | 'scheduled';
+}
+
+/** 定时采集三层契约（与网关 docs/collect-schedule-tiers.md 对齐，字段全下划线） */
+export type GatewayScheduleTier = 'hot_check' | 'gxai_radar' | 'keyword_full';
+export interface GatewayCollectOpts {
+  /** 指定供给来源（如赛道趋势通道 id）；不传走网关默认路由，null=显式不指定 */
+  source?: string | null;
+  /** 三层层级：hot_check 热词检查 / gxai_radar 趋势雷达校验 / keyword_full 付费关键词全量。
+   *  trigger/schedule_tier 不进网关缓存键，定时与人工共享同一共享池条目。 */
+  schedule_tier?: GatewayScheduleTier;
+}
+
+/** 网关 429 退避识别：detail.collect_backoff=true 是「本轮跳过」不是失败/风控限流 */
+export function isCollectBackoffError(e: any): boolean {
+  return Boolean(e?.collect_backoff || e?.detail?.collect_backoff);
+}
+
+/** 雷达未变识别：meta.radar_unchanged 优先，兼容旧 unchanged 字段 */
+export function radarUnchangedOf(r: any): boolean {
+  return Boolean(r?.meta?.radar_unchanged ?? r?.unchanged ?? r?.meta?.unchanged);
+}
+
+/** 三层请求体拼装：只带网关认的字段（trigger/schedule_tier/source），不带旧 incremental/free_only */
+export function collectScheduleBody(ctx: GatewayCollectCtx = {}, opts: GatewayCollectOpts = {}) {
+  return {
+    trigger: ctx.trigger ?? 'manual',
+    ...(opts.schedule_tier ? { schedule_tier: opts.schedule_tier } : {}),
+    ...(opts.source ? { source: opts.source } : {}),
+  };
 }
 
 @Injectable()
@@ -180,6 +211,8 @@ export class GatewayProxyService {
     if (opts.bearer && this.key) headers.Authorization = `Bearer ${this.key}`;
     if (ctx.workspaceId) headers['X-Workspace-Id'] = String(ctx.workspaceId);
     if (ctx.userId) headers['X-User-Id'] = String(ctx.userId);
+    // trigger 以 body 为准（collectScheduleBody），旧 X-Collect-Trigger 头已删除；
+    // X-User-Id/X-Workspace-Id 系统身份保留，网关风控按此归属（internal key 才采信）。
     const res = await request(`${this.base}${path}`, {
       method: 'POST',
       headers,
@@ -194,26 +227,43 @@ export class GatewayProxyService {
       const code = String(errObj.code ?? data?.code ?? '');
       const detail = errObj.detail ?? data?.detail ?? {};
       const riskCode = String(detail?.risk_code ?? errObj.risk_code ?? data?.risk_code ?? '');
-      const throttled = res.status === 429 || code === 'RATE_LIMITED' || riskCode === 'COLLECT_RISK_THROTTLED';
-      const message = throttled
-        ? '采集被风控限流（429 RATE_LIMITED / COLLECT_RISK_THROTTLED）：采集频率过高，请稍后再试。采集免费，本次不扣费。'
-        : `gateway: ${errObj.message ?? data?.message ?? code ?? `HTTP ${res.status}`}`;
+      const backoff = res.status === 429 && detail?.collect_backoff === true;
+      const throttled = !backoff && (res.status === 429 || code === 'RATE_LIMITED' || riskCode === 'COLLECT_RISK_THROTTLED');
+      const message = backoff
+        ? '定时采集退避跳过：上次该平台/关键词全部通道返回 0 条或失败，退避期内不重复真打上游；手动采集不受退避限制。'
+        : throttled
+          ? '采集被风控限流（429 RATE_LIMITED / COLLECT_RISK_THROTTLED）：采集频率过高，请稍后再试。采集免费，本次不扣费。'
+          : `gateway: ${errObj.message ?? data?.message ?? code ?? `HTTP ${res.status}`}`;
       const err: any = new Error(message);
       err.status = res.status;
       err.code = code || undefined;
       err.risk_code = riskCode || undefined;
       err.detail = detail;
+      // 退避是跳过信号不是失败：上层据此记退避、不计失败不降级、继续其他词
+      err.collect_backoff = backoff || undefined;
+      err.retry_after_at = backoff ? (detail?.retry_after_at ?? null) : undefined;
       throw err;
     }
     return data;
   }
 
   /** 关键词搜索作品。返回归一化后的 ContentItem 数组（见 gateway 的 contracts）。 */
-  async search(platform: string, keyword: string, max: number, ctx: GatewayCollectCtx = {}) {
+  async search(platform: string, keyword: string, max: number, ctx: GatewayCollectCtx = {}, opts: GatewayCollectOpts = {}) {
     const p = toGatewayPlatform(platform as any);
-    // 稿序雷达全量首拉实测约 75s，60s 默认超时会在网关成功前先断
-    const r = await this.post('/v1/collect/search', { platform: p, keyword, max }, ctx, { timeoutMs: 150_000 });
-    return { items: r?.items ?? [], failed: r?.failed ?? [], meta: r?.meta };
+    // 赛道趋势全量首拉实测约 75s，60s 默认超时会在网关成功前先断。
+    // 参数逐轮固定：只带 trigger/schedule_tier/source，不带 force/时间戳，保缓存命中。
+    const r = await this.post('/v1/collect/search', {
+      platform: p, keyword, max,
+      ...collectScheduleBody(ctx, opts),
+    }, ctx, { timeoutMs: 150_000 });
+    return {
+      items: r?.items ?? [], failed: r?.failed ?? [], meta: r?.meta,
+      unchanged: radarUnchangedOf(r),
+      radar_unchanged: r?.meta?.radar_unchanged ?? null,
+      radar_version: r?.meta?.radar_version ?? null,
+      radar_checked_at: r?.meta?.radar_checked_at ?? null,
+      snapshot_hash: r?.snapshot_hash ?? r?.meta?.snapshot_hash ?? null,
+    };
   }
 
   /**
@@ -223,14 +273,19 @@ export class GatewayProxyService {
    * 这条组合接口在 gateway 侧完成「出词 → 逐词搜 → 去重」，
    * 对 metadream 来说语义与原来的 fetchHotBoard 一致。
    */
-  async hotContent(platform: string, max: number, words = 3, ctx: GatewayCollectCtx = {}) {
+  async hotContent(platform: string, max: number, words = 3, ctx: GatewayCollectCtx = {}, opts: GatewayCollectOpts = {}) {
     const p = toGatewayPlatform(platform as any);
-    const r = await this.post('/v1/collect/hot-content', { platform: p, max, words }, ctx, { timeoutMs: 150_000 });
+    const r = await this.post('/v1/collect/hot-content', {
+      platform: p, max, words,
+      ...collectScheduleBody(ctx, opts),
+    }, ctx, { timeoutMs: 150_000 });
     return {
       items: r?.items ?? [],
       failed: r?.failed ?? [],
       sourceWords: r?.source_words ?? [],
       meta: r?.meta,
+      unchanged: radarUnchangedOf(r),
+      snapshot_hash: r?.snapshot_hash ?? r?.meta?.snapshot_hash ?? null,
     };
   }
 
@@ -240,11 +295,20 @@ export class GatewayProxyService {
    * 返回 HotWord 原形（word/hot_value/rank/platform_fields），来源标记由调用方拆。
    * 雷达首拉可达 75 秒，超时给足；调用方必须异步加载、失败降级，不进首屏同步链。
    */
-  async hotWords(platform: string, max: number, ctx: GatewayCollectCtx = {}) {
+  async hotWords(
+    platform: string, max: number, ctx: GatewayCollectCtx = {},
+    opts: GatewayCollectOpts = {},
+  ) {
     const p = toGatewayPlatform(platform as any);
+    // 默认只走赛道趋势通道（成本 0）；定时热词检查显式传 source=null 时不指定来源，
+    // 走网关 live 热词路由（真抓受网关热榜缓存 TTL 限频）。
+    const source = opts.source === undefined ? 'gxai_topics' : opts.source;
     const r = await this.post(
       '/v1/collect/hot',
-      { platform: p, max, source: 'gxai_topics' },
+      {
+        platform: p, max,
+        ...collectScheduleBody(ctx, { ...opts, source }),
+      },
       ctx,
       { timeoutMs: 120_000 },
     );
@@ -254,6 +318,11 @@ export class GatewayProxyService {
       channel: r?.channel ?? null,
       cached: Boolean(r?.cached ?? r?.meta?.cached ?? r?.meta?.cache_hit),
       fetched_at: r?.fetched_at ?? r?.meta?.fetched_at ?? null,
+      unchanged: radarUnchangedOf(r),
+      radar_unchanged: r?.meta?.radar_unchanged ?? null,
+      radar_version: r?.meta?.radar_version ?? null,
+      radar_checked_at: r?.meta?.radar_checked_at ?? null,
+      snapshot_hash: r?.snapshot_hash ?? r?.meta?.snapshot_hash ?? null,
       meta: r?.meta,
     };
   }

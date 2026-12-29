@@ -776,6 +776,7 @@ CREATE TABLE IF NOT EXISTS collect_runs (
   started_at TEXT NOT NULL,
   finished_at TEXT NOT NULL,
   mode TEXT NOT NULL DEFAULT 'rules',
+  trigger TEXT NOT NULL DEFAULT 'manual',
   fetched INTEGER NOT NULL DEFAULT 0,
   added INTEGER NOT NULL DEFAULT 0,
   updated INTEGER NOT NULL DEFAULT 0,
@@ -1217,6 +1218,25 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate invites failed: ${(e as Error).message}`);
+    }
+    try {
+      // 采集批次来源：manual=手动 / schedule=定时；存量批次历史上都是手动，默认 manual 准确
+      const runCols = cols('collect_runs').map((c) => c.name);
+      if (runCols.length && !runCols.includes('trigger')) {
+        this.db.exec("ALTER TABLE collect_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'manual'");
+        this.logger.log('migrate: collect_runs.trigger added');
+      }
+    } catch (e) {
+      this.logger.warn(`migrate collect_runs failed: ${(e as Error).message}`);
+    }
+    try {
+      // 同工作台同链接只入一行：手动与定时撞车时数据库层兜底防双插（应用层另有 job 互斥）。
+      // 存量若已有重复行建索引会失败——只记日志不阻塞启动，清理重复后再重启即可建上。
+      this.db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_ws_url_unique ON sources(workspace_id, url) WHERE url IS NOT NULL AND url <> ''",
+      );
+    } catch (e) {
+      this.logger.warn(`migrate sources unique index failed: ${(e as Error).message}`);
     }
     try {
       const settingCols = cols('workspace_settings').map((c) => c.name);

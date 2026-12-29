@@ -29,7 +29,7 @@ export interface ConfigItem {
 export const CONFIG_GROUPS: Array<{ key: ConfigGroup; label: string; desc: string }> = [
   { key: 'model', label: '文本模型', desc: '写稿、拆解、建档与复盘分析使用的模型网关。' },
   { key: 'collect', label: '采集服务', desc: '统一采集层的通道与预算。按「场景 × 平台」自动选通道，付费通道受日预算约束。' },
-  { key: 'schedule', label: '自动采集', desc: '赛道地图数据的定时抓取周期与开关。' },
+  { key: 'schedule', label: '自动采集', desc: '选题定时同步与赛道地图数据的定时抓取周期与开关。' },
   { key: 'publish', label: '发布', desc: '一键发布配合的指纹浏览器（AdsPower / 比特浏览器 / MoreLogin）本地 API 与凭据，修改后即时生效。' },
   { key: 'system', label: '系统', desc: '引导项只读明示；其余运行时配置在配置中心动态分组维护。' },
 ];
@@ -149,6 +149,26 @@ export const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: 'SCHEDULE_WORKSPACES', group: 'schedule', label: '参与采集的工作台',
     desc: '留空 = 只跑作品最多的那个工作台；填工作台 ID 逗号分隔可指定多个。上游数据源是全局的，逐个工作台重复抓取只会重复烧额度。',
+    fallback: '',
+  },
+  {
+    key: 'TOPIC_COLLECT_ENABLED', group: 'schedule', label: '选题定时同步开关',
+    desc: '开启后选题素材按下面的节奏自动同步：热词与赛道趋势先轻量检查，有新内容才入库；关闭后只在手动点采集时更新。',
+    fallback: 'on', type: 'switch',
+  },
+  {
+    key: 'TOPIC_COLLECT_INTERVAL_MINUTES', group: 'schedule', label: '选题增量同步间隔（分钟）',
+    desc: '多久检查一次热词与赛道趋势有没有新内容；没变化不重复抓取、不产生付费调用。',
+    fallback: '30', type: 'number',
+  },
+  {
+    key: 'TOPIC_COLLECT_FULL_INTERVAL_HOURS', group: 'schedule', label: '选题全量采集间隔（小时）',
+    desc: '多久按已保存的采集规则完整采一轮（付费关键词通道）；与增量检查共用同一套规则，日预算超限时本轮只走免费通道。',
+    fallback: '12', type: 'number',
+  },
+  {
+    key: 'TOPIC_COLLECT_WORKSPACES', group: 'schedule', label: '选题定时同步的工作台',
+    desc: '留空 = 只同步选题素材最多的主工作台；填工作台 ID 逗号分隔可指定多个。逐个工作台重复采集会重复产生调用成本。',
     fallback: '',
   },
 

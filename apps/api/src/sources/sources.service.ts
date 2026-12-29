@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, Optional } 
 import { StorageService, DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
-import { GatewayProxyService } from '../collect/gateway-proxy.service';
+import { GatewayProxyService, isCollectBackoffError } from '../collect/gateway-proxy.service';
 import { toVideoItems, unavailableReasonOf } from '../collect/gateway-item';
 import {
   blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, parseManualPaste,
@@ -2430,7 +2430,7 @@ export class SourcesService {
    * 落库失败只记日志不拖垮采集结果——批次是分析证据，不是采集本身。
    */
   private recordCollectRun(input: {
-    workspaceId: string; startedAt: string; mode: string;
+    workspaceId: string; startedAt: string; mode: string; trigger?: string;
     fetched: number; added: number; updated: number;
     filtered_exclude?: number; filtered_min_likes?: number; filtered_min_reads?: number;
     filtered_days?: number; filtered_unavailable?: number;
@@ -2442,20 +2442,29 @@ export class SourcesService {
         `CREATE TABLE IF NOT EXISTS collect_runs (
           id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, started_at TEXT NOT NULL,
           finished_at TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'rules',
+          trigger TEXT NOT NULL DEFAULT 'manual',
           fetched INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL DEFAULT 0,
           updated INTEGER NOT NULL DEFAULT 0, filtered_exclude INTEGER NOT NULL DEFAULT 0,
           filtered_min_likes INTEGER NOT NULL DEFAULT 0, filtered_min_reads INTEGER NOT NULL DEFAULT 0,
           filtered_days INTEGER NOT NULL DEFAULT 0, filtered_unavailable INTEGER NOT NULL DEFAULT 0,
           degraded INTEGER NOT NULL DEFAULT 0, channel_summary TEXT NOT NULL DEFAULT '{}')`,
       );
+      // 存量库自愈：storage migrate 正常会先补 trigger 列，这里兜底防批次落库失败
+      try {
+        const cols = this.db.all('PRAGMA table_info(collect_runs)') as Array<{ name: string }>;
+        if (cols.length && !cols.some((c) => c.name === 'trigger')) {
+          this.db.run("ALTER TABLE collect_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'manual'");
+        }
+      } catch { /* 补列失败由下方 INSERT 报错统一记日志 */ }
       const n = (v: unknown) => Math.max(0, Math.round(Number(v) || 0));
       this.db.run(
         `INSERT INTO collect_runs
-          (id, workspace_id, started_at, finished_at, mode, fetched, added, updated,
+          (id, workspace_id, started_at, finished_at, mode, trigger, fetched, added, updated,
            filtered_exclude, filtered_min_likes, filtered_min_reads, filtered_days,
            filtered_unavailable, degraded, channel_summary)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         id, input.workspaceId, input.startedAt, now(), input.mode,
+        input.trigger === 'schedule' ? 'schedule' : 'manual',
         n(input.fetched), n(input.added), n(input.updated),
         n(input.filtered_exclude), n(input.filtered_min_likes), n(input.filtered_min_reads),
         n(input.filtered_days), n(input.filtered_unavailable),
@@ -2484,9 +2493,33 @@ export class SourcesService {
    * hot 模式保留热榜组合接口（语义就是抓热榜，不套关键词规则）。
    * 通道未配置 / 没关键词 / 平台全不支持在扣分前就明确报错，不先扣钱再降级。
    */
-  collect(workspaceId: string, body: { keywords?: number; platforms?: number; words?: string[]; mode?: string } = {}, ctx: { ip?: string; userId?: string } = {}) {
+  collect(
+    workspaceId: string,
+    body: { keywords?: number; platforms?: number; words?: string[]; mode?: string } = {},
+    ctx: { ip?: string; userId?: string; trigger?: 'manual' | 'schedule'; budget_downgraded?: boolean } = {},
+  ) {
     const r = this.rules(workspaceId);
-    const mode = body.mode === 'hot' ? 'hot' : 'rules';
+    // incremental 只由定时调度内部触发；前端传什么都只会落到 hot/rules，trigger 同理不信 body
+    const mode = body.mode === 'hot' ? 'hot' : body.mode === 'incremental' ? 'incremental' : 'rules';
+    const trigger = ctx.trigger === 'schedule' ? 'schedule' : 'manual';
+    // 同工作台互斥：已有采集 job 在跑就回它的 job_id 让调用方等同一轮，
+    // 手动与定时撞车不双跑、不双插（检查+enqueue 同步执行，单进程内原子）。
+    try {
+      const running = this.db.get(
+        `SELECT id, payload FROM jobs WHERE workspace_id = ? AND type = 'collection'
+          AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1`,
+        workspaceId,
+      ) as any;
+      if (running?.id) {
+        let runningMode = mode;
+        try { runningMode = JSON.parse(running.payload || '{}').mode || mode; } catch { /* 坏 payload 用本次 mode */ }
+        return {
+          job_id: String(running.id), already_running: true, credits: 0, breakdown: [],
+          free: true, free_note: '采集免费，不扣积分', rules: r, words: [],
+          mode: runningMode, trigger, channel: this.channelInfo(r),
+        };
+      }
+    } catch { /* jobs 表异常时不挡采集，下方 enqueue 会如实报错 */ }
     const channel = this.channelInfo(r);
     const demo = this.isDemoWorkspace(workspaceId);
     if (!demo) {
@@ -2494,7 +2527,7 @@ export class SourcesService {
       if (!channel.supported_platforms.length) {
         throw new BadRequestException(`当前采集平台（${r.platforms.map((k) => platformLabel(k as any)).join('、') || '未配置'}）网关均不支持采集，请在工作台设置里把平台改成抖音/小红书/视频号等已支持平台。`);
       }
-      if (mode === 'rules' && !r.keywords.length && !(Array.isArray(body.words) && body.words.some((w) => String(w ?? '').trim()))) {
+      if (mode !== 'hot' && !r.keywords.length && !(Array.isArray(body.words) && body.words.some((w) => String(w ?? '').trim()))) {
         throw new BadRequestException('还没保存采集关键词：先在「采集规则」里填关键词并点「立即保存采集规则」，再按规则采集。');
       }
     }
@@ -2510,9 +2543,9 @@ export class SourcesService {
     const job = this.jobs.enqueue({
       workspaceId,
       type: 'collection',
-      label: mode === 'hot' ? '热点采集' : '按规则采集',
+      label: mode === 'hot' ? '热点采集' : mode === 'incremental' ? '选题增量同步' : '按规则采集',
       credits: q.credits,
-      payload: { mode, rules: r, words },
+      payload: { mode, trigger, rules: r, words },
       run: async () => {
         const startedAt = now();
         if (!channel.configured && demo) {
@@ -2521,7 +2554,7 @@ export class SourcesService {
           const total = this.ensureSeed(workspaceId, false, allowed).filter((row: any) => allowed.has(row.platform)).length;
           this.risk?.finishCollectAttempt(usageId, { added: added.length, status: 'demo' });
           const collectRunId = this.recordCollectRun({
-            workspaceId, startedAt, mode, fetched: added.length, added: added.length, updated: 0,
+            workspaceId, startedAt, mode, trigger, fetched: added.length, added: added.length, updated: 0,
             channelSummary: { adapter: 'seed_fixture', per_platform: {} },
           });
           return { added: added.length, updated: 0, total, rules: r, words, adapter: 'seed_fixture', mode, free: true, credits: 0, collect_run_id: collectRunId, topic_ids: added.map((row: any) => String(row.id)) };
@@ -2529,8 +2562,20 @@ export class SourcesService {
 
         const stats = {
           fetched: 0, kept: 0, added: 0, updated: 0,
-          filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0, filtered_unavailable: 0, unknown_time: 0, unknown_metric: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0,
+          filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0, filtered_unavailable: 0, unknown_time: 0, unknown_metric: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0, unchanged_calls: 0, backoff_calls: 0,
         };
+        const hotCheck = { platforms: 0, word_count: 0, cached_count: 0, unchanged_count: 0, backoff_count: 0 };
+        // 网关退避（429 collect_backoff）：记跳过不计失败不降级，继续其他平台/词
+        const backoffSkips: string[] = [];
+        let backoffRetryAfterAt: string | null = null;
+        const noteBackoff = (label: string, e: any) => {
+          stats.backoff_calls++;
+          const retry = e?.retry_after_at ?? e?.detail?.retry_after_at ?? null;
+          if (retry && (!backoffRetryAfterAt || String(retry) > backoffRetryAfterAt)) backoffRetryAfterAt = String(retry);
+          backoffSkips.push(`${label}：退避跳过${retry ? `（${retry} 后再试）` : ''}`);
+        };
+        // 梦媒内部 trigger=schedule 落 collect_runs；网关契约是 scheduled，边界翻译
+        const gwTrigger = trigger === 'schedule' ? 'scheduled' as const : 'manual' as const;
         const errors: string[] = [];
         const perPlatform: Record<string, { fetched: number; kept: number; added: number; updated: number; filtered_exclude: number; filtered_min_likes: number; filtered_min_reads: number; filtered_days: number; filtered_unavailable: number }> = {};
         const topicIds: string[] = [];
@@ -2584,7 +2629,7 @@ export class SourcesService {
         if (mode === 'hot') {
           for (const platform of channel.supported_platforms) {
             try {
-              const r2 = await this.gateway.hotContent(platform, r.per_platform, 3, { workspaceId, userId: ctx.userId });
+              const r2 = await this.gateway.hotContent(platform, r.per_platform, 3, { workspaceId, userId: ctx.userId, trigger: gwTrigger }, trigger === 'schedule' ? { schedule_tier: 'hot_check' } : {});
               if (r2.meta?.cached || r2.meta?.cache_hit) stats.cache_hits++; else stats.gateway_calls++;
                 stats.cost_fen += Math.round(Number(r2.meta?.cost_fen ?? 0)) || 0;
               const items = toVideoItems(r2.items ?? [], 'hot_board');
@@ -2596,11 +2641,34 @@ export class SourcesService {
               stats.kept += kept.length; stats.added += up.added; stats.updated += up.updated; topicIds.push(...(up.ids ?? []));
               for (const f of r2.failed ?? []) errors.push(`${platformLabel(platform as any)}：${f?.message ?? f?.code ?? '部分热词采集失败'}`);
             } catch (e) {
-              errors.push(`${platformLabel(platform as any)}：${(e as Error).message}`);
+              if (isCollectBackoffError(e)) noteBackoff(platformLabel(platform as any), e);
+              else errors.push(`${platformLabel(platform as any)}：${(e as Error).message}`);
             }
           }
         } else {
-          // 平台 × 关键词逐个搜；每词多取一些（至少 20）再过滤，
+          if (mode === 'incremental') {
+            // ① 热词检查：live 热词轻量探活（真抓受网关热榜缓存 TTL 限频）；
+            // 失败只记 errors 不挡后面的趋势增量，词本身不入库冒充作品。
+            for (const platform of channel.supported_platforms) {
+              try {
+                const hw = await this.gateway.hotWords(platform, 10,
+                  { workspaceId, userId: ctx.userId, trigger: gwTrigger },
+                  { source: null, schedule_tier: 'hot_check' });
+                hotCheck.platforms++;
+                hotCheck.word_count += hw.words.length;
+                if (hw.cached) hotCheck.cached_count++;
+                if (hw.unchanged) hotCheck.unchanged_count++;
+                stats.cost_fen += Math.round(Number(hw.meta?.cost_fen ?? 0)) || 0;
+                if (hw.cached || hw.unchanged) stats.cache_hits++; else stats.gateway_calls++;
+              } catch (e) {
+                if (isCollectBackoffError(e)) { hotCheck.backoff_count++; noteBackoff(`${platformLabel(platform as any)}热词检查`, e); }
+                else errors.push(`${platformLabel(platform as any)}热词检查：${(e as Error).message}`);
+              }
+            }
+          }
+          // ② 平台 × 关键词逐个搜；每词多取一些（至少 20）再过滤，
+          // 增量模式走 gxai_radar 层（source=gxai_topics），雷达 hash 未变跳过重复入库；
+          // 全量 rules 定时轮走 keyword_full 层（12h 共享池），手动轮不带 tier。
           // 否则最低点赞/排除词一滤就没了，看起来像「采不到」。
           const perWord = Math.max(r.per_platform, 20);
           const tasks: Array<{ platform: string; word: string }> = [];
@@ -2613,15 +2681,24 @@ export class SourcesService {
             while (cursor < tasks.length) {
               const t = tasks[cursor++];
               try {
-                const r2 = await this.gateway.search(t.platform, t.word, perWord, { workspaceId, userId: ctx.userId });
-                if (r2.meta?.cached || r2.meta?.cache_hit) stats.cache_hits++; else stats.gateway_calls++;
+                const r2 = await this.gateway.search(t.platform, t.word, perWord,
+                  { workspaceId, userId: ctx.userId, trigger: gwTrigger },
+                  mode === 'incremental'
+                    ? { source: 'gxai_topics', schedule_tier: 'gxai_radar' }
+                    : trigger === 'schedule' ? { schedule_tier: 'keyword_full' } : {});
+                if (r2.unchanged) stats.unchanged_calls++;
+                if (r2.meta?.cached || r2.meta?.cache_hit || r2.unchanged) stats.cache_hits++; else stats.gateway_calls++;
                 stats.cost_fen += Math.round(Number(r2.meta?.cost_fen ?? 0)) || 0;
-                const items = toVideoItems(r2.items ?? [], 'keyword', { keyword: t.word });
-                stats.fetched += items.length;
-                byPlatform.set(t.platform, [...(byPlatform.get(t.platform) ?? []), ...items]);
+                // radar_unchanged=true：快照未变，跳过重复入库，算检查成功
+                if (!r2.unchanged) {
+                  const items = toVideoItems(r2.items ?? [], 'keyword', { keyword: t.word });
+                  stats.fetched += items.length;
+                  byPlatform.set(t.platform, [...(byPlatform.get(t.platform) ?? []), ...items]);
+                }
                 for (const f of r2.failed ?? []) errors.push(`${platformLabel(t.platform as any)}「${t.word}」：${f?.message ?? f?.code ?? '采集失败'}`);
               } catch (e) {
-                errors.push(`${platformLabel(t.platform as any)}「${t.word}」：${(e as Error).message}`);
+                if (isCollectBackoffError(e)) noteBackoff(`${platformLabel(t.platform as any)}「${t.word}」`, e);
+                else errors.push(`${platformLabel(t.platform as any)}「${t.word}」：${(e as Error).message}`);
               }
             }
           };
@@ -2638,20 +2715,53 @@ export class SourcesService {
 
         const total = this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0;
         const filteredTotal = stats.filtered_exclude + stats.filtered_min_likes + stats.filtered_min_reads + stats.filtered_days + stats.filtered_unavailable;
+        if (mode === 'incremental' && stats.added + stats.updated === 0 && errors.length === 0) {
+          // 增量检查完成但无新素材（快照未变/全被规则过滤）：这是成功不是降级，
+          // 调度层据此推进 last_ok，下一轮按间隔再查，不每分钟重试。
+          this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'done' });
+          const collectRunId = this.recordCollectRun({
+            workspaceId, startedAt, mode, trigger, ...stats, degraded: false,
+            channelSummary: {
+              adapter: 'genesis_gateway', per_platform: perPlatform, errors, trigger,
+              budget_downgraded: !!ctx.budget_downgraded, hot_check: hotCheck,
+              backoff_calls: stats.backoff_calls, backoff_skips: backoffSkips, backoff_retry_after_at: backoffRetryAfterAt,
+              cache_hits: stats.cache_hits, gateway_calls: stats.gateway_calls,
+              unchanged_calls: stats.unchanged_calls,
+              cost_fen: stats.cost_fen, kept: stats.kept, duplicates: stats.duplicates,
+              unknown_time: stats.unknown_time, unknown_metric: stats.unknown_metric,
+            },
+          });
+          return {
+            ...stats, total, rules: r, words, mode, trigger, adapter: 'genesis_gateway',
+            degraded: false, no_new: true, free: true, credits: 0,
+            backoff_skipped: stats.backoff_calls > 0 && stats.fetched === 0,
+            backoff_skips: backoffSkips, backoff_retry_after_at: backoffRetryAfterAt,
+            reason: stats.backoff_calls > 0 && stats.unchanged_calls === 0 && stats.fetched === 0
+              ? '本轮命中采集退避，已跳过真打上游（不计失败），退避后下一轮再查。'
+              : '本轮检查完成，暂无新素材入库。',
+            per_platform: perPlatform, channel, hot_check: hotCheck,
+            collect_run_id: collectRunId, topic_ids: [...new Set(topicIds)],
+          };
+        }
         if (stats.added + stats.updated === 0) {
           // 分清三种「没数据」：通道全挂 / 通道有返回但被规则滤光 / 通道返回 0 条。
           // 采集免费无退分；partial 仅作降级标记（jobs 层 credits=0 不退分）。
-          const reason = errors.length && stats.fetched === 0
+          const backoffOnly = stats.backoff_calls > 0 && errors.length === 0 && stats.fetched === 0;
+          const reason = backoffOnly
+            ? '本轮全部命中采集退避，已跳过真打上游（不计失败不降级），退避后下一轮再采；手动采集不受退避限制。'
+            : errors.length && stats.fetched === 0
             ? `采集通道调用失败：${errors.slice(0, 3).join('；')}`
             : stats.fetched > 0
               ? `通道返回 ${stats.fetched} 条，但被规则全部过滤（失效/下架/违规 ${stats.filtered_unavailable}、排除词 ${stats.filtered_exclude}、低于分平台点赞门槛 ${stats.filtered_min_likes}、低于公众号阅读门槛 ${stats.filtered_min_reads}、超出近 ${r.days} 天 ${stats.filtered_days}）。可放宽对应平台门槛/时间范围或删减排除词后重试。`
               : '采集通道返回 0 条：关键词可能太窄，或该平台供给账号/额度未开通，请换宽一点的关键词或联系管理员检查网关采集供给。';
           this.logger.warn(`选题采集无入库(${workspaceId}, ${mode}): ${reason}`);
-          this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'degraded' });
+          this.risk?.finishCollectAttempt(usageId, { ...stats, status: backoffOnly ? 'done' : 'degraded' });
           const collectRunId = this.recordCollectRun({
-            workspaceId, startedAt, mode, ...stats, degraded: true,
+            workspaceId, startedAt, mode, trigger, ...stats, degraded: !backoffOnly,
             channelSummary: {
-              adapter: 'genesis_gateway', per_platform: perPlatform, errors,
+              adapter: 'genesis_gateway', per_platform: perPlatform, errors, trigger,
+              budget_downgraded: !!ctx.budget_downgraded, hot_check: hotCheck,
+              backoff_calls: stats.backoff_calls, backoff_skips: backoffSkips, backoff_retry_after_at: backoffRetryAfterAt, unchanged_calls: stats.unchanged_calls,
               cache_hits: stats.cache_hits, gateway_calls: stats.gateway_calls,
               cost_fen: stats.cost_fen, kept: stats.kept, duplicates: stats.duplicates,
               unknown_time: stats.unknown_time, unknown_metric: stats.unknown_metric, reason,
@@ -2659,7 +2769,8 @@ export class SourcesService {
           });
           return {
             ...stats, total, rules: r, words, mode, adapter: 'genesis_gateway',
-            degraded: true, partial: true, free: true, credits: 0, reason, errors, per_platform: perPlatform, channel,
+            degraded: !backoffOnly, partial: !backoffOnly, free: true, credits: 0, reason, errors, per_platform: perPlatform, channel,
+            backoff_skipped: backoffOnly, backoff_skips: backoffSkips, backoff_retry_after_at: backoffRetryAfterAt,
             collect_run_id: collectRunId, topic_ids: [...new Set(topicIds)],
           };
         }
@@ -2667,9 +2778,11 @@ export class SourcesService {
         // 用户侧采集免费，不再预扣后按命中退差。
         this.risk?.finishCollectAttempt(usageId, { ...stats, status: 'done' });
         const collectRunId = this.recordCollectRun({
-          workspaceId, startedAt, mode, ...stats, degraded: errors.length > 0,
+          workspaceId, startedAt, mode, trigger, ...stats, degraded: errors.length > 0,
           channelSummary: {
-            adapter: 'genesis_gateway', per_platform: perPlatform, errors,
+            adapter: 'genesis_gateway', per_platform: perPlatform, errors, trigger,
+            budget_downgraded: !!ctx.budget_downgraded, hot_check: hotCheck,
+            backoff_calls: stats.backoff_calls, backoff_skips: backoffSkips, backoff_retry_after_at: backoffRetryAfterAt, unchanged_calls: stats.unchanged_calls,
             cache_hits: stats.cache_hits, gateway_calls: stats.gateway_calls,
             cost_fen: stats.cost_fen, kept: stats.kept, duplicates: stats.duplicates,
             unknown_time: stats.unknown_time, unknown_metric: stats.unknown_metric,
@@ -2677,6 +2790,7 @@ export class SourcesService {
         });
         return {
           ...stats, total, rules: r, words, mode, adapter: 'genesis_gateway', free: true, credits: 0,
+          backoff_skipped: false, backoff_skips: backoffSkips, backoff_retry_after_at: backoffRetryAfterAt,
           collect_run_id: collectRunId,
           // 有入库但部分平台/关键词失败：如实带上，不假装全成功
           ...(errors.length ? { errors } : {}),
@@ -2685,7 +2799,7 @@ export class SourcesService {
         };
       },
     });
-    return { job_id: job.id, credits: 0, breakdown: q.breakdown, free: true, free_note: '采集免费，不扣积分', rules: r, words, mode, channel };
+    return { job_id: job.id, already_running: false, credits: 0, breakdown: q.breakdown, free: true, free_note: '采集免费，不扣积分', rules: r, words, mode, trigger, channel };
   }
 
   /**

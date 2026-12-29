@@ -8,6 +8,7 @@
           {{ searchQuery ? (listLoading && !items.length ? `正在搜索“${searchQuery}”…` : `搜索“${searchQuery}”的结果 · 命中 ${filtered.length} 条素材`) : '挑选参考内容，提取全文，再进入成稿。' }}
           <a href="/help" class="ml-1 underline decoration-border underline-offset-4 transition-colors hover:text-foreground">查看行业创作者使用手册 ↗</a>
         </p>
+        <p v-if="collectScheduleText" class="text-[11.5px] text-muted-foreground" data-collect-schedule>{{ collectScheduleText }}</p>
       </div>
       <!-- 新建流水线引导：从 /today「新建流水线」进来时，明确告诉用户这条线停在哪、下一步干嘛 -->
       <div v-if="newPipelineId" class="grid w-full min-w-0 gap-2 sm:w-auto sm:min-w-[420px]">
@@ -462,6 +463,26 @@ const taskOf = (item: any) => extractJobs.taskOf(String(item?.id ?? ''));
 const topics = ref<any[]>([]);
 const topicsLoaded = ref(false);
 const collectQuote = ref<any>(null);
+/** 定时同步状态：上次/下次同步明示，不做实时假象 */
+const collectSchedule = ref<any>(null);
+const fmtSyncTime = (v: any) => {
+  if (!v) return '—';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const today = new Date();
+  const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  return sameDay ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getMonth() + 1}-${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+const collectScheduleText = computed(() => {
+  const s = collectSchedule.value;
+  if (!s) return '';
+  if (!s.configured_enabled) return '定时同步已关闭，素材只在手动采集时更新';
+  if (!s.is_target_workspace) return '当前工作台不在定时同步范围内，素材只在手动采集时更新';
+  const last = s.last_sync_at ? `上次同步 ${fmtSyncTime(s.last_sync_at)}` : '尚未同步过';
+  const next = s.running ? '正在同步…' : s.next_sync_at ? `下次同步 ${fmtSyncTime(s.next_sync_at)}` : '';
+  return [last, next].filter(Boolean).join(' · ');
+});
 const savingRules = ref(false);
 /** 最近一次采集的状态/结果/失败原因；抽屉与看板共用，关抽屉也能看到 */
 const collectStatus = ref<{ kind: 'info' | 'error' | 'success'; text: string } | null>(null);
@@ -785,6 +806,7 @@ const load = async () => {
         listError.value = e.message ?? '加载失败';
       }
       try { collectQuote.value = await api.post(`/workspaces/${id}/sources/collect/quote`, {}); } catch { collectQuote.value = null; }
+      try { collectSchedule.value = await api.get(`/workspaces/${id}/sources/collect/schedule-status`); } catch { collectSchedule.value = null; }
       if (collectQuote.value?.rules) applyRules(collectQuote.value.rules);
       try { topicQuote.value = await api.post(`/workspaces/${id}/sources/topics/quote`, {}); } catch { topicQuote.value = { credits: 0 }; }
       const q = searchQuery.value;
