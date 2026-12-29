@@ -42,7 +42,7 @@
       >{{ fit === 'cover' ? '完整显示' : '铺满画面' }}</button>
     </div>
     <div v-if="images.length > 1" class="shrink-0 border-t border-white/10 bg-[#111114] px-3 py-2">
-      <div class="flex gap-1.5 overflow-x-auto pb-0.5" data-gallery-thumbs>
+      <div class="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none" data-gallery-thumbs>
         <button
           v-for="(asset, i) in images"
           :key="asset.url || i"

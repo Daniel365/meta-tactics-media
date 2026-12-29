@@ -335,7 +335,8 @@
           </span>
         </header>
         <div v-if="topRailItems.length" ref="topRailRef"
-          class="flex snap-x gap-2.5 overflow-x-auto scroll-smooth pb-1"
+          class="flex snap-x gap-2.5 overflow-x-auto scroll-smooth pb-1 scrollbar-none"
+          data-top-rail
           :class="topRailCanNext ? '[mask-image:linear-gradient(to_right,black_calc(100%-40px),transparent)]' : ''"
           @scroll="syncTopRail">
           <div v-for="(item, idx) in topRailItems" :key="item.id" class="w-[85%] shrink-0 snap-start sm:w-[calc((100%-0.625rem)/2)] xl:w-[calc((100%-1.25rem)/3)]">
