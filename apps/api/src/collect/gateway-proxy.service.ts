@@ -240,6 +240,19 @@ export class GatewayProxyService {
     return { items: r?.items ?? [], meta: r?.meta };
   }
 
+  /**
+   * 作品下载直链 POST /v1/collect/download（小红书视频笔记 P1 第二落点）。
+   * 网关内免费直连优先、失败才落 RedFox videoDownload（6 分/次成本账）；
+   * 调用方只许在用户手动 force 时调，自动补采永不走这里。
+   */
+  async download(link: string, ctx: GatewayCollectCtx = {}, platform?: string) {
+    const r = await this.post('/v1/collect/download', {
+      url: link,
+      ...(platform ? { platform: toGatewayPlatform(platform as any) } : {}),
+    }, ctx);
+    return { items: r?.items ?? [], meta: r?.meta };
+  }
+
   /** 账号主页。gateway 返回的是判别联合里的 profile 分支。 */
   async profile(platform: string, id: string, ctx: GatewayCollectCtx = {}) {
     const p = toGatewayPlatform(platform as any);

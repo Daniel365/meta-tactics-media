@@ -6,7 +6,7 @@ import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { toVideoItems, unavailableReasonOf } from '../collect/gateway-item';
 import {
   blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, parseManualPaste,
-  kindOfForm, numOrNull, parseJson, posOrNull,
+  kindOfForm, numOrNull, parseJson, posOrNull, videoDownloadEligible,
   strOrNull, toAsset, toAssets, type ContentForm, type DetailStatus, type PlatformContent,
 } from '../content/platform-content';
 import { resolveMedia, type ResolvedMedia } from '../resources/resolvers';
@@ -480,12 +480,13 @@ export class SourcesService {
   }
 
   /** 免费直连解析结果合并（抖音/小红书分享页，含图片数组/头像/正文） */
-  private mergeResolved(r: any, m: ResolvedMedia) {
+  private mergeResolved(r: any, m: ResolvedMedia, opts: { replace_video_url?: boolean } = {}) {
     const patch: string[] = []; const args: any[] = [];
     const set = (col: string, val: any) => { patch.push(`${col}=?`); args.push(val); };
     if (m.cover_url && !String(r.cover_url ?? '').trim()) set('cover_url', m.cover_url);
     if (m.author_avatar_url && !String(r.author_avatar_url ?? '').trim()) set('author_avatar_url', m.author_avatar_url);
-    if (m.video_url && !String(r.video_url ?? '').trim()) set('video_url', m.video_url);
+    if (m.video_url && m.video_url !== String(r.video_url ?? '').trim()
+      && (opts.replace_video_url || !String(r.video_url ?? '').trim())) set('video_url', m.video_url);
     if (m.body && !isRealTranscript(String(r.fulltext ?? ''))) set('fulltext', m.body);
     if (m.author && (!String(r.author ?? '').trim() || /用户$/.test(String(r.author)))) set('author', m.author);
     if (m.author_id && !String(r.author_id ?? '').trim()) set('author_id', m.author_id);
@@ -524,7 +525,11 @@ export class SourcesService {
       return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: '正文已手动回填，不再自动补采' };
     }
     const before = this.toPlatformContent(r, workspaceId, { detail: true });
-    if (before.completeness.level === 'full') {
+    // 直链失效回退的「重新补采」：完整度 full 也要能手动刷新新直链（仅小红书视频+force，
+    // 自动路径仍跳过）；其余 full 照旧不打上游。
+    const refreshVideo = Boolean(ctx.force && before.platform === 'xiaohongshu'
+      && before.form === 'short_video' && before.completeness.level === 'full');
+    if (before.completeness.level === 'full' && !refreshVideo) {
       return { ...this.detailUnified(workspaceId, id), enriched: false, enrich_note: '内容已完整' };
     }
     const linkIssue = classifyDetailLink(before.platform, before.url, r.aweme_id);
@@ -547,6 +552,9 @@ export class SourcesService {
     this.enrichAt.set(id, Date.now());
     let note = '';
     let merged = false;
+    let triedVideoDownload = false;
+    let gotFreshVideoUrl = false;
+    let directBlockedReason = '';
     try {
       if (before.form === 'rich_article' && this.gateway.configured) {
         const contents = await this.fetchArticleContents(workspaceId, [before.url], ctx);
@@ -554,21 +562,69 @@ export class SourcesService {
         if (c) { await this.mergeParsedArticle(r, c); merged = true; }
         else note = contents.get(before.url)?.error ?? '文章解析未返回正文';
       } else if (['douyin', 'xiaohongshu'].includes(before.platform)) {
-        // 免费直连优先：分享页 SSR 字段最全（图片数组/头像/直链），不走网关付费链
+        // 免费直连优先：分享页 SSR 字段最全（图片数组/头像/直链），不走网关付费链。
+        // 自动只走这一步；手动 force 才依次落网关 url 详情 → download 第二落点
+        // （小红书已判/疑似视频仍无直链时，RedFox videoDownload 专给直链，6 分/次成本账）。
+        let directOk = false;
+        let directCls: ReturnType<typeof classifyDetailError> | null = null;
         try {
           const m = await resolveMedia(before.url);
-          this.mergeResolved(r, m);
+          this.mergeResolved(r, m, { replace_video_url: Boolean(ctx.force) });
           merged = true;
+          directOk = true;
+          gotFreshVideoUrl = Boolean(m.video_url);
         } catch (e: any) {
-          const cls = classifyDetailError(e?.message ?? String(e));
-          if (ctx.force && this.gateway.configured) {
-            const res = await this.gateway.url(before.url, { workspaceId, userId: ctx.userId });
-            const v = toVideoItems(res.items ?? [], 'url')[0];
-            if (v) { this.mergeVideoItem(r, v); merged = true; }
-            else { this.markDetail(id, cls.status, cls.reason, cls.retry_ms); note = cls.reason; }
-          } else {
-            this.markDetail(id, cls.status, cls.reason, cls.retry_ms);
-            note = cls.reason;
+          directCls = classifyDetailError(e?.message ?? String(e), before.platform);
+          if (directCls.status === 'upstream_blocked') directBlockedReason = directCls.reason;
+          if (!ctx.force || !this.gateway.configured) {
+            this.markDetail(id, directCls.status, directCls.reason, directCls.retry_ms);
+            note = directCls.reason;
+          }
+        }
+        if (ctx.force && this.gateway.configured) {
+          const eligible = () => {
+            const row = this.detail(id, workspaceId) as any;
+            return videoDownloadEligible({
+              platform: before.platform, form: row.form, kind: row.kind,
+              duration_s: this.durationOf(row), video_url: row.video_url,
+              force: true, refresh_video: refreshVideo, has_fresh_video_url: gotFreshVideoUrl,
+            });
+          };
+          // url 详情：直连失败必走（探形态+字段）；直连成功但视频无直链也走（顺序同设计 §5）
+          if (!directOk || eligible()) {
+            try {
+              const res = await this.gateway.url(before.url, { workspaceId, userId: ctx.userId });
+              const v = toVideoItems(res.items ?? [], 'url')[0];
+              if (v) {
+                this.mergeVideoItem(this.detail(id, workspaceId) as any, v, { replace_video_url: true });
+                merged = true;
+                gotFreshVideoUrl = Boolean(v.video_url);
+              }
+            } catch (e: any) {
+              if (!merged) note = classifyDetailError(e?.message ?? String(e), before.platform).reason;
+            }
+          }
+          // download 第二落点：url 详情仍无直链且已判/疑似视频才调，付费只此手动路径
+          if (eligible()) {
+            triedVideoDownload = true;
+            try {
+              const res = await this.gateway.download(before.url, { workspaceId, userId: ctx.userId }, 'xiaohongshu');
+              const v = toVideoItems(res.items ?? [], 'download')[0];
+              if (v) {
+                this.mergeVideoItem(this.detail(id, workspaceId) as any, v, { replace_video_url: true });
+                merged = true;
+                gotFreshVideoUrl = Boolean(v.video_url);
+                if (v.video_url) note = '已通过下载接口取到视频直链';
+              }
+            } catch (e: any) {
+              const cls = classifyDetailError(e?.message ?? String(e), before.platform);
+              note = `上游下载接口未提供视频直链：${String(e?.message ?? e).slice(0, 120)}；可打开原作观看，或复制带分享令牌的链接重新导入后再补采`;
+              if (!merged) this.markDetail(id, cls.status, note, cls.retry_ms);
+            }
+          }
+          if (!merged && !note && directCls) {
+            this.markDetail(id, directCls.status, directCls.reason, directCls.retry_ms);
+            note = directCls.reason;
           }
         }
       } else if (this.gateway.configured && ['wechat_channels', 'shipinhao'].includes(before.platform)) {
@@ -583,7 +639,7 @@ export class SourcesService {
         note = got.reason ?? '';
       }
     } catch (e: any) {
-      const cls = classifyDetailError(e?.message ?? String(e));
+      const cls = classifyDetailError(e?.message ?? String(e), before.platform);
       this.markDetail(id, cls.status, cls.reason, cls.retry_ms);
       note = cls.reason;
       this.logger.warn(`enrichDetail(${id}): ${note}`);
@@ -594,8 +650,19 @@ export class SourcesService {
       const missing = (detail.completeness?.missing ?? []).filter((m: string) => m !== 'author_avatar');
       const labels: Record<string, string> = { images: '图片数组', video: '视频直链', body: '正文', cover: '封面', form_probe: '形态确认（图文/视频）' };
       if (missing.length) {
-        // 合并成功但上游仍缺字段：明示+降级停手（RedFox 只给单封面实测），不假装完整
-        note = `已合并可得字段；上游详情未提供${missing.map((m: string) => labels[m] ?? m).join('、')}，已暂停自动补采`;
+        // 合并成功但上游仍缺字段：明示+降级停手，不假装完整。缺视频直链分因：
+        // 上游不给直链（与链接无分享令牌是两回事），给下一步引导。
+        if (before.platform === 'xiaohongshu' && missing.includes('video')) {
+          const upstream = triedVideoDownload
+            ? '上游详情与下载接口均未提供视频直链（不是链接分享令牌问题），已暂停自动补采；可打开原作观看，或复制带分享令牌的链接重新导入后再补采'
+            : '上游详情未提供视频直链（不是链接分享令牌问题），已暂停自动补采；可打开原作观看，或手动重新补采尝试下载接口取直链';
+          note = directBlockedReason ? `${directBlockedReason}；${upstream}` : upstream;
+        } else {
+          note = `已合并可得字段；上游详情未提供${missing.map((m: string) => labels[m] ?? m).join('、')}，已暂停自动补采`;
+        }
+        this.markDetail(id, 'upstream_incomplete', note, 30 * 86400e3);
+      } else if (refreshVideo && !gotFreshVideoUrl) {
+        note = '未取到新的视频直链，原直链可能已失效；可打开原作观看，或复制带分享令牌的链接重新导入后再补采';
         this.markDetail(id, 'upstream_incomplete', note, 30 * 86400e3);
       } else {
         this.markDetail(id, null, null);
@@ -720,7 +787,7 @@ export class SourcesService {
   }
 
   /** 网关详情条目合并进已有行（小红书图片数组/作者/指标取全取新） */
-  private mergeVideoItem(r: any, v: VideoItem) {
+  private mergeVideoItem(r: any, v: VideoItem, opts: { replace_video_url?: boolean } = {}) {
     const patch: string[] = [];
     const args: any[] = [];
     const set = (col: string, val: any) => { patch.push(`${col}=?`); args.push(val); };
@@ -748,7 +815,8 @@ export class SourcesService {
     if (v.author?.avatar_url && !String(r.author_avatar_url ?? '').trim()) set('author_avatar_url', v.author.avatar_url);
     if (v.author?.unique_id && !String(r.author_id ?? '').trim()) set('author_id', v.author.unique_id);
     if (v.author?.nickname && (!String(r.author ?? '').trim() || /用户$/.test(String(r.author)))) set('author', v.author.nickname);
-    if (v.video_url && !String(r.video_url ?? '').trim()) set('video_url', v.video_url);
+    if (v.video_url && v.video_url !== String(r.video_url ?? '').trim()
+      && (opts.replace_video_url || !String(r.video_url ?? '').trim())) set('video_url', v.video_url);
     if (posOrNull(v.duration) && !Number(r.duration)) set('duration', posOrNull(v.duration));
     if (v.body && !isRealTranscript(String(r.fulltext ?? ''))) set('fulltext', v.body);
     if (v.digest && !String(r.digest ?? '').trim()) set('digest', v.digest);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, kindOfForm, parseManualPaste, toAssets } from './platform-content';
+import { blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, kindOfForm, parseManualPaste, toAssets, videoDownloadEligible } from './platform-content';
 
 test('形态判定：平台+媒体事实，不靠页面猜', () => {
   assert.equal(deriveForm({ platform: 'xiaohongshu', image_count: 6 }), 'card_note');
@@ -105,4 +105,23 @@ test('详情降级分类：无效链接不打上游，壳页/安全页/失效分
   assert.equal(detailDue('upstream_blocked', new Date(Date.now() + 86400e3).toISOString()), false);
   assert.equal(detailDue('upstream_blocked', new Date(Date.now() - 1000).toISOString()), true);
   assert.equal(detailDue(null, null), true);
+});
+
+
+test('P1 分因与 download 资格：无令牌 vs 上游不给直链，仅手动 force 付费', () => {
+  const blocked = classifyDetailError('小红书分享页被安全验证拦截（/404/sec_x）', 'xiaohongshu');
+  assert.equal(blocked.status, 'upstream_blocked');
+  assert.match(blocked.reason, /无分享令牌/);
+  assert.match(blocked.reason, /xsec_token/);
+  // 已判视频无直链 + force → 可调 download；自动永不调
+  assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'short_video', force: true }), true);
+  assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'short_video', force: false }), false);
+  // 疑似视频（时长信号）也可；形态未探明图文不白烧
+  assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'card_note', duration_s: 30, force: true }), true);
+  assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'card_note', force: true }), false);
+  // 已有直链不调；失效刷新（refresh）才调；本次已拿到新直链不重复调
+  assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'short_video', video_url: 'https://v/x.mp4', force: true }), false);
+  assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'short_video', video_url: 'https://v/x.mp4', force: true, refresh_video: true }), true);
+  assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'short_video', force: true, refresh_video: true, has_fresh_video_url: true }), false);
+  assert.equal(videoDownloadEligible({ platform: 'douyin', form: 'short_video', force: true }), false);
 });

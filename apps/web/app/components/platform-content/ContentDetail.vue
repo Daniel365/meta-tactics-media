@@ -53,26 +53,50 @@
           </div>
         </article>
       </div>
-      <div v-else-if="content.form === 'short_video'" class="relative flex min-h-0 flex-1 items-center justify-center bg-black p-3">
+      <div v-else-if="content.form === 'short_video'" class="relative flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-black p-3">
         <video
-          v-if="content.video?.url"
+          v-if="content.video?.url && !videoFailed"
+          :key="content.video.url"
           :src="content.video.url"
           class="max-h-full max-w-full rounded-lg"
           controls
           playsinline
+          referrerpolicy="no-referrer"
           :poster="content.cover?.proxy_url ?? content.cover?.url"
+          data-detail-video
+          @error="onVideoError"
         />
-        <div v-else class="grid w-[min(420px,86vw)] gap-3 text-center">
-          <CoverImage :asset="content.cover" :title="content.title" :platform="content.platform" ratio="16:9" class="rounded-lg" />
-          <p class="text-[12px] leading-relaxed text-white/55">视频直链未取到（搜索结果不回传播放地址）。补采详情或打开原作可看播放。</p>
-          <a
-            v-if="content.url"
-            :href="content.url"
-            target="_blank"
-            rel="noopener"
-            class="mx-auto inline-flex w-fit items-center gap-1 text-[12.5px] font-medium text-white/85 underline decoration-white/30 underline-offset-4 hover:text-white"
-            data-open-original
-          ><ExternalLink class="h-3.5 w-3.5" />打开原作</a>
+        <!-- 无直链 / 直链失效回退：封面按实际比例（小红书竖版默认 3:4）+ 分因提示，不黑屏 -->
+        <div v-else class="grid gap-3 text-center" :class="coverFrameClass" data-video-fallback>
+          <CoverImage
+            :asset="content.cover"
+            :title="content.title"
+            :platform="content.platform"
+            ratio="none"
+            class="max-h-[62vh] w-full rounded-lg"
+            :style="{ aspectRatio: coverAspect }"
+          />
+          <p class="text-[12px] leading-relaxed text-white/55">{{ videoFailed
+            ? '视频直链已失效或当前浏览器播不了（可能是直链过期、防盗链或编码不支持）。重新补采可尝试取新直链，或打开原作观看。'
+            : '视频直链未取到。手动重新补采会依次尝试详情与下载接口取直链，或打开原作观看。' }}</p>
+          <div class="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+            <button
+              v-if="videoFailed || content.completeness.level === 'full'"
+              type="button"
+              class="inline-flex items-center gap-1 rounded-md border border-white/20 px-2.5 py-1.5 text-[12.5px] font-medium text-white/90 hover:bg-white/10 disabled:opacity-50"
+              :disabled="enriching"
+              data-video-reenrich
+              @click="enrich(true)"
+            >{{ enriching ? '补采中…' : '重新补采' }}</button>
+            <a
+              v-if="content.url"
+              :href="content.url"
+              target="_blank"
+              rel="noopener"
+              class="inline-flex w-fit items-center gap-1 text-[12.5px] font-medium text-white/85 underline decoration-white/30 underline-offset-4 hover:text-white"
+              data-open-original
+            ><ExternalLink class="h-3.5 w-3.5" />打开原作</a>
+          </div>
         </div>
       </div>
       <div v-else class="min-h-0 flex-1 overflow-y-auto bg-[#111114] p-5">
@@ -160,7 +184,7 @@
         </div>
       </section>
       <p v-if="showEnrichNote" class="mt-2 text-[11.5px] leading-relaxed text-amber-300/80">{{ enrichNote }}</p>
-      <section v-if="content.form === 'card_note' && (content.body || content.digest)" class="mt-3 rounded-lg bg-white/5 p-3">
+      <section v-if="(content.form === 'card_note' || content.form === 'short_video') && (content.body || content.digest)" class="mt-3 rounded-lg bg-white/5 p-3">
         <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">文案</h3>
         <p class="whitespace-pre-wrap text-[12.5px] leading-relaxed text-white/80">{{ content.body || content.digest }}</p>
       </section>
@@ -202,6 +226,7 @@ const pasteHtml = ref('');
 const pastePreview = ref<any>(null);
 const pasteError = ref('');
 const pasteBusy = ref<'' | 'preview' | 'save'>('');
+const videoErrorUrl = ref('');
 let seq = 0;
 let enrichTriedFor = '';
 
@@ -223,6 +248,22 @@ const showEnrichNote = computed(() => {
   if (content.value.completeness.level !== 'full' && reason
     && (note === reason || reason.includes(note) || note.includes(reason))) return false;
   return true;
+});
+/** 直链播不了（过期/防盗链/编码）→ 回退封面，不黑屏；新直链进来自动恢复播放 */
+const videoFailed = computed(() =>
+  Boolean(content.value.video?.url && videoErrorUrl.value === content.value.video.url));
+const onVideoError = () => { videoErrorUrl.value = content.value.video?.url ?? ''; };
+/** 无直链封面框按封面实际比例；无尺寸时小红书竖版 3:4、其余 16:9 */
+const coverAspect = computed(() => {
+  const cover = content.value.cover;
+  if (cover?.width && cover?.height) return `${cover.width} / ${cover.height}`;
+  const m = String(cover?.ratio ?? '').match(/^(\d+(?:\.\d+)?)[:/](\d+(?:\.\d+)?)$/);
+  if (m) return `${m[1]} / ${m[2]}`;
+  return content.value.platform === 'xiaohongshu' ? '3 / 4' : '16 / 9';
+});
+const coverFrameClass = computed(() => {
+  const [w, h] = coverAspect.value.split('/').map((x) => Number(x.trim()));
+  return w && h && w / h < 1 ? 'w-[min(340px,86vw)]' : 'w-[min(640px,92vw)]';
 });
 const blockImageSrc = (asset: MediaAsset) => {
   const hit = content.value.images.find((a) => a.url === asset.url);
@@ -248,6 +289,7 @@ const load = async () => {
   pasteHtml.value = '';
   pastePreview.value = null;
   pasteError.value = '';
+  videoErrorUrl.value = '';
   const path = detailPath();
   if (!path) return;
   loading.value = true;

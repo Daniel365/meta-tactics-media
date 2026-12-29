@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { Injectable, Logger } from '@nestjs/common';
 import { runtimeConfigString } from '../config-center/runtime-config';
 
-export type VideoSource = 'hot_board' | 'keyword' | 'account' | 'url';
+export type VideoSource = 'hot_board' | 'keyword' | 'account' | 'url' | 'download';
 
 export interface VideoItem {
   aweme_id: string;

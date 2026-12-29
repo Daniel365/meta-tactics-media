@@ -113,19 +113,46 @@ export function detailDue(status: string | null | undefined, nextRetryAt: string
   return !Number.isFinite(t) || t <= nowMs;
 }
 
-/** 上游失败分类：壳页/安全验证/已失效分开，决定重试间隔与前端文案 */
-export function classifyDetailError(message: string): { status: DetailStatus; reason: string; retry_ms: number } {
+/** 上游失败分类：壳页/安全验证/已失效分开，决定重试间隔与前端文案。
+ * 小红书安全验证单独分因：是链接无分享令牌，不是上游不给字段，下一步引导不同。 */
+export function classifyDetailError(message: string, platform?: string): { status: DetailStatus; reason: string; retry_ms: number } {
   const m = String(message ?? '');
   if (/_ROUTER_DATA|壳页|risk_shell/i.test(m)) {
     return { status: 'risk_shell', reason: '抖音分享页返回风控壳页（无作品数据），已暂停自动补采，稍后再试', retry_ms: 6 * 3600e3 };
   }
   if (/sec_|安全验证|website-login|captcha|需登录|需要登录|upstream_blocked/i.test(m)) {
-    return { status: 'upstream_blocked', reason: '上游要求登录/安全验证（链接无分享令牌），图片数组与头像暂取不到，已暂停自动补采', retry_ms: 7 * 86400e3 };
+    return {
+      status: 'upstream_blocked',
+      reason: platform === 'xiaohongshu'
+        ? '链接无分享令牌（xsec_token），上游要求登录/安全验证，详情暂取不到，已暂停自动补采；可打开原作复制带分享令牌的链接重新导入，或手动重新补采走付费详情'
+        : '上游要求登录/安全验证，详情暂取不到，已暂停自动补采；可打开原作查看，或稍后手动重新补采',
+      retry_ms: 7 * 86400e3,
+    };
   }
   if (/不存在|已删除|已失效|下架|not_found|item_list[^0-9]*空|没有返回作品数据/i.test(m)) {
     return { status: 'not_found', reason: '原作可能已删除/失效，详情取不到，不再自动补采', retry_ms: 0 };
   }
   return { status: 'upstream_incomplete', reason: `详情补采未取全：${m.slice(0, 120)}`, retry_ms: 86400e3 };
+}
+
+/**
+ * enrich 第二落点（RedFox download）资格（小红书视频笔记 P1）：
+ * 仅手动 force、已判/疑似视频（形态/类型/时长任一）、且本次还没拿到新直链时才调；
+ * 自动补采永不付费。refresh_video = 直链已失效时用户点重新补采（已有旧直链也刷新）。
+ * 形态未探明（form_probe，无任何视频信号）不调——先走 url 详情探明，避免图文白烧。
+ */
+export function videoDownloadEligible(input: {
+  platform?: any; form?: any; kind?: any; duration_s?: number | null;
+  video_url?: any; force?: boolean; refresh_video?: boolean; has_fresh_video_url?: boolean;
+}): boolean {
+  if (!input.force || input.has_fresh_video_url) return false;
+  if (String(input.platform ?? '').trim().toLowerCase() !== 'xiaohongshu') return false;
+  const form = String(input.form ?? '').trim();
+  const kind = String(input.kind ?? '').trim().toLowerCase();
+  const suspected = form === 'short_video' || kind === 'video' || kind === 'short_video'
+    || (Number(input.duration_s) > 0);
+  if (!suspected) return false;
+  return !String(input.video_url ?? '').trim() || Boolean(input.refresh_video);
 }
 
 export const numOrNull = (v: any): number | null => {
