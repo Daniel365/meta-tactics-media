@@ -15,11 +15,11 @@ export interface PlatformCoverFallback {
 }
 
 export const PLATFORM_COVER_FALLBACKS: Partial<Record<string, PlatformCoverFallback>> = {
-  // 小红书无图底图（600×315 红底 logo，前端静态目录）
+  // 小红书无图底图（600×800 竖向红底 logo，前端静态目录，横卡封面列整列撑满）
   xiaohongshu: {
     fallback_url: '/cover-fallbacks/xiaohongshu.png',
   },
-  // 微信公众号无图底图（600×315 绿底气泡，前端静态目录）
+  // 微信公众号无图底图（600×800 竖向绿底气泡，前端静态目录，横卡封面列整列撑满）
   wechat: {
     fallback_url: '/cover-fallbacks/wechat.png',
   },

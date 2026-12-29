@@ -322,24 +322,14 @@
         </Card>
       </section>
 
-      <!-- Top 素材：横向滚动轨道 + 横版卡；各平台第 1 名在前轮转，名次是组内名次非跨平台排名 -->
+      <!-- Top 素材：参考素材库左右形态排布（grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 gap-2.5，换行全量可见、不横向滚动）；各平台第 1 名在前轮转，名次是组内名次非跨平台排名 -->
       <section class="grid gap-2" aria-label="先挑这几条">
         <header class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-[13.5px] font-semibold">先挑这几条</h3>
-          <span class="flex items-center gap-1">
-            <span class="text-[11px] text-muted-foreground">分平台按原生指标各取前列，不跨平台混排</span>
-            <template v-if="topRailOverflow">
-              <IconButton aria-label="向左滑动" title="向左滑动" :disabled="!topRailCanPrev" @click="scrollTopRail(-1)"><ChevronLeft /></IconButton>
-              <IconButton aria-label="向右滑动" title="向右滑动" :disabled="!topRailCanNext" @click="scrollTopRail(1)"><ChevronRight /></IconButton>
-            </template>
-          </span>
+          <span class="text-[11px] text-muted-foreground">分平台按原生指标各取前列，不跨平台混排<template v-if="topItems.length"> · 共 {{ topItems.length }} 条</template></span>
         </header>
-        <div v-if="topRailItems.length" ref="topRailRef"
-          class="flex snap-x gap-2.5 overflow-x-auto scroll-smooth pb-1 scrollbar-none"
-          data-top-rail
-          :class="topRailCanNext ? '[mask-image:linear-gradient(to_right,black_calc(100%-40px),transparent)]' : ''"
-          @scroll="syncTopRail">
-          <div v-for="(item, idx) in topRailItems" :key="item.id" class="w-[85%] shrink-0 snap-start sm:w-[calc((100%-0.625rem)/2)] xl:w-[calc((100%-1.25rem)/3)]">
+        <div v-if="topItems.length" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 2xl:grid-cols-3" data-top-grid data-layout="library-horizontal-grid">
+          <div v-for="(item, idx) in topItems" :key="item.id" class="min-w-0">
             <!-- 整卡点击弹详情（MediaPreview）；写稿走显式按钮，不占卡片点击 -->
             <ContentCard :item="item" layout="horizontal" class="h-full" @open="openTopPreview(idx)">
               <template #badges>
@@ -355,7 +345,7 @@
       </section>
     </template>
 
-    <!-- 先挑这几条详情：与选题页同一套 MediaPreview，整轨可上下切换 -->
+    <!-- 先挑这几条详情：与选题页同一套 MediaPreview，整组可上下切换 -->
     <MediaPreview
       v-model:open="topPreviewOpen"
       v-model:index="topPreviewIndex"
@@ -366,11 +356,9 @@
 </template>
 
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight } from 'lucide-vue-next';
 import ContentCard from '~/components/platform-content/ContentCard.vue';
 import TrendChangeSection from '~/components/sources/TrendChangeSection.vue';
 import Accordion from '~/components/ui/Accordion.vue';
-import IconButton from '~/components/ui/IconButton.vue';
 import SectorCharts from '~/components/sources/SectorCharts.vue';
 import SnapshotTrendSection from '~/components/sources/SnapshotTrendSection.vue';
 import { useBenchmark } from '~/composables/useBenchmark';
@@ -400,10 +388,6 @@ const hotWordsData = ref<any>(null);
 const hotWordsLoading = ref(false);
 const hotWordOpen = ref<string[]>([]);
 const keywordExpanded = ref(false);
-const topRailRef = ref<HTMLElement | null>(null);
-const topRailOverflow = ref(false);
-const topRailCanPrev = ref(false);
-const topRailCanNext = ref(false);
 const { summary, summaryLoading, summaryError, loadSummary, candidates, loadCandidates, snapshots, snapshotsLoading, loadSnapshots } = useBenchmark();
 
 const conclusionLabel = (kind: string) => ({ opportunity: '机会', keyword: '关键词成效', health: '数据健康' }[kind] ?? '结论');
@@ -526,8 +510,8 @@ const keywordBarWidth = (count: number) => {
   return count ? `${Math.max(2, (count / max) * 100)}%` : '0%';
 };
 
-/** 先挑轨道：各平台第 1 名在前、第 2 名次之轮转；名次徽标是组内名次，不是跨平台排名 */
-const topRailItems = computed<any[]>(() => {
+/** 先挑网格：各平台第 1 名在前、第 2 名次之轮转，换行排布全量可见；名次徽标是组内名次，不是跨平台排名 */
+const topItems = computed<any[]>(() => {
   const groups = new Map<string, any[]>();
   for (const item of data.value?.top_items ?? []) {
     if (!groups.has(item.platform)) groups.set(item.platform, []);
@@ -548,25 +532,10 @@ const topPreviewOpen = ref(false);
 const topPreviewIndex = ref(0);
 const topPreviewItems = ref<any[]>([]);
 const openTopPreview = (idx: number) => {
-  topPreviewItems.value = topRailItems.value.map((it) => ({ ...it, __preview_kind: 'source' }));
+  topPreviewItems.value = topItems.value.map((it) => ({ ...it, __preview_kind: 'source' }));
   topPreviewIndex.value = Math.min(Math.max(idx, 0), Math.max(topPreviewItems.value.length - 1, 0));
   topPreviewOpen.value = true;
 };
-const syncTopRail = () => {
-  const el = topRailRef.value;
-  if (!el) { topRailOverflow.value = false; topRailCanPrev.value = false; topRailCanNext.value = false; return; }
-  topRailOverflow.value = el.scrollWidth > el.clientWidth + 4;
-  topRailCanPrev.value = el.scrollLeft > 4;
-  topRailCanNext.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
-};
-const scrollTopRail = (dir: number) => {
-  const el = topRailRef.value;
-  if (!el) return;
-  // 一次翻一整排：宽屏 3 张、中屏 2 张，与响应式卡宽一致
-  el.scrollBy({ left: dir * el.clientWidth, behavior: 'smooth' });
-};
-watch(topRailItems, async () => { await nextTick(); syncTopRail(); });
-
 /** 下钻协议：筛选参数经 URL query 交给选题页（platforms/keyword/kinds/forms/days/sort）；无平台不传 platforms，不让选题页归一出「其他」 */
 const drill = (d: any = {}) => {
   const query: Record<string, string> = {};
@@ -721,10 +690,8 @@ const scrollToHash = () => {
   void nextTick(tick);
 };
 watch(() => route.hash, scrollToHash);
-onBeforeUnmount(() => window.removeEventListener('resize', syncTopRail));
 onMounted(() => {
   scrollToHash();
-  window.addEventListener('resize', syncTopRail);
   try { lastBatch.value = JSON.parse(localStorage.getItem('metadream:last-collect-batch') ?? 'null'); } catch { lastBatch.value = null; }
   void load();
   void loadHotWords();

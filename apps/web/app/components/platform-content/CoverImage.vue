@@ -4,10 +4,10 @@
     有图居中不丢主体：与框比例接近时 object-cover 铺满；
     比例差大（如公众号 2.35:1 横图进 3:4 竖框）时同图模糊垫底 +
     前景 object-contain 完整居中。无图底图按平台配置（cover-fallback.ts，
-    默认小红书红底 logo），同样 contain 完整居中 + 同图模糊垫底，不裁字；
+    600×800 竖向底图），大卡 contain 完整居中 + 同图模糊垫底，不裁字；
     没配底图的平台走中性占位：中性面随亮暗主题 + 细平台色条 + 小号首字。
-    compact（横版卡小缩略图）：无图底图不整片铺满，以接近封面列宽的
-    大号底图居中于中性底（太小看不清平台字样）；真实横图模糊垫底
+    compact（横版卡封面列）：竖向底图整列撑满（object-cover 通高通宽，
+    标识居中留安全边距、轻裁两侧不切字）；真实横图模糊垫底
     弱化，竖图轻裁时焦点偏上不切头。
     失败文案「封面未取到」，不冒充原作失效。
   -->
@@ -38,19 +38,18 @@
         @error="onError"
       />
     </template>
-    <!-- 平台无图底图 compact：中性底 + 细平台色条 + 大号底图居中（约占封面列宽 88%，平台字样可读），不整片饱和色块 -->
-    <div v-else-if="compact && fallbackUrl && !fallbackFailed" class="absolute inset-0 grid place-items-center bg-subtle" aria-hidden="true" data-cover-fallback-compact>
-      <span class="absolute inset-x-0 top-0 h-[3px]" :style="{ background: platformColor }" />
-      <img
-        :src="fallbackUrl"
-        alt=""
-        class="w-[88%] max-w-[104px] rounded-md object-contain shadow-sm ring-1 ring-black/10" data-cover-fallback-size="large"
-        loading="lazy"
-        decoding="async"
-        data-cover-fallback
-        @error="fallbackFailed = true"
-      />
-    </div>
+    <!-- 平台无图底图 compact：600×800 竖向底图整列撑满，不留中性边 -->
+    <img
+      v-else-if="compact && fallbackUrl && !fallbackFailed"
+      :src="fallbackUrl"
+      alt=""
+      aria-hidden="true"
+      class="absolute inset-0 h-full w-full object-cover object-center" data-cover-fallback-size="full" data-cover-fallback-compact
+      loading="lazy"
+      decoding="async"
+      data-cover-fallback
+      @error="fallbackFailed = true"
+    />
     <!-- 平台无图底图（大卡）：完整居中不裁主体，同图模糊垫底补齐竖框 -->
     <template v-else-if="fallbackUrl && !fallbackFailed">
       <img
@@ -103,7 +102,7 @@ const props = withDefaults(defineProps<{
   title?: string;
   platform?: string;
   ratio?: '3:4' | '4:5' | '16:9' | '2.35:1' | 'none';
-  /** 横版卡小缩略图：fallback 大号底图（约列宽 88%）中性底、垫底弱化、轻裁焦点偏上 */
+  /** 横版卡封面列：fallback 竖向底图整列撑满、垫底弱化、轻裁焦点偏上 */
   compact?: boolean;
   class?: string;
 }>(), { ratio: '3:4', compact: false });
