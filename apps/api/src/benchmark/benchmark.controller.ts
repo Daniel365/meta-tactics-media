@@ -3,6 +3,7 @@ import { SectorMapService } from './sector-map.service';
 import { AccountMonitorService } from './account-monitor.service';
 import { BenchmarkCandidatesService } from './benchmark-candidates.service';
 import { BenchmarkSnapshotService } from './benchmark-snapshot.service';
+import { BenchmarkIdentityService } from './benchmark-identity.service';
 
 /**
  * 对标账号（sources → 对标账号）。七点 P1 增：候选提取/确认/忽略、
@@ -15,6 +16,7 @@ export class BenchmarkController {
     private readonly monitors: AccountMonitorService,
     private readonly candidates: BenchmarkCandidatesService,
     private readonly snapshots: BenchmarkSnapshotService,
+    private readonly identities: BenchmarkIdentityService,
   ) {}
 
   @Get('sector-map/summary')
@@ -61,6 +63,36 @@ export class BenchmarkController {
 
   @Get('account-monitors/:mid/report')
   report(@Param('id') id: string, @Param('mid') mid: string) { return this.monitors.report(id, mid); }
+
+  /** P2 跨平台同人：疑似/已确认/已拒绝三组，人工确认才合并 */
+  @Get('identities')
+  identityList(@Param('id') id: string) { return this.identities.list(id); }
+
+  @Post('identities/confirm')
+  identityConfirm(@Param('id') id: string, @Body() body: any) {
+    return this.identities.confirm(id, String(body?.name_key ?? ''));
+  }
+
+  @Post('identities/reject')
+  identityReject(@Param('id') id: string, @Body() body: any) {
+    return this.identities.reject(id, String(body?.name_key ?? ''));
+  }
+
+  @Post('identities/reset')
+  identityReset(@Param('id') id: string, @Body() body: any) {
+    return this.identities.reset(id, String(body?.name_key ?? ''));
+  }
+
+  @Post('identities/:iid/split')
+  identitySplit(@Param('id') id: string, @Param('iid') iid: string, @Body() body: any) {
+    return this.identities.split(id, iid, body?.member_key ? String(body.member_key) : undefined);
+  }
+
+  /** P2 拆解进流水线/一稿多吃：后端重算角度、带来源标记建线 */
+  @Post('account-monitors/:mid/to-pipeline')
+  toPipeline(@Param('id') id: string, @Param('mid') mid: string, @Body() body: any) {
+    return this.monitors.toPipeline(id, mid, body ?? {});
+  }
 
   /** 快照埋点汇总（池子每日/指标天数），积累后才有真趋势 */
   @Get('snapshots')

@@ -41,6 +41,8 @@
       </form>
     </section>
 
+    <BenchmarkIdentitySection :bm="bm" />
+
     <!-- 骨架：账号壳请求期间 -->
     <AccountCardSkeleton v-if="showAccountsSkeleton.value" :count="4" />
 
@@ -79,6 +81,7 @@
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="rounded-full bg-secondary px-2 py-0.5 text-[10.5px] text-muted-foreground">{{ a.source_label }}</span>
+            <span v-if="a.identity_id" class="rounded-full bg-selected px-2 py-0.5 text-[10.5px] text-muted-foreground" :title="`已确认同人：${(a.identity_platforms ?? []).map(platformLabel).join(' / ')}`">同人已合并 · {{ (a.identity_platforms ?? []).map(platformLabel).join('/') }}</span>
             <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" :disabled="syncing.has(a.id) || a.sync_supported === false" :title="a.sync_note ?? ''" @click="sync(a)">
               {{ a.sync_supported === false ? '暂不支持同步' : syncing.has(a.id) ? '同步中…' : '同步新作' }}
             </Button>
@@ -149,7 +152,7 @@
           @click="bm.loadReport(a.id)"
         >{{ reportLoading[a.id] ? '加载中…' : reportById[a.id] ? '收起对标报告与本轮增量' : '查看对标报告与本轮增量' }}</button>
 
-        <BenchmarkReportPanel v-if="reportById[a.id] || reportLoading[a.id]" :report="reportById[a.id] ?? null" :loading="!!reportLoading[a.id]" />
+        <BenchmarkReportPanel v-if="reportById[a.id] || reportLoading[a.id]" :report="reportById[a.id] ?? null" :loading="!!reportLoading[a.id]" :bm="bm" />
 
         <p class="text-[10.5px] text-muted-foreground">
           已匹配 {{ a.synced_count }} 条已采集作品 · 可直接提取口播或查看对标报告

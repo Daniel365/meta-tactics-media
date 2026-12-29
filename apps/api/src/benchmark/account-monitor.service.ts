@@ -5,6 +5,9 @@ import { VideoIntelService } from '../video-intel/video-intel.service';
 import { SectorMapService } from './sector-map.service';
 import { ConfigService } from '../system/config.service';
 import { parseProfileInput } from './benchmark-profile';
+import { BenchmarkSnapshotService } from './benchmark-snapshot.service';
+import { BenchmarkIdentityService } from './benchmark-identity.service';
+import { PipelineService } from '../pipeline/pipeline.service';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
@@ -27,6 +30,9 @@ export class AccountMonitorService {
     private readonly vi: VideoIntelService,
     private readonly sector: SectorMapService,
     @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly snapshots?: BenchmarkSnapshotService,
+    @Optional() private readonly identities?: BenchmarkIdentityService,
+    @Optional() private readonly pipeline?: PipelineService,
   ) {}
 
   invalidate(ws?: string) {
@@ -112,6 +118,7 @@ export class AccountMonitorService {
         syncing: !!a.last_sync_job_id,
         sync_supported: sync.supported, sync_note: sync.note,
         source_label: this.sourceLabel(a),
+        ...(this.identities?.identityOf(ws, a.id, a.name) ?? { identity_id: null, identity_name: null, identity_platforms: [] }),
         identity_verified: !!key && ((a.url ?? '').includes('/user/') || /^[0-9a-f]{24,64}$/i.test(key)),
       };
     });
@@ -248,12 +255,20 @@ export class AccountMonitorService {
       buckets[h < 6 ? '凌晨 0-6' : h < 12 ? '上午 6-12' : h < 18 ? '下午 12-18' : '晚上 18-24'] += 1;
     }
     const topWorks = all.slice(0, 3);
+    const handoffs = this.db.all(
+      'SELECT angle_index, target, thread_id FROM benchmark_report_handoffs WHERE workspace_id=? AND account_id=?',
+      ws, a.id,
+    ) as any[];
     const reusableAngles = topWorks.map((w, i) => ({
+      angle_index: i,
       angle: i === 0
         ? `复刻最高赞选题的切口：「${String(w.title ?? '').slice(0, 28)}」，换成你赛道的真实案例重做一遍`
         : `沿用其高频选题词${topicTerms[0] ? `「${topicTerms[0].term}」` : ''}做第 ${i + 1} 个变体：${String(w.title ?? '').slice(0, 24)}`,
       evidence: `原作 ${w.likes} 赞${w.hashtags?.length ? ` · 标签 ${w.hashtags.slice(0, 3).join('、')}` : ''}`,
       source_url: w.url,
+      source_title: w.title,
+      handoff_thread_id: handoffs.find((h) => h.angle_index === i && h.target === 'writing')?.thread_id ?? null,
+      repurpose_thread_id: handoffs.find((h) => h.angle_index === i && h.target === 'repurpose')?.thread_id ?? null,
     }));
     return {
       monitor_id: a.id, name: a.name, platform: this.platformOf(a), as_of: now(),
@@ -272,6 +287,7 @@ export class AccountMonitorService {
       topic_terms: topicTerms,
       time_buckets: Object.entries(buckets).map(([label, count]) => ({ label, count })),
       reusable_angles: reusableAngles,
+      snapshot_trend: this.snapshots?.accountTrend(ws, a.id) ?? null,
       playbook: topWorks.map((w) => ({
         source_work: { title: w.title, url: w.url, likes: w.likes },
         formula: `以原作标题切口开场（${w.likes} 赞${w.hashtags?.length ? `，标签 ${w.hashtags.slice(0, 3).join('、')}` : ''}）→ 给可照做的步骤 → 用真实结果收尾`,
@@ -418,6 +434,78 @@ export class AccountMonitorService {
       }
     }
     return { workspace_id: ws, enabled: true, started, unsupported, not_due: notDue, total: accounts.length };
+  }
+
+  /**
+   * P2 拆解进流水线：角度由后端按 angle_index 重算报告取，不信前端传的文案；
+   * 新建流水线带 source_origin=benchmark_report 来源标记，成稿草稿预填角度与证据。
+   * 同一账号同一角度同一入口复用已建流水线（防连点建一堆），线程已删/归档则重建。
+   */
+  toPipeline(ws: string, mid: string, body: any) {
+    const a = this.account(ws, mid);
+    const target = String(body?.target ?? 'writing') === 'repurpose' ? 'repurpose' : 'writing';
+    const angleIndex = Number(body?.angle_index);
+    if (!Number.isInteger(angleIndex) || angleIndex < 0) throw new BadRequestException('角度序号无效，请刷新报告');
+    const report = this.report(ws, mid);
+    const angle = report.reusable_angles[angleIndex];
+    if (!angle) throw new BadRequestException('该角度已不存在（原作样本变化），请刷新报告再选');
+    if (!this.pipeline) throw new BadRequestException('流水线服务未就绪');
+
+    const existing = this.db.get(
+      'SELECT thread_id FROM benchmark_report_handoffs WHERE workspace_id=? AND account_id=? AND angle_index=? AND target=?',
+      ws, a.id, angleIndex, target,
+    ) as any;
+    if (existing?.thread_id) {
+      const thread = this.db.get(
+        "SELECT id FROM content_threads WHERE id=? AND workspace_id=? AND (deleted_at='' OR deleted_at IS NULL)",
+        existing.thread_id, ws,
+      );
+      if (thread) {
+        return {
+          ok: true, reused: true, thread_id: existing.thread_id, target,
+          source_origin: 'benchmark_report',
+          href: target === 'repurpose'
+            ? `/repurpose?content=${existing.thread_id}&from=pipeline&origin=benchmark_report`
+            : `/writing?content=${existing.thread_id}&mode=original&from=benchmark_report`,
+        };
+      }
+      this.db.run('DELETE FROM benchmark_report_handoffs WHERE workspace_id=? AND account_id=? AND angle_index=? AND target=?',
+        ws, a.id, angleIndex, target);
+    }
+
+    const platformLabel = ({ douyin: '抖音', xiaohongshu: '小红书', wechat: '公众号' } as Record<string, string>)[this.platformOf(a)] ?? this.platformOf(a);
+    const title = String(angle.source_title ?? angle.angle).slice(0, 60) || `对标拆解：${a.name}`;
+    const brief = [
+      `来源：对标拆解报告（${platformLabel} · ${a.name}），人工确认后带入流水线。`,
+      `可复用角度：${angle.angle}`,
+      `证据：${angle.evidence}`,
+      angle.source_url ? `原作链接：${angle.source_url}` : '',
+      '要求：借切口与结构，不照搬原文；换成自己赛道的真实案例与数据。',
+    ].filter(Boolean).join('\n');
+    const created = this.pipeline.createFromHandoff(ws, {
+      title,
+      source_origin: 'benchmark_report',
+      draft: {
+        mode: 'original', topic: title, draftText: brief, extra: brief,
+      },
+    });
+    this.db.run(
+      `INSERT INTO benchmark_report_handoffs
+         (id,workspace_id,account_id,angle_index,angle,evidence,source_url,target,thread_id,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      uid(), ws, a.id, angleIndex, angle.angle, angle.evidence, angle.source_url ?? '', target, created.threadId, now(),
+    );
+    this.invalidate(ws);
+    return {
+      ok: true, reused: false, thread_id: created.threadId, target,
+      source_origin: 'benchmark_report', title,
+      href: target === 'repurpose'
+        ? `/repurpose?content=${created.threadId}&from=pipeline&origin=benchmark_report`
+        : `/writing?content=${created.threadId}&mode=original&from=benchmark_report`,
+      note: target === 'repurpose'
+        ? '已建流水线并带入一稿多吃入口；母稿定稿后即可生成各平台版本。'
+        : '已用这个角度新建流水线，成稿页已预填角度与证据。',
+    };
   }
 
   follow(ws: string, body: any) {

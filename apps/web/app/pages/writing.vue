@@ -1141,6 +1141,8 @@ const loadRouteSource = async () => {
       } else if (!draftRestored.value) {
         topic.value = String(full?.title ?? '').trim();
         sourceHint.value = '新流水线已创建，从选题开始写稿。';
+      } else if (String(route.query.from ?? '') === 'benchmark_report') {
+        sourceHint.value = '已从对标拆解报告带入角度与证据（来源标记：对标拆解），补充要求里可改，借切口不照搬原文。';
       } else {
         sourceHint.value = '已恢复上次未写完的草稿，继续编辑即可。';
       }

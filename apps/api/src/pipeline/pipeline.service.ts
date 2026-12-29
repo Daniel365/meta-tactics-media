@@ -320,6 +320,28 @@ export class PipelineService {
     return { ok: true, threadId: t.id, title: after?.title ?? title };
   }
 
+  /**
+   * 带来源标记新建流水线（七点 P2 对标拆解进流水线）：标题/来源由后端调用方算好，
+   * source_origin 白名单校验，不信前端自报来源；草稿预填走既有 putDraft 白名单。
+   */
+  createFromHandoff(
+    workspaceId: string,
+    dto: { title: string; source_origin: string; source_id?: string; draft?: Record<string, any> },
+  ): { ok: true; threadId: string; title: string; source_origin: string } {
+    const ALLOWED_ORIGINS = new Set(['benchmark_report', 'source', 'manual']);
+    const origin = ALLOWED_ORIGINS.has(String(dto?.source_origin ?? '')) ? String(dto.source_origin) : 'manual';
+    const title = String(dto?.title ?? '').trim().slice(0, 160) || '未命名选题';
+    const threadId = this.content.createBlankThread(workspaceId, title);
+    this.content.patchThread(threadId, workspaceId, {
+      source_id: String(dto?.source_id ?? ''),
+      source_origin: origin,
+      title,
+    });
+    this.setFocus(workspaceId, threadId);
+    if (dto?.draft) this.putDraft(workspaceId, threadId, { draft: dto.draft, updatedAt: new Date().toISOString() });
+    return { ok: true, threadId, title, source_origin: origin };
+  }
+
   /** 新建一条空流水线并设为主推：停在「选题」段，供 /today「新建流水线」入口调用。 */
   create(workspaceId: string, title = ''): { ok: true; threadId: string } {
     const threadId = this.content.createBlankThread(workspaceId, String(title ?? '').trim());

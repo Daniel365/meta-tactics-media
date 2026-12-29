@@ -890,6 +890,37 @@ CREATE TABLE IF NOT EXISTS source_metric_snapshots (
 );
 CREATE INDEX IF NOT EXISTS idx_source_metric_snapshots_ws ON source_metric_snapshots(workspace_id, day);
 
+-- 七点 P2 跨平台同人：同名只作疑似提示，人工确认才合并；拒绝/拆分后不再反复提示（可恢复提示）
+CREATE TABLE IF NOT EXISTS benchmark_identity_links (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  name_key TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'confirmed',
+  members_json TEXT NOT NULL DEFAULT '[]',
+  excluded_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(workspace_id, name_key)
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_identity_ws ON benchmark_identity_links(workspace_id, status);
+
+-- 七点 P2 拆解进流水线留痕：同一账号同一角度同一入口复用已建流水线，来源可回查
+CREATE TABLE IF NOT EXISTS benchmark_report_handoffs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  angle_index INTEGER NOT NULL,
+  angle TEXT NOT NULL,
+  evidence TEXT,
+  source_url TEXT,
+  target TEXT NOT NULL DEFAULT 'writing',
+  thread_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(workspace_id, account_id, angle_index, target)
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_handoffs_ws ON benchmark_report_handoffs(workspace_id, account_id);
+
 CREATE TABLE IF NOT EXISTS video_intel_jobs (
   id TEXT PRIMARY KEY,
   workspace_id TEXT,

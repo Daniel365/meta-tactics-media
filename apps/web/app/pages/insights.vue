@@ -298,6 +298,9 @@
         <p v-else class="py-6 text-center text-[12px] text-muted-foreground">还没有采集批次记录，点上方「按规则采集一批」后这里显示近几批趋势与过滤明细。</p>
       </section>
 
+      <!-- P2 快照趋势：自己池子每日真实计数，有几天画几天，样本不足明示不合成 -->
+      <SnapshotTrendSection :snap="snapshots" :loading="snapshotsLoading" />
+
       <!-- 图10 赛道升温：赛道三图唯一渲染处（§5），01 发现页只找人；下钻带赛道参数 -->
       <section id="sector-heating" class="grid scroll-mt-28 content-start gap-2" aria-label="赛道升温">
         <header class="flex flex-wrap items-start justify-between gap-2">
@@ -356,6 +359,7 @@ import TrendChangeSection from '~/components/sources/TrendChangeSection.vue';
 import Accordion from '~/components/ui/Accordion.vue';
 import IconButton from '~/components/ui/IconButton.vue';
 import SectorCharts from '~/components/sources/SectorCharts.vue';
+import SnapshotTrendSection from '~/components/sources/SnapshotTrendSection.vue';
 import { useBenchmark } from '~/composables/useBenchmark';
 import { fmtStat } from '~/components/platform-content/types';
 import { SOURCE_PLATFORMS } from '~/composables/useSourcesFilter';
@@ -387,7 +391,7 @@ const topRailRef = ref<HTMLElement | null>(null);
 const topRailOverflow = ref(false);
 const topRailCanPrev = ref(false);
 const topRailCanNext = ref(false);
-const { summary, summaryLoading, summaryError, loadSummary, candidates, loadCandidates } = useBenchmark();
+const { summary, summaryLoading, summaryError, loadSummary, candidates, loadCandidates, snapshots, snapshotsLoading, loadSnapshots } = useBenchmark();
 
 const conclusionLabel = (kind: string) => ({ opportunity: '机会', keyword: '关键词成效', health: '数据健康' }[kind] ?? '结论');
 const missingLabel = (f: string) => ({ body: '正文', cover: '封面', images: '图片数组', video: '视频直链', author_avatar: '作者头像', form_probe: '形态待探' }[f] ?? f);
@@ -678,7 +682,7 @@ const runsSpec = computed<Record<string, any> | null>(() => {
   };
 });
 
-watch(() => workspace.value?.id, (id, prev) => { if (id && id !== prev) { void load(); void loadHotWords(); void loadSummary(); void loadCandidates(); } });
+watch(() => workspace.value?.id, (id, prev) => { if (id && id !== prev) { void load(); void loadHotWords(); void loadSummary(); void loadCandidates(); void loadSnapshots(); } });
 /** 锚点直达（#trend-change / #sector-heating）：区块随异步数据渲染，重试定位到出现为止 */
 const scrollToHash = () => {
   const id = route.hash.replace(/^#/, '');
@@ -701,5 +705,6 @@ onMounted(() => {
   void loadHotWords();
   void loadSummary();
   void loadCandidates();
+  void loadSnapshots();
 });
 </script>

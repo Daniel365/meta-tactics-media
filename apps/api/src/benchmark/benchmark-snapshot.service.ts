@@ -1,13 +1,53 @@
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
-import { medianOf } from './benchmark-candidates.service';
+// 中位数本地实现：避免 snapshot -> candidates -> account-monitor -> snapshot 循环导入
+const medianOf = (nums: number[]): number | null => {
+  if (!nums.length) return null;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const m = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[m] : Math.round((sorted[m - 1] + sorted[m]) / 2);
+};
 
 const now = () => new Date().toISOString();
 /** 本地日（Asia/Shanghai 业务日近似：用本地时区日期） */
 export const dayOf = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const idOf = (...parts: string[]) => createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 32);
+
+export interface TrendPoint { day: string; [k: string]: any }
+
+/**
+ * P2 真趋势组装（纯函数）：有几天画几天。
+ * - 只按真实快照日排序，不补缺日、不插值、不合成点；
+ * - 少于 2 天 trend_ready=false、delta=null，页面明示样本不足；
+ * - gap_days 只报缺口天数，让读者知道线中间断过。
+ */
+export function buildTrend<T extends TrendPoint>(points: T[], valueKey: string) {
+  const sorted = [...points].sort((a, b) => a.day.localeCompare(b.day));
+  const days = sorted.map((p) => p.day);
+  let gapDays = 0;
+  if (days.length >= 2) {
+    const span = Math.round((Date.parse(days[days.length - 1]) - Date.parse(days[0])) / 864e5) + 1;
+    gapDays = Math.max(0, span - new Set(days).size);
+  }
+  const first = sorted[0]?.[valueKey];
+  const latest = sorted[sorted.length - 1]?.[valueKey];
+  const delta = sorted.length >= 2 && typeof first === 'number' && typeof latest === 'number'
+    ? latest - first : null;
+  return {
+    points: sorted,
+    sample_days: sorted.length,
+    trend_ready: sorted.length >= 2,
+    first_day: days[0] ?? null,
+    latest_day: days[days.length - 1] ?? null,
+    gap_days: gapDays,
+    delta,
+    note: sorted.length >= 2
+      ? `已积累 ${sorted.length} 天真实快照${gapDays ? `（中间缺 ${gapDays} 天，线只连真实点、不补造）` : ''}，变化为首末两日真实计数差。`
+      : `快照只积累了 ${sorted.length} 天，样本不足以画趋势线；每天自动埋点，积累到 2 天以上才显示变化，不合成假线。`,
+  };
+}
 
 /**
  * 七点 P1 快照埋点：只记自己池子与已知样本，不造趋势。
@@ -98,26 +138,65 @@ export class BenchmarkSnapshotService {
   }
 
   summary(ws: string) {
-    const pool = this.db.all(
-      'SELECT day,total,by_platform_json,by_keyword_json,low_fans_count,taken_at FROM pool_daily_snapshots WHERE workspace_id=? ORDER BY day DESC LIMIT 30',
+    const pool = (this.db.all(
+      'SELECT day,total,by_platform_json,by_keyword_json,low_fans_count,taken_at FROM pool_daily_snapshots WHERE workspace_id=? ORDER BY day DESC LIMIT 90',
       ws,
-    ) as any[];
+    ) as any[]).reverse();
     const metricDays = this.db.get(
       'SELECT COUNT(DISTINCT day) n FROM source_metric_snapshots WHERE workspace_id=?', ws,
     ) as any;
+    const poolPoints = pool.map((r) => ({
+      day: r.day, total: r.total, low_fans_count: r.low_fans_count,
+      by_platform: JSON.parse(r.by_platform_json || '{}'),
+      by_keyword: JSON.parse(r.by_keyword_json || '{}'),
+      taken_at: r.taken_at,
+    }));
+    const trend = buildTrend(poolPoints, 'total');
+    const latest = poolPoints[poolPoints.length - 1] ?? null;
+    // 素材指标按日聚合：只统计取到值的素材，覆盖数明示，NULL 不当 0 拉低中位
+    const metricRows = this.db.all(
+      'SELECT day, likes FROM source_metric_snapshots WHERE workspace_id=? ORDER BY day ASC', ws,
+    ) as any[];
+    const byDay = new Map<string, { total: number; likes: number[] }>();
+    for (const r of metricRows) {
+      const g = byDay.get(r.day) ?? byDay.set(r.day, { total: 0, likes: [] }).get(r.day)!;
+      g.total += 1;
+      if (r.likes !== null && r.likes !== undefined) g.likes.push(Number(r.likes));
+    }
+    const metricPoints = [...byDay.entries()].map(([day, g]) => ({
+      day, source_count: g.total, likes_coverage: g.likes.length,
+      median_likes: medianOf(g.likes),
+    }));
+    const metricTrend = buildTrend(metricPoints, 'median_likes');
     return {
       pool_days: pool.length,
       metric_days: metricDays?.n ?? 0,
-      latest: pool[0] ? {
-        day: pool[0].day, total: pool[0].total,
-        by_platform: JSON.parse(pool[0].by_platform_json || '{}'),
-        by_keyword: JSON.parse(pool[0].by_keyword_json || '{}'),
-        low_fans_count: pool[0].low_fans_count, taken_at: pool[0].taken_at,
-      } : null,
-      history: pool.map((r) => ({ day: r.day, total: r.total, low_fans_count: r.low_fans_count })).reverse(),
-      note: pool.length >= 2
-        ? '快照为自己池子每日真实计数，可看总量变化；指标涨跌需同一素材多日快照，不用发布时间冒充。'
-        : '快照埋点已开始：积累多日后才有真趋势，现在不画假趋势线。',
+      latest,
+      history: poolPoints.map((r) => ({ day: r.day, total: r.total, low_fans_count: r.low_fans_count })),
+      trend,
+      metric_trend: metricTrend,
+      note: trend.note,
     };
   }
+
+  /** 单个对标账号快照趋势：粉丝/作品数/中位赞，有几天给几天，缺失保持 null */
+  accountTrend(ws: string, accountId: string) {
+    const rows = (this.db.all(
+      `SELECT day, follower_count, work_count, median_likes, best_likes, taken_at
+         FROM benchmark_account_snapshots WHERE workspace_id=? AND account_id=? ORDER BY day DESC LIMIT 90`,
+      ws, accountId,
+    ) as any[]).reverse();
+    const points = rows.map((r) => ({
+      day: r.day, follower_count: r.follower_count, work_count: r.work_count,
+      median_likes: r.median_likes, best_likes: r.best_likes, taken_at: r.taken_at,
+    }));
+    return {
+      ...buildTrend(points, 'median_likes'),
+      follower_delta: points.length >= 2
+        && typeof points[0].follower_count === 'number'
+        && typeof points[points.length - 1].follower_count === 'number'
+        ? points[points.length - 1].follower_count - points[0].follower_count : null,
+    };
+  }
+
 }

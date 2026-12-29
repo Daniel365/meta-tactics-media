@@ -74,6 +74,7 @@ export interface MonitorAccount {
   last_error?: string | null; syncing?: boolean; source?: string; status?: string;
   sync_supported?: boolean; sync_note?: string;
   source_label: string; identity_verified: boolean;
+  identity_id?: string | null; identity_name?: string | null; identity_platforms?: string[];
 }
 
 export interface BenchmarkCandidate {
@@ -108,7 +109,41 @@ export interface MonitorReport {
   work_count?: number; median_likes?: number;
   topic_terms?: Array<{ term: string; count: number }>;
   time_buckets?: Array<{ label: string; count: number }>;
-  reusable_angles?: Array<{ angle: string; evidence: string; source_url: string }>;
+  reusable_angles?: Array<{ angle_index: number; angle: string; evidence: string; source_url: string; source_title?: string; handoff_thread_id?: string | null; repurpose_thread_id?: string | null }>;
+  snapshot_trend?: AccountSnapshotTrend | null;
+}
+
+export interface SnapshotTrendPoint {
+  day: string; total?: number; low_fans_count?: number;
+  by_platform?: Record<string, number>; by_keyword?: Record<string, number>;
+  source_count?: number; likes_coverage?: number; median_likes?: number | null;
+}
+export interface SnapshotTrend {
+  points: SnapshotTrendPoint[]; sample_days: number; trend_ready: boolean;
+  first_day: string | null; latest_day: string | null; gap_days: number;
+  delta: number | null; note: string;
+}
+export interface AccountSnapshotTrend extends Omit<SnapshotTrend, 'points'> {
+  points: Array<{ day: string; follower_count: number | null; work_count: number; median_likes: number | null; best_likes: number | null }>;
+  follower_delta: number | null;
+}
+export interface SnapshotSummary {
+  pool_days: number; metric_days: number;
+  latest: SnapshotTrendPoint | null;
+  trend: SnapshotTrend; metric_trend: SnapshotTrend; note: string;
+}
+export interface IdentityMember {
+  kind: 'monitor' | 'candidate'; platform: string;
+  account_id: string | null; candidate_id: string | null;
+  author_id: string; name: string; follower_count: number | null;
+}
+export interface IdentityGroup {
+  id: string | null; name_key: string; display_name: string;
+  status: 'suspected' | 'confirmed' | 'rejected' | 'split';
+  platforms: string[]; members: IdentityMember[]; note: string;
+}
+export interface IdentityList {
+  suspected: IdentityGroup[]; confirmed: IdentityGroup[]; dismissed: IdentityGroup[]; note: string;
 }
 
 export const WORK_MODES = [
@@ -151,6 +186,10 @@ export function useBenchmark() {
   const worksMode = reactive<Record<string, string>>({});
   /** 02 报告 */
   const reportById = reactive<Record<string, MonitorReport | null>>({});
+  const snapshots = ref<SnapshotSummary | null>(null);
+  const snapshotsLoading = ref(false);
+  const identities = ref<IdentityList | null>(null);
+  const identitiesLoading = ref(false);
   const reportLoading = reactive<Record<string, boolean>>({});
 
   const wsId = async (): Promise<string> => {
@@ -359,15 +398,72 @@ export function useBenchmark() {
   const isFollowed = (c: SectorCreator) =>
     accounts.value.some((a) => (c.sec_uid && a.url?.includes(c.sec_uid)) || a.name === c.name);
 
+  /** P2 快照趋势：有几天画几天，样本不足后端明示不合成 */
+  const loadSnapshots = async () => {
+    if (snapshotsLoading.value) return;
+    snapshotsLoading.value = true;
+    try {
+      const id = await wsId();
+      if (!id) return;
+      snapshots.value = await api.get(`/workspaces/${id}/benchmark/snapshots`);
+    } catch { snapshots.value = null; }
+    finally { snapshotsLoading.value = false; }
+  };
+
+  /** P2 跨平台同人：疑似/已确认/已拒绝，人工确认才合并 */
+  const loadIdentities = async () => {
+    if (identitiesLoading.value) return;
+    identitiesLoading.value = true;
+    try {
+      const id = await wsId();
+      if (!id) return;
+      identities.value = await api.get(`/workspaces/${id}/benchmark/identities`);
+    } catch (e: any) { notify(e?.message ?? '同人分组加载失败'); }
+    finally { identitiesLoading.value = false; }
+  };
+
+  const identityAction = async (path: string, body: Record<string, any>, doneMsg: string) => {
+    const id = await wsId();
+    if (!id) return;
+    await api.post(`/workspaces/${id}/benchmark/${path}`, body);
+    notify(doneMsg);
+    await Promise.allSettled([loadIdentities(), loadAccounts()]);
+  };
+  const confirmIdentity = (g: IdentityGroup) =>
+    identityAction('identities/confirm', { name_key: g.name_key }, `已确认同人并合并标记：${g.display_name}`);
+  const rejectIdentity = (g: IdentityGroup) =>
+    identityAction('identities/reject', { name_key: g.name_key }, `已标记不是同人，不再提示：${g.display_name}`);
+  const resetIdentity = (g: IdentityGroup) =>
+    identityAction('identities/reset', { name_key: g.name_key }, `已恢复同人提示：${g.display_name}`);
+  const splitIdentity = (g: IdentityGroup, member?: IdentityMember) => {
+    if (!g.id) return Promise.resolve();
+    const member_key = member
+      ? `${member.kind}:${member.account_id ?? member.candidate_id ?? ''}`
+      : undefined;
+    return identityAction(`identities/${g.id}/split`, member_key ? { member_key } : {},
+      member ? `已拆出 ${member.name}（${member.platform}）` : `已解散合并：${g.display_name}`);
+  };
+
+  /** P2 拆解进流水线/一稿多吃：后端重算角度并带来源标记建线，前端只传序号 */
+  const toPipeline = async (mid: string, angle_index: number, target: 'writing' | 'repurpose') => {
+    const id = await wsId();
+    if (!id) return null;
+    const res: any = await api.post(`/workspaces/${id}/benchmark/account-monitors/${mid}/to-pipeline`, { angle_index, target });
+    notify(res?.reused ? '这条角度已建过流水线，直接打开' : (res?.note ?? '已新建流水线'));
+    return res as { thread_id: string; href: string; reused: boolean };
+  };
+
   return {
     summary, summaryLoading, summaryError, showSummarySkeleton,
     accounts, accountsLoading, accountsError, showAccountsSkeleton,
     creators, creatorsLoading, showCreatorsSkeleton, drill,
     worksById, worksLoading, worksMode, reportById, reportLoading,
     syncSettings, candidates, candidatesLoading, candidatesNote,
+    snapshots, snapshotsLoading, identities, identitiesLoading,
     loadSummary, loadAccounts, loadFirstScreen, loadCandidates, acceptCandidate, ignoreCandidate,
     loadCreators, clearDrill,
     loadWorks, toggleWorks, loadReport,
     addAccount, removeAccount, followCreator, isFollowed, syncAccount,
+    loadSnapshots, loadIdentities, confirmIdentity, rejectIdentity, resetIdentity, splitIdentity, toPipeline,
   };
 }
