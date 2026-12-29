@@ -6,10 +6,48 @@ test('形态判定：平台+媒体事实，不靠页面猜', () => {
   assert.equal(deriveForm({ platform: 'xiaohongshu', image_count: 6 }), 'card_note');
   assert.equal(deriveForm({ platform: 'xiaohongshu', has_video: true }), 'short_video');
   assert.equal(deriveForm({ platform: 'wechat', kind: 'work' }), 'rich_article');
-  assert.equal(deriveForm({ platform: 'douyin', image_count: 9 }), 'card_note');
+  // 图片数量永不作形态证据：抖音无信号按平台默认视频，明确图文 kind 才落图卡
+  assert.equal(deriveForm({ platform: 'douyin', image_count: 9 }), 'short_video');
+  assert.equal(deriveForm({ platform: 'douyin', kind: 'image', image_count: 9 }), 'card_note');
   assert.equal(deriveForm({ kind: 'hot' }), 'hotspot');
   assert.equal(deriveForm({ form: 'rich_article', platform: 'douyin' }), 'rich_article');
   assert.equal(kindOfForm('card_note'), 'image');
+});
+
+test('小红书视频笔记五例：直链 > 类型 > 时长 > 图文信号 > 平台默认', () => {
+  // ① kind=note + videoUrl → short_video
+  assert.equal(deriveForm({ platform: 'xiaohongshu', kind: 'note', video_url: 'https://v/x.mp4' }), 'short_video');
+  assert.equal(deriveForm({ platform: 'xiaohongshu', kind: 'note', form: 'card_note', has_video: true }), 'short_video');
+  // ② 有图 + duration>0 → short_video
+  assert.equal(deriveForm({ platform: 'xiaohongshu', kind: 'note', image_count: 3, duration_s: 42 }), 'short_video');
+  // ③ type=video 无直链 → short_video + missing video
+  assert.equal(deriveForm({ platform: 'xiaohongshu', kind: 'note', type: 'video' }), 'short_video');
+  const noUrl = completenessOf({
+    form: 'short_video', cover: toAssets(['https://x/c.jpg'])[0], video: null,
+    author_avatar_url: 'https://x/a.jpg',
+  });
+  assert.deepEqual(noUrl.missing, ['video']);
+  assert.notEqual(noUrl.level, 'full');
+  // ④ type=normal 多图 → card_note（明确图文类型可推翻时长）
+  assert.equal(deriveForm({ platform: 'xiaohongshu', kind: 'note', type: 'normal', image_count: 6 }), 'card_note');
+  assert.equal(deriveForm({ platform: 'xiaohongshu', kind: 'note', type: 'normal', duration_s: 42 }), 'card_note');
+  // ⑤ 无信号 → card_note
+  assert.equal(deriveForm({ platform: 'xiaohongshu', kind: 'note', image_count: 1 }), 'card_note');
+  assert.equal(deriveForm({ platform: 'xiaohongshu' }), 'card_note');
+});
+
+test('form_probe：形态未探明判非 full，探明后不再带', () => {
+  const probe = completenessOf({
+    form: 'card_note', body: '文案', images: toAssets(['https://x/1.jpg']),
+    author_avatar_url: 'https://x/a.jpg', form_probe: true,
+  });
+  assert.deepEqual(probe.missing, ['form_probe']);
+  assert.equal(probe.level, 'summary');
+  const confirmed = completenessOf({
+    form: 'card_note', body: '文案', images: toAssets(['https://x/1.jpg']),
+    author_avatar_url: 'https://x/a.jpg', form_probe: false,
+  });
+  assert.equal(confirmed.level, 'full');
 });
 
 test('完整度：缺什么明说，摘要级不冒充完整', () => {

@@ -155,7 +155,7 @@ export class SourcesService {
    * 不做「爆款判断」——那要平台级大盘样本，一条作品的数据算不出来。
    */
   private dataAnalysis(r: any, m: Record<string, number | null>, minLikes: number) {
-    const form = deriveForm({ form: r.form, kind: r.kind, platform: r.platform, duration_s: r.duration });
+    const form = deriveForm({ form: r.form, kind: r.kind, platform: r.platform, has_video: Boolean(r.video_url), video_url: strOrNull(r.video_url), duration_s: r.duration });
     const missing = Object.keys(SourcesService.METRIC_LABEL).filter((k) => {
       if ((m as any)[k] !== null) return false;
       if (k === 'plays') return form === 'short_video';
@@ -314,8 +314,14 @@ export class SourcesService {
     }
     const form = deriveForm({
       form: r.form, kind: r.kind, platform: r.platform,
-      has_video: Boolean(r.video_url), image_count: imageCount, duration_s: this.durationOf(r),
+      has_video: Boolean(r.video_url), video_url: strOrNull(r.video_url),
+      image_count: imageCount, duration_s: this.durationOf(r),
     });
+    // 形态未探明状态只存 completeness_json.missing=form_probe：仍未知就保留
+    // （判非 full 驱动 enrich 免费探一次），翻成视频/探明图文时由 merge 清除。
+    const storedMissing = parseJson<any>(r.completeness_json, null)?.missing;
+    const formProbe = form === 'card_note' && !strOrNull(r.video_url) && !this.durationOf(r)
+      && Array.isArray(storedMissing) && storedMissing.includes('form_probe');
     const body = opts.detail ? strOrNull(r.fulltext) : null;
     const storedBlocks = parseJson<any>(r.blocks_json, null);
     const blocks = opts.detail
@@ -325,6 +331,7 @@ export class SourcesService {
       form, body: opts.detail ? body : strOrNull(r.fulltext), digest: strOrNull(r.digest),
       cover, images: opts.detail ? imageRows : (imageCount ? [cover].filter(Boolean) as any[] : []),
       video: toAsset(r.video_url), author_avatar_url: strOrNull(r.author_avatar_url), blocks,
+      form_probe: formProbe,
     });
     // 卡片版 images 只给计数占位判断完整度，missing 里的 images 以真实计数为准
     if (!opts.detail && imageCount > 0) {
@@ -465,6 +472,13 @@ export class SourcesService {
     } catch (e) { this.logger.warn(`markDetail(${id}): ${(e as Error).message}`); }
   }
 
+  /** 形态已探明（视频或明确图文）后清 form_probe；refreshCompleteness 据此判 full */
+  private clearedProbeJson(r: any): string | null {
+    const stored = parseJson<any>(r.completeness_json, null);
+    if (!Array.isArray(stored?.missing) || !stored.missing.includes('form_probe')) return null;
+    return JSON.stringify({ ...stored, missing: stored.missing.filter((x: string) => x !== 'form_probe') });
+  }
+
   /** 免费直连解析结果合并（抖音/小红书分享页，含图片数组/头像/正文） */
   private mergeResolved(r: any, m: ResolvedMedia) {
     const patch: string[] = []; const args: any[] = [];
@@ -480,6 +494,20 @@ export class SourcesService {
     keepNum('likes', m.likes, r.likes); keepNum('comments', m.comments, r.comments);
     keepNum('collects', m.collects, r.collects); keepNum('shares', m.shares, r.shares);
     if (m.hashtags?.length && !String(r.topics_json ?? '').trim()) set('topics_json', JSON.stringify(m.hashtags));
+    // 形态翻转：补到直链/视频流/时长 → short_video 落库（不再被旧 card_note 吞）；
+    // 直连明确图文（xhs_ssr_image 且无视频事实）→ 确认 card_note。两者都清 form_probe，
+    // 之后 enrichDetail 的 refreshCompleteness 按新形态重算 completeness。
+    const videoEvidence = Boolean(m.video_url) || m.resolver === 'xhs_ssr'
+      || (Number(m.duration) > 0 && ['xiaohongshu', 'douyin'].includes(String(r.platform ?? '')));
+    if (videoEvidence && r.form !== 'rich_article') {
+      set('form', 'short_video'); set('kind', 'video');
+      const cleared = this.clearedProbeJson(r);
+      if (cleared) set('completeness_json', cleared);
+    } else if (m.resolver === 'xhs_ssr_image' && !String(r.video_url ?? '').trim() && !Number(r.duration)) {
+      set('form', 'card_note'); set('kind', 'image');
+      const cleared = this.clearedProbeJson(r);
+      if (cleared) set('completeness_json', cleared);
+    }
     if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, r.id);
     const images = toAssets(m.images ?? []);
     if (images.length && images.length > this.imagesOf(r.id).length) this.saveImages(images, r.id);
@@ -564,7 +592,7 @@ export class SourcesService {
     const detail = this.detailUnified(workspaceId, id);
     if (merged) {
       const missing = (detail.completeness?.missing ?? []).filter((m: string) => m !== 'author_avatar');
-      const labels: Record<string, string> = { images: '图片数组', video: '视频直链', body: '正文', cover: '封面' };
+      const labels: Record<string, string> = { images: '图片数组', video: '视频直链', body: '正文', cover: '封面', form_probe: '形态确认（图文/视频）' };
       if (missing.length) {
         // 合并成功但上游仍缺字段：明示+降级停手（RedFox 只给单封面实测），不假装完整
         note = `已合并可得字段；上游详情未提供${missing.map((m: string) => labels[m] ?? m).join('、')}，已暂停自动补采`;
@@ -721,12 +749,29 @@ export class SourcesService {
     if (v.author?.unique_id && !String(r.author_id ?? '').trim()) set('author_id', v.author.unique_id);
     if (v.author?.nickname && (!String(r.author ?? '').trim() || /用户$/.test(String(r.author)))) set('author', v.author.nickname);
     if (v.video_url && !String(r.video_url ?? '').trim()) set('video_url', v.video_url);
+    if (posOrNull(v.duration) && !Number(r.duration)) set('duration', posOrNull(v.duration));
     if (v.body && !isRealTranscript(String(r.fulltext ?? ''))) set('fulltext', v.body);
     if (v.digest && !String(r.digest ?? '').trim()) set('digest', v.digest);
-    // 形态不无证据翻转：详情说 short_video 却没给直链（小红书 RedFox 详情实测），
-    // 不把图文卡翻成缺视频的视频卡；有直链或原本就是视频才接受。
-    const formEvidence = v.form !== 'short_video' || Boolean(v.video_url) || r.form === 'short_video';
-    if (v.form && formEvidence) { set('form', v.form); set('kind', kindOfForm(v.form as ContentForm)); }
+    // 形态翻转（P0 反转旧保护）：有直链或上游类型=video 就翻 short_video 落库，
+    // 没直链只在 completeness 标 missing video，不降回图文；明确图文类型
+    // （normal/image）确认 card_note 并清 form_probe；无信号不降级已有视频形态。
+    const upstreamType = String(v.upstream_type ?? '').trim().toLowerCase();
+    const videoEvidence = Boolean(v.video_url) || upstreamType === 'video'
+      || v.form === 'short_video' || v.kind === 'video'
+      || (posOrNull(v.duration) != null && ['xiaohongshu', 'douyin'].includes(String(r.platform ?? '')))
+      || Boolean(String(r.video_url ?? '').trim());
+    if (videoEvidence && !isArticle) {
+      set('form', 'short_video'); set('kind', 'video');
+      const cleared = this.clearedProbeJson(r);
+      if (cleared) set('completeness_json', cleared);
+    } else if (upstreamType === 'normal' || upstreamType === 'image') {
+      set('form', 'card_note'); set('kind', 'image');
+      const cleared = this.clearedProbeJson(r);
+      if (cleared) set('completeness_json', cleared);
+    } else if (v.form && !(v.form === 'card_note'
+      && (r.form === 'short_video' || String(r.video_url ?? '').trim() || Number(r.duration) > 0))) {
+      set('form', v.form); set('kind', kindOfForm(v.form as ContentForm));
+    }
     if (v.hashtags?.length && !String(r.topics_json ?? '').trim()) set('topics_json', JSON.stringify(v.hashtags));
     if (patch.length) this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=?`, ...args, r.id);
     const images = toAssets(v.images);
@@ -1125,10 +1170,11 @@ export class SourcesService {
     const images = toAssets(body.images, 'parsed');
     const coverUrl = String(body.cover_url ?? body.cover?.url ?? images[0]?.url ?? '').trim();
     const form = deriveForm({
-      form: body.form, kind: body.kind, platform: body.platform,
+      form: body.form, kind: body.kind, platform: body.platform, type: body.type ?? body.upstream_type,
       has_video: Boolean(body.video_url ?? body.video?.url),
+      video_url: strOrNull(body.video_url ?? body.video?.url),
       image_count: images.length,
-      duration_s: posOrNull(body.duration),
+      duration_s: posOrNull(body.duration ?? body.duration_s),
     });
     const authorName = typeof body.author === 'object'
       ? String(body.author?.nickname ?? '')
@@ -2593,17 +2639,36 @@ export class SourcesService {
       const cover = v.cover_url ?? '';
       const aweme = v.aweme_id ?? '';
       const images = toAssets(v.images);
-      const form = deriveForm({
-        form: v.form, platform, has_video: Boolean(v.video_url),
-        image_count: images.length, duration_s: duration,
-      });
-      const completeness = completenessOf({
-        form, body: v.body ?? null, digest: v.digest ?? null,
-        cover: toAsset(cover), images, video: toAsset(v.video_url),
-        author_avatar_url: strOrNull(v.author?.avatar_url),
-        blocks: Array.isArray(v.blocks) ? v.blocks as any : null,
-      });
       const exists = this.db.get('SELECT * FROM sources WHERE workspace_id=? AND url=?', workspaceId, url) as any;
+      // 形态不降级：新条目无视频信号时，旧行已有直链/时长/视频形态不被图文默认覆盖；
+      // 只有上游明确 normal/image 类型才允许确认图文。
+      const upstreamType = String(v.upstream_type ?? '').trim().toLowerCase();
+      const mergedVideoUrl = strOrNull(v.video_url) ?? strOrNull(exists?.video_url);
+      const mergedDuration = duration ?? posOrNull(exists?.duration);
+      let form = deriveForm({
+        form: v.form, kind: v.kind, platform, type: upstreamType || null,
+        has_video: Boolean(mergedVideoUrl), video_url: mergedVideoUrl,
+        image_count: images.length, duration_s: mergedDuration,
+      });
+      if (form === 'card_note' && exists?.form === 'short_video'
+        && upstreamType !== 'normal' && upstreamType !== 'image') {
+        form = 'short_video';
+      }
+      // form_probe 只在新入库（gxai 未知形态）时标；已有行保留原探明状态，
+      // 不因重复采集把已确认图文重新打回待探。翻成视频/明确图文则清。
+      const storedMissing = parseJson<any>(exists?.completeness_json, null)?.missing;
+      const formProbe = form === 'card_note' && !mergedVideoUrl && !mergedDuration
+        && upstreamType !== 'normal' && upstreamType !== 'image' && upstreamType !== 'video'
+        && (exists
+          ? (Array.isArray(storedMissing) && storedMissing.includes('form_probe'))
+          : Boolean(v.form_probe));
+      const completeness = completenessOf({
+        form, body: v.body ?? strOrNull(exists?.fulltext), digest: v.digest ?? strOrNull(exists?.digest),
+        cover: toAsset(cover || exists?.cover_url), images, video: toAsset(mergedVideoUrl),
+        author_avatar_url: strOrNull(v.author?.avatar_url) ?? strOrNull(exists?.author_avatar_url),
+        blocks: Array.isArray(v.blocks) ? v.blocks as any : null,
+        form_probe: formProbe,
+      });
       if (exists) {
         const keep = (next: any, prev: any) => (next === null || next === undefined ? prev : next);
         this.db.run(
@@ -2634,8 +2699,9 @@ export class SourcesService {
         );
         if (images.length && images.length > this.imagesOf(exists.id).length) {
           this.saveImages(images, exists.id);
-          this.refreshCompleteness(exists.id);
         }
+        // 按合并后的行重算 form/kind/completeness（含 form_probe 保留/清除）
+        this.refreshCompleteness(exists.id);
         updated++;
         ids.push(String(exists.id));
         continue;

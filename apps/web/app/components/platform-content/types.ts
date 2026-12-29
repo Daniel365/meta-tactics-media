@@ -1,4 +1,4 @@
-import { normalizePlatform, platformLabel } from '~/constants/catalog';
+import { normalizePlatform, platformLabel } from '../../constants/catalog';
 
 /**
  * 平台内容组件（《平台内容组件封装大规划》§4）：同种行为一套组件。
@@ -118,22 +118,36 @@ export const toAsset = (raw: any): MediaAsset | null => {
   };
 };
 
-const ARTICLE_PLATFORMS = new Set(['wechat', 'wechat_mp', 'zhihu', 'juejin', 'baijiahao', 'toutiao']);
+const ARTICLE_PLATFORMS = new Set(['wechat', 'wechat_mp', 'gongzhonghao', 'zhihu', 'juejin', 'baijiahao', 'toutiao']);
+const VIDEO_PLATFORMS = new Set(['douyin', 'wechat_channels', 'shipinhao', 'bilibili', 'youtube', 'kuaishou', 'tiktok']);
+const DURATION_VIDEO_PLATFORMS = new Set(['xiaohongshu', ...VIDEO_PLATFORMS]);
 
-/** 形态判定（与后端 deriveForm 同口径）：显式 form 优先，旧行靠 kind+媒体事实回退 */
+/**
+ * 形态判定统一优先级（与后端 deriveForm 同口径）：
+ * 直链事实 > 上游类型信号(video) > 明确图文类型(normal/image，可推翻时长)
+ * > 时长>0（视频平台）> 明确图文信号(kind/form) > 平台默认。图片数量永不作证据。
+ */
 export function deriveForm(item: any): ContentForm {
-  const form = String(item?.form ?? item?.content?.form ?? '').trim();
-  if (form === 'card_note' || form === 'rich_article' || form === 'short_video' || form === 'hotspot') return form;
-  const kind = String(item?.kind ?? item?.type ?? '').trim().toLowerCase();
-  const platform = normalizePlatform(String(item?.platform ?? item?.source ?? 'other'));
-  if (kind === 'hot' || kind === 'hotspot') return 'hotspot';
-  if (kind === 'image' || kind === 'note' || kind === 'post') return 'card_note';
-  if (kind === 'article') return 'rich_article';
-  if (kind === 'video') return 'short_video';
-  if (ARTICLE_PLATFORMS.has(platform)) return 'rich_article';
-  if (item?.video?.url || item?.video_url) return 'short_video';
-  if (platform === 'xiaohongshu') return pos(item?.duration ?? item?.duration_s) && !item?.image_count ? 'short_video' : 'card_note';
-  if (['douyin', 'wechat_channels', 'shipinhao', 'bilibili', 'youtube', 'kuaishou'].includes(platform)) return 'short_video';
+  const c = item?.content && typeof item.content === 'object' ? item.content : {};
+  const form = String(item?.form ?? c.form ?? '').trim();
+  const kind = String(item?.kind ?? c.kind ?? '').trim().toLowerCase();
+  const pf = item?.platform_fields ?? c.platform_fields ?? {};
+  const rawType = String(item?.upstream_type ?? item?.type ?? c.upstream_type ?? c.type
+    ?? pf.type ?? pf.workType ?? pf.work_type ?? pf.note_type ?? '').trim().toLowerCase();
+  const type = rawType === '1' ? 'video' : rawType;
+  const platform = normalizePlatform(String(item?.platform ?? c.platform ?? item?.source ?? 'other'));
+  if (form === 'hotspot' || kind === 'hot' || kind === 'hotspot') return 'hotspot';
+  const isArticle = form === 'rich_article' || kind === 'article' || kind === 'rich_article'
+    || (ARTICLE_PLATFORMS.has(platform) && kind !== 'video' && type !== 'video');
+  if (isArticle) return 'rich_article';
+  const videoUrl = str(item?.video?.url ?? c.video?.url ?? item?.video_url ?? c.video_url);
+  if (videoUrl && /^https?:\/\//i.test(videoUrl)) return 'short_video';
+  if (type === 'video' || type === 'short_video' || form === 'short_video' || kind === 'video' || kind === 'short_video') return 'short_video';
+  if (type === 'normal' || type === 'image' || type === 'card_note') return 'card_note';
+  const duration = pos(item?.duration_s ?? c.duration_s ?? item?.duration ?? c.duration);
+  if (duration && DURATION_VIDEO_PLATFORMS.has(platform)) return 'short_video';
+  if (form === 'card_note' || kind === 'image' || kind === 'note' || kind === 'card_note' || kind === 'post' || type === 'note' || type === 'post') return 'card_note';
+  if (VIDEO_PLATFORMS.has(platform)) return 'short_video';
   return 'card_note';
 }
 
@@ -208,5 +222,5 @@ export function normalizeContent(item: any): PlatformContent {
 export const platformTextOf = (platform: string) => platformLabel(normalizePlatform(platform)) || '其他来源';
 
 export const MISSING_LABEL: Record<string, string> = {
-  images: '图片数组', body: '正文', cover: '封面', video: '视频直链', author_avatar: '作者头像',
+  images: '图片数组', body: '正文', cover: '封面', video: '视频直链', author_avatar: '作者头像', form_probe: '形态确认（图文/视频）',
 };

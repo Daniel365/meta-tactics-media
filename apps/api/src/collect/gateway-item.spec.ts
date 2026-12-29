@@ -51,6 +51,38 @@ test('公众号旧 play 是阅读量：搬 reads、plays 清零不混装', () =>
   assert.equal(v.stats.plays, 0);
 });
 
+test('小红书视频笔记：类型信号透传，gxai 无信号标 form_probe', () => {
+  const gxai = toVideoItem({
+    id: 'xg1', platform: 'xiaohongshu', kind: 'note', form: 'card_note', title: '未知形态',
+    cover: { url: 'https://x/c.jpg' }, images: [{ url: 'https://x/c.jpg' }], body: '文案',
+    author: { id: 'u1', nickname: '作者', avatar_url: 'https://x/a.jpg' },
+    platform_fields: { gxai_source: 'radar' },
+    completeness: { level: 'full', missing: [] },
+  }, 'keyword');
+  assert.equal(gxai.form, 'card_note');
+  assert.equal(gxai.form_probe, true);
+  assert.ok(gxai.completeness?.missing.includes('form_probe'));
+  assert.notEqual(gxai.completeness?.level, 'full');
+
+  const typedVideo = toVideoItem({
+    id: 'xv1', platform: 'xiaohongshu', kind: 'note', title: '视频无直链',
+    cover: { url: 'https://x/c.jpg' }, images: [{ url: 'https://x/c.jpg' }],
+    platform_fields: { workType: 'video' },
+  }, 'keyword');
+  assert.equal(typedVideo.form, 'short_video');
+  assert.equal(typedVideo.upstream_type, 'video');
+  assert.equal(typedVideo.form_probe, false);
+  assert.ok(typedVideo.completeness?.missing.includes('video'));
+
+  const normal = toVideoItem({
+    id: 'xn1', platform: 'xiaohongshu', kind: 'note', title: '图文',
+    images: [{ url: 'https://x/1.jpg' }, { url: 'https://x/2.jpg' }], body: '文案',
+    platform_fields: { gxai_source: 'radar', type: 'normal' },
+  }, 'keyword');
+  assert.equal(normal.form, 'card_note');
+  assert.equal(normal.form_probe, false);
+});
+
 test('旧字段回退：media 图片数组与 read_count 仍能读', () => {
   const v = toVideoItem({
     id: 'w1', platform: 'wechat', title: '公众号', read_count: 9000,

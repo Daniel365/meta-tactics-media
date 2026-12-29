@@ -85,16 +85,35 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
     ?? (strOrNull(c.video_url) ? toAsset(c.video_url) : null);
   const body = strOrNull(c.body) ?? strOrNull(c.content) ?? strOrNull(c.text);
   const digest = strOrNull(c.digest) ?? strOrNull(c.summary) ?? strOrNull(c.description);
+  // 上游类型信号：platform_fields 原样保留 workType/type（RedFox/gxai/直连都在这里）
+  const pf: Record<string, any> = (c.platform_fields && typeof c.platform_fields === 'object') ? c.platform_fields : {};
+  const rawType = String(pf.type ?? pf.workType ?? pf.work_type ?? pf.note_type ?? c.type ?? '').trim().toLowerCase();
+  const upstreamType = rawType === '1' ? 'video' : (rawType || null);
   const form = deriveForm({
-    form: c.form, kind: c.kind, platform,
-    has_video: Boolean(videoAsset), image_count: images.length, duration_s: duration,
+    form: c.form, kind: c.kind, platform, type: upstreamType,
+    has_video: Boolean(videoAsset), video_url: videoAsset?.url ?? null,
+    image_count: images.length, duration_s: duration,
   });
+  // 形态未探明：只认 gxai 来源/上游已标 form_probe，且无直链无时长无明确类型；
+  // RedFox/直连给了明确类型的不标，避免无谓补采打上游。
+  const formProbe = platform === 'xiaohongshu' && form === 'card_note'
+    && !videoAsset && !duration
+    && upstreamType !== 'normal' && upstreamType !== 'image' && upstreamType !== 'video'
+    && (pf.gxai_source != null
+      || (Array.isArray(c.completeness?.missing) && c.completeness.missing.includes('form_probe')));
   const authorAvatar = strOrNull(author.avatar_url) ?? strOrNull(author.avatar);
   const completeness = c.completeness?.level
-    ? { level: String(c.completeness.level), missing: Array.isArray(c.completeness.missing) ? c.completeness.missing.map(String) : [] }
+    ? {
+        level: formProbe && c.completeness.level === 'full' ? 'summary' : String(c.completeness.level),
+        missing: [
+          ...(Array.isArray(c.completeness.missing) ? c.completeness.missing.map(String) : []),
+          ...(formProbe && !(c.completeness.missing ?? []).includes('form_probe') ? ['form_probe'] : []),
+        ],
+      }
     : completenessOf({
         form, body, digest, cover: coverAsset, images, video: videoAsset,
         author_avatar_url: authorAvatar, blocks: Array.isArray(c.blocks) ? c.blocks : null,
+        form_probe: formProbe,
       });
 
   // 指标口径收口：文章形态旧 play 装的是阅读量（网关 v4 缓存/旧通道），
@@ -144,6 +163,9 @@ export function toVideoItem(c: any, source: VideoSource, extra: Partial<VideoIte
     fetched_at: String(c.fetched_at ?? new Date().toISOString()),
     unavailable_reason: unavailableReasonOf(c.title, (c.platform_fields ?? {}) as Record<string, any>, c),
     form,
+    kind: strOrNull(c.kind),
+    upstream_type: upstreamType,
+    form_probe: formProbe,
     cover: coverAsset,
     images,
     video: videoAsset,

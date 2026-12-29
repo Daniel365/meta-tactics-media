@@ -180,34 +180,36 @@ export function toAssets(list: any, source: MediaAsset['source'] = 'platform'): 
   return out;
 }
 
-const ARTICLE_PLATFORMS = new Set(['wechat', 'wechat_mp', 'zhihu', 'juejin', 'baijiahao', 'toutiao']);
-const VIDEO_PLATFORMS = new Set(['douyin', 'wechat_channels', 'shipinhao', 'bilibili', 'youtube', 'kuaishou']);
+const ARTICLE_PLATFORMS = new Set(['wechat', 'wechat_mp', 'gongzhonghao', 'zhihu', 'juejin', 'baijiahao', 'toutiao']);
+const VIDEO_PLATFORMS = new Set(['douyin', 'wechat_channels', 'shipinhao', 'bilibili', 'youtube', 'kuaishou', 'tiktok']);
+/** 时长可作视频弱信号的平台（小红书图文/视频混排，时长>0 即视频笔记） */
+const DURATION_VIDEO_PLATFORMS = new Set(['xiaohongshu', ...VIDEO_PLATFORMS]);
 
 /**
- * 形态判定：入库即定，页面不再靠平台猜。
- * 优先级：显式 form > kind 形态（image/hot/note/article/video）> 媒体事实（有视频/多图）
- * > 平台默认。存量行 kind 只有 hot|work 时靠平台+媒体事实回填。
+ * 形态判定统一优先级（小红书视频笔记 P0，三端同口径）：
+ * 直链事实 > 上游类型信号(video) > 明确图文类型(normal/image，可推翻时长)
+ * > 时长>0（视频平台）> 明确图文信号(kind/form) > 平台默认。
+ * 图片数量永不作形态证据。例外只护长文（内嵌视频不翻）与热点线索。
  */
 export function deriveForm(input: {
   form?: any; kind?: any; platform?: any;
   has_video?: boolean; image_count?: number; duration_s?: number | null;
+  type?: any; video_url?: any;
 }): ContentForm {
   const form = String(input.form ?? '').trim();
-  if (form === 'card_note' || form === 'rich_article' || form === 'short_video' || form === 'hotspot') return form;
   const kind = String(input.kind ?? '').trim().toLowerCase();
+  const type = String(input.type ?? '').trim().toLowerCase();
   const platform = String(input.platform ?? '').trim().toLowerCase();
-  if (kind === 'hot' || kind === 'hotspot') return 'hotspot';
-  if (kind === 'image' || kind === 'note' || kind === 'card_note' || kind === 'post') return 'card_note';
-  if (kind === 'article' || kind === 'rich_article') return 'rich_article';
-  if (kind === 'video' || kind === 'short_video') return 'short_video';
-  if (ARTICLE_PLATFORMS.has(platform)) return 'rich_article';
-  if (input.has_video) return 'short_video';
-  if ((input.image_count ?? 0) > 0 && platform === 'xiaohongshu') return 'card_note';
-  if ((input.image_count ?? 0) > 1) return 'card_note';
-  if (platform === 'xiaohongshu') {
-    // 无视频事实的小红书存量行：时长>0 才是视频笔记，否则按图文笔记
-    return input.duration_s && input.duration_s > 0 ? 'short_video' : 'card_note';
-  }
+  if (form === 'hotspot' || kind === 'hot' || kind === 'hotspot') return 'hotspot';
+  const isArticle = form === 'rich_article' || kind === 'article' || kind === 'rich_article'
+    || (ARTICLE_PLATFORMS.has(platform) && kind !== 'video' && type !== 'video');
+  if (isArticle) return 'rich_article';
+  const videoUrl = String(input.video_url ?? '').trim();
+  if (input.has_video || /^https?:\/\//i.test(videoUrl)) return 'short_video';
+  if (type === 'video' || type === 'short_video' || form === 'short_video' || kind === 'video' || kind === 'short_video') return 'short_video';
+  if (type === 'normal' || type === 'image' || type === 'card_note') return 'card_note';
+  if (input.duration_s && input.duration_s > 0 && DURATION_VIDEO_PLATFORMS.has(platform)) return 'short_video';
+  if (form === 'card_note' || kind === 'image' || kind === 'note' || kind === 'card_note' || kind === 'post') return 'card_note';
   if (VIDEO_PLATFORMS.has(platform)) return 'short_video';
   return 'card_note';
 }
@@ -221,6 +223,8 @@ export function completenessOf(c: {
   form: ContentForm; body?: string | null; digest?: string | null;
   cover?: MediaAsset | null; images?: MediaAsset[]; video?: MediaAsset | null;
   author_avatar_url?: string | null; blocks?: ContentBlock[] | null;
+  /** 形态未探明（gxai 无类型信号的小红书）：missing 含 form_probe，驱动免费补采探一次 */
+  form_probe?: boolean;
 }): { level: 'full' | 'summary' | 'stub'; missing: string[] } {
   const missing: string[] = [];
   const hasBody = Boolean(String(c.body ?? '').trim());
@@ -234,6 +238,7 @@ export function completenessOf(c: {
     if (!c.cover) missing.push('cover');
     if (!c.video) missing.push('video');
   }
+  if (c.form_probe && c.form === 'card_note') missing.push('form_probe');
   if (!c.author_avatar_url) missing.push('author_avatar');
   const core = missing.filter((m) => m !== 'author_avatar');
   const level = !core.length ? 'full' : (hasBody || c.digest || c.cover || c.images?.length ? 'summary' : 'stub');

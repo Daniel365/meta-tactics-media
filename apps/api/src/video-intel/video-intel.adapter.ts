@@ -26,6 +26,11 @@ export interface VideoItem {
   stats: { plays: number; likes: number; comments: number; shares: number; collects: number; reads?: number; watch?: number | null };
   /** 平台内容统一模型（§2）：形态/封面/图片数组/视频/摘要/正文块/作者/完整度，入库原样落 sources */
   form?: string;
+  /** 网关 kind（note/video/article…）与上游类型信号（video/normal/image）：形态判定证据，不靠图片数量猜 */
+  kind?: string | null;
+  upstream_type?: string | null;
+  /** 形态未探明（gxai 无类型信号的小红书）：入库标 completeness.missing=form_probe 待免费补采探 */
+  form_probe?: boolean;
   cover?: any;
   images?: any[];
   video?: any;

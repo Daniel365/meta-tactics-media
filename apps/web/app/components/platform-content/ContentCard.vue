@@ -45,6 +45,11 @@
           data-card-image-count
         ><Images class="h-3 w-3" />{{ content.image_count }}</span>
         <span
+          v-if="content.form === 'short_video'"
+          class="absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white backdrop-blur-sm"
+          data-card-video-indicator
+        ><Play class="h-3 w-3 fill-current" />视频</span>
+        <span
           v-if="durLabel"
           class="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] leading-none text-white backdrop-blur-sm"
           data-card-duration
