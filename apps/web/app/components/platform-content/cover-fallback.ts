@@ -15,10 +15,10 @@ export interface PlatformCoverFallback {
 }
 
 export const PLATFORM_COVER_FALLBACKS: Partial<Record<string, PlatformCoverFallback>> = {
-  // 小红书无图底图（600×800 竖向红底，与公众号同构图：标识在上、平台名在下；
+  // 小红书无图底图（600×800 竖向红底，只留第一排大字标居中；
   // ?v= 防浏览器缓存旧底图，换图时递增）
   xiaohongshu: {
-    fallback_url: '/cover-fallbacks/xiaohongshu.png?v=3',
+    fallback_url: '/cover-fallbacks/xiaohongshu.png?v=4',
   },
   // 微信公众号无图底图（600×800 竖向绿底气泡，前端静态目录，横卡封面列整列撑满）
   wechat: {
