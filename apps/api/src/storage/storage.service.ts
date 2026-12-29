@@ -1455,6 +1455,13 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           if (!r.cover_url) missing.push('cover');
           if (!r.video_url) missing.push('video');
         }
+        // 形态未探明标记只存 completeness_json.missing=form_probe：启动重算必须保留，
+        // 否则每次重启都把 gxai 无信号小红书刷回 full、形态探查永不触发。
+        // 已有视频事实（直链/时长）或已翻 short_video 时不再保留。
+        if (form === 'card_note' && !r.video_url && !(Number(r.duration) > 0)
+          && String(r.completeness_json ?? '').includes('form_probe')) {
+          missing.push('form_probe');
+        }
         if (!r.author_avatar_url) missing.push('author_avatar');
         const core = missing.filter((m) => m !== 'author_avatar');
         const level = !core.length ? 'full' : (hasBody || r.digest || r.cover_url || Number(r.image_count) ? 'summary' : 'stub');
