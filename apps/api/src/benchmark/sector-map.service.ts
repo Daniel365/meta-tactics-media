@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { aggregateAccount, medianOf, posOrNull, type WorkRow } from './benchmark-aggregate';
 import { StorageService } from '../storage/storage.service';
 
 /**
@@ -118,16 +119,27 @@ interface Creator {
   sec_uid: string;
   unique_id: string;
   avatar_url: string;
-  followers: number;
+  followers: number | null;
+  follower_count: number | null;
+  metric_name: 'likes';
+  metric_label: string;
+  median_performance: number | null;
+  best_performance: number | null;
+  recent_30d_count: number;
+  outlier_count: number;
+  max_multiplier: number | null;
+  baseline_sample: number;
+  baseline_ready: boolean;
+  last_effective_at: string | null;
   macro: string;
   sub_track: string;
   tier_label: string;
   low_fan_hit: boolean;
   work_count: number;
   recent_7d: number;
-  median_likes: number;
+  median_likes: number | null;
   high_likes: number;
-  best_likes: number;
+  best_likes: number | null;
   like_fan_ratio: number | null;
   best_title: string;
   best_url: string;
@@ -215,11 +227,8 @@ export class SectorMapService {
     return String(r.author_sec_uid || r.author_unique_id || r.author_nickname || '').trim();
   }
 
-  private median(nums: number[]) {
-    if (!nums.length) return 0;
-    const s = [...nums].sort((a, b) => a - b);
-    const mid = Math.floor(s.length / 2);
-    return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+  private median(nums: number[]): number {
+    return medianOf(nums) ?? 0;
   }
 
   private build(ws: string) {
@@ -407,27 +416,52 @@ export class SectorMapService {
       const sorted = [...list].sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0));
       const best = sorted[0];
       const tag = this.classify(best);
-      const likes = list.map((r) => r.likes ?? 0);
+      const likes = list.map((r) => r.likes).filter((n): n is number => n !== null && n !== undefined);
       const recent7d = list.filter((r) => nowMs - new Date(r.fetched_at).getTime() <= 7 * 864e5).length;
-      const followers = best.author_followers ?? 0;
-      const medianLikes = this.median(likes);
-      const tier = followers >= 500000 ? '头部大V' : followers >= 50000 ? '垂直中腰部' : followers > 0 ? '起号阶段' : '未标注';
+      const followers = posOrNull(best.author_followers);
+      const workRows: WorkRow[] = list.map((r) => ({
+        work_key: `video_intel:${r.aweme_id || r.id}`, source_kind: 'video_intel', row_id: r.id,
+        platform: 'douyin', form: 'short_video', title: String(r.title ?? ''), url: r.url ?? '',
+        cover_url: r.cover_url || null, likes: r.likes ?? null, reads: null,
+        comments: r.comments ?? null, collects: null, shares: null, plays: null,
+        follower_count: posOrNull(r.author_followers),
+        topics: (() => { try { const v = JSON.parse(r.hashtags || '[]'); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } })(),
+        published_at: null, fetched_at: r.fetched_at || null,
+        duration_s: null, video_url: null, body_excerpt: null,
+      }));
+      const { aggregate } = aggregateAccount(workRows, {
+        platform: 'douyin', follower_count: followers,
+        low_fans_max: lowFans.low_fans_max, low_fans_min_metric: lowFans.low_fans_min_likes,
+      });
+      const medianLikes = aggregate.median_performance;
+      const tier = followers !== null && followers >= 500000 ? '头部大V' : followers !== null && followers >= 50000 ? '垂直中腰部' : followers !== null ? '起号阶段' : '未标注';
       return {
         name: best.author_nickname || k,
         sec_uid: best.author_sec_uid ?? '',
         unique_id: best.author_unique_id ?? '',
         avatar_url: best.author_avatar_url ?? '',
         followers,
+        follower_count: followers,
+        metric_name: 'likes' as const,
+        metric_label: '点赞',
+        median_performance: aggregate.median_performance,
+        best_performance: aggregate.best_performance,
+        recent_30d_count: aggregate.recent_30d_count,
+        outlier_count: aggregate.outlier_count,
+        max_multiplier: aggregate.max_multiplier,
+        baseline_sample: aggregate.baseline_sample,
+        baseline_ready: aggregate.baseline_ready,
+        last_effective_at: aggregate.last_effective_at,
         macro: tag.macro,
         sub_track: tag.sub || sub,
         tier_label: tier,
-        low_fan_hit: this.isLowFans({ author_followers: followers, likes: best.likes ?? 0 }, lowFans), 
+        low_fan_hit: aggregate.low_fans_hits > 0,
         work_count: list.length,
         recent_7d: recent7d,
         median_likes: medianLikes,
-        high_likes: likes.filter((n) => n >= Math.max(500, medianLikes * 2)).length,
-        best_likes: best.likes ?? 0,
-        like_fan_ratio: followers > 0 ? Math.round((best.likes / followers) * 10) / 10 : null,
+        high_likes: likes.filter((n) => n >= Math.max(500, (medianLikes ?? 0) * 2)).length,
+        best_likes: aggregate.best_likes,
+        like_fan_ratio: followers !== null && best.likes !== null && best.likes !== undefined ? Math.round((best.likes / followers) * 10) / 10 : null,
         best_title: String(best.title ?? ''),
         best_url: best.url ?? '',
         best_aweme_id: best.aweme_id ?? '',
@@ -436,14 +470,20 @@ export class SectorMapService {
     });
 
     const keyOfSort = {
-      followers: (c: Creator) => c.followers,
+      followers: (c: Creator) => c.follower_count,
       likes: (c: Creator) => c.best_likes,
       median: (c: Creator) => c.median_likes,
       recent: (c: Creator) => c.recent_7d,
       works: (c: Creator) => c.work_count,
-      ratio: (c: Creator) => c.like_fan_ratio ?? 0,
-    }[sort] ?? ((c: Creator) => c.followers);
-    creators.sort((a, b) => keyOfSort(b) - keyOfSort(a));
+      ratio: (c: Creator) => c.like_fan_ratio,
+    }[sort] ?? ((c: Creator) => c.follower_count);
+    creators.sort((a, b) => {
+      const x = keyOfSort(a); const y = keyOfSort(b);
+      if (x === null && y === null) return 0;
+      if (x === null) return 1;
+      if (y === null) return -1;
+      return y - x;
+    });
 
     return { group: groupKey, sub, total: creators.length, offset, limit, creators: creators.slice(offset, offset + limit) };
   }

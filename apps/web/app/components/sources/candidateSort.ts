@@ -15,8 +15,8 @@ export interface CandidateSortState { key: CandidateSortKey | null; dir: Candida
 
 export const CANDIDATE_SORT_LABELS: Record<CandidateSortKey, string> = {
   follower_count: '粉丝数',
-  median_likes: '中位点赞',
-  best_likes: '最高点赞',
+  median_likes: '中位表现（平台口径）',
+  best_likes: '最高表现（平台口径）',
   work_count: '已采作品',
   low_fans_hits: '低粉爆款',
 };

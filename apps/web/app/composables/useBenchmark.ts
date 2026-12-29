@@ -61,19 +61,28 @@ export interface SectorSummary {
 
 export interface SectorCreator {
   name: string; sec_uid: string; unique_id: string; avatar_url: string;
-  followers: number; macro: string; sub_track: string; tier_label: string;
-  low_fan_hit: boolean; work_count: number; recent_7d: number; median_likes: number;
-  high_likes: number; best_likes: number; like_fan_ratio: number | null;
+  followers: number | null; follower_count?: number | null; macro: string; sub_track: string; tier_label: string;
+  low_fan_hit: boolean; work_count: number; recent_7d: number; median_likes: number | null;
+  high_likes: number; best_likes: number | null; like_fan_ratio: number | null;
   best_title: string; best_url: string; best_aweme_id: string; identity_verified: boolean;
 }
 
 export interface MonitorAccount {
   id: string; name: string; url: string; platform: string; external_uid: string; note: string;
-  followers: number; follower_count?: number | null; avatar_url: string; synced_count: number; last_sync_at: string | null;
+  follower_count: number | null; avatar_url: string; synced_count: number; last_sync_at: string | null;
+  work_count: number; recent_30d_count: number; period_count: number; period_days: number;
+  metric_name: 'reads' | 'likes'; metric_label: string;
+  median_performance: number | null; best_performance: number | null;
+  median_likes: number | null; best_likes: number | null;
+  best_work: { title: string; url: string; metric_value: number | null; work_key: string } | null;
+  low_fans_hits: number; outlier_count: number; max_multiplier: number | null;
+  baseline_sample: number; baseline_ready: boolean; baseline_note: string;
+  completeness_pct: number | null;
+  last_published_at: string | null; last_effective_at: string | null;
   last_fetched_at?: string | null; last_synced_at?: string | null; next_sync_at?: string | null;
   last_error?: string | null; syncing?: boolean; source?: string; status?: string;
-  sync_supported?: boolean; sync_note?: string;
-  source_label: string; identity_verified: boolean;
+  sync_supported?: boolean; sync_note?: string; sync_status?: string;
+  source_label: string; identity_verified: boolean; created_at?: string | null;
   identity_id?: string | null; identity_name?: string | null; identity_platforms?: string[];
 }
 
@@ -83,6 +92,10 @@ export interface BenchmarkCandidate {
   reason_codes: string[]; reasons: string[];
   work_count: number; recent_30d_count: number;
   best_likes: number | null; median_likes: number | null; low_fans_hits: number;
+  metric_name?: 'reads' | 'likes'; metric_label?: string;
+  median_performance?: number | null; best_performance?: number | null;
+  outlier_count?: number; max_multiplier?: number | null;
+  baseline_sample?: number; baseline_ready?: boolean;
   sample_title: string; sample_url: string; last_published_at: string | null; status: string;
 }
 
@@ -92,25 +105,67 @@ export interface SyncSettings {
 }
 
 export interface MonitorWork {
-  id: string; row_id: string; title: string; hashtags: string[]; url: string; cover_url: string;
-  likes: number; comments: number; published_at: string | null; fetched_at: string; fetched_label: string;
+  id: string; work_key: string; row_id: string; source_kind: string;
+  platform: string; form: string; title: string; hashtags: string[]; topics: string[];
+  url: string; cover_url: string | null;
+  likes: number | null; reads: number | null; comments: number | null;
+  collects: number | null; shares: number | null; plays: number | null;
+  metric_name: 'reads' | 'likes'; metric_label: string; metric_value: number | null;
+  multiplier: number | null; baseline_median: number | null; baseline_sample: number;
+  outlier_level: string | null; multiplier_note: string;
+  published_at: string | null; fetched_at: string | null;
+  effective_at: string | null; time_basis: string; fetched_label: string;
+  duration_s: number | null; video_url: string | null; body_excerpt: string | null;
+  account_id?: string; account_name?: string; account_avatar_url?: string;
+}
+
+export interface MonitorFeed {
+  period_days: number; account_count: number;
+  latest: MonitorWork[]; outliers: MonitorWork[]; note: string;
 }
 
 export interface MonitorReport {
-  monitor_id: string; name: string; as_of: string;
-  depth: Record<string, { works: number }>;
-  windows: { recent: { count: number; median_likes: number }; previous: { count: number; median_likes: number } };
-  change_pct: number | null;
-  baseline_note: string;
-  new_this_round: number;
-  high_likes_threshold: number;
-  playbook: Array<{ source_work: { title: string; url: string; likes: number }; formula: string; reusable_angle: string }>;
-  samples: Array<{ title: string; url: string; likes: number; at: string }>;
-  work_count?: number; median_likes?: number;
-  topic_terms?: Array<{ term: string; count: number }>;
-  time_buckets?: Array<{ label: string; count: number }>;
-  reusable_angles?: Array<{ angle_index: number; angle: string; evidence: string; source_url: string; source_title?: string; handoff_thread_id?: string | null; repurpose_thread_id?: string | null }>;
-  snapshot_trend?: AccountSnapshotTrend | null;
+  monitor_id: string; name: string; platform: string; as_of: string; period_days: number;
+  account: MonitorAccount;
+  conclusion: { text: string; evidence: string[] };
+  aggregate: Record<string, any>;
+  work_count: number; median_likes: number | null; median_performance: number | null;
+  best_work: MonitorAccount['best_work'];
+  scatter: Array<{ work_key: string; title: string; url: string; at: string; time_basis: string; metric_value: number | null; multiplier: number | null; is_outlier: boolean }>;
+  milestones: Array<{ at: string; kind: string; label: string; url: string }>;
+  breakout: {
+    outliers: MonitorWork[]; lows: MonitorWork[]; note: string;
+    topic_patterns: Array<{
+      topic: string; work_count: number; share_pct: number;
+      median_performance: number | null; max_multiplier: number | null;
+      outlier_rate_pct: number | null; recent_count: number; trend: string;
+      sample_title: string; sample_url: string;
+    }>;
+  };
+  rhythm: {
+    sample_count: number; total_count: number; note: string;
+    avg_gap_days: number | null; median_gap_days: number | null; max_gap_days: number | null;
+    days_since_last: number | null; stalled: boolean;
+    heatmap: Array<{ weekday: number; bucket: string; count: number; median_performance: number | null }>;
+    form_mix: Array<{ form: string; count: number; share_pct: number }>;
+    weekday_median: Array<{ weekday: number; count: number; median_performance: number | null }>;
+  };
+  data_status: {
+    work_count: number; completeness_pct: number | null;
+    metric_coverage: number; published_coverage: number; missing: string[];
+    baseline_sample: number; baseline_ready: boolean; baseline_note: string;
+    sync_supported: boolean; sync_note: string;
+    last_synced_at: string | null; last_error: string | null; status: string;
+    cost_note: string; ungenerated: string[];
+  };
+  reusable_angles: Array<{
+    angle_index: number; source_work_key: string; angle: string; evidence: string;
+    source_url: string; source_title: string; multiplier: number | null;
+    baseline_median: number | null; topics: string[]; copyright_note: string;
+    handoff_thread_id: string | null; repurpose_thread_id: string | null;
+  }>;
+  topic_terms: Array<{ term: string; count: number }>;
+  snapshot_trend: AccountSnapshotTrend | null;
 }
 
 export interface SnapshotTrendPoint {
@@ -217,20 +272,39 @@ export function useBenchmark() {
     }
   };
 
-  const loadAccounts = async () => {
-    if (accountsLoading.value) return;
+  const feed = ref<MonitorFeed | null>(null);
+  const feedLoading = ref(false);
+  const periodDays = ref(28);
+
+  const loadAccounts = async (period?: number) => {
+    if (period) periodDays.value = period;
     accountsLoading.value = true;
     accountsError.value = '';
     try {
       const id = await wsId();
       if (!id) return;
-      const res = await api.get<{ items: MonitorAccount[]; settings?: SyncSettings }>(`/workspaces/${id}/benchmark/account-monitors`);
+      const res = await api.get<{ items: MonitorAccount[]; settings?: SyncSettings }>(
+        `/workspaces/${id}/benchmark/account-monitors?period_days=${periodDays.value}`);
       accounts.value = res?.items ?? [];
       syncSettings.value = res?.settings ?? null;
     } catch (e: any) {
       accountsError.value = e?.message ?? '监控账号加载失败';
     } finally {
       accountsLoading.value = false;
+    }
+  };
+
+  const loadFeed = async (period?: number) => {
+    if (period) periodDays.value = period;
+    feedLoading.value = true;
+    try {
+      const id = await wsId();
+      if (!id) return;
+      feed.value = await api.get(`/workspaces/${id}/benchmark/monitor-feed?period_days=${periodDays.value}&limit=50`);
+    } catch (e: any) {
+      notify(e?.message ?? '动态加载失败');
+    } finally {
+      feedLoading.value = false;
     }
   };
 
@@ -260,20 +334,35 @@ export function useBenchmark() {
 
   const clearDrill = () => { drill.value = null; creators.value = []; };
 
-  const loadWorks = async (mid: string, modeKey = 'latest3') => {
-    if (worksLoading[mid]) return; // 正在加载中，忽略重复触发
-    const conf = WORK_MODES.find((m) => m.key === modeKey) ?? WORK_MODES[0];
-    worksMode[mid] = modeKey;
+  const worksTotal = reactive<Record<string, number>>({});
+  const loadWorks = async (
+    mid: string,
+    opts: { sort?: string; form?: string; only_outliers?: boolean; period_days?: number; limit?: number; offset?: number } | string = {},
+  ) => {
+    const o = typeof opts === 'string'
+      ? { sort: opts.startsWith('likes') ? 'performance' : 'latest', limit: 12, offset: 0 }
+      : opts;
     worksLoading[mid] = true;
     try {
       const id = await wsId();
-      if (!id) return;
-      const res = await api.get<{ works: MonitorWork[] }>(
-        `/workspaces/${id}/benchmark/account-monitors/${mid}/works?mode=${conf.mode}&limit=${conf.limit}`,
+      if (!id) return null;
+      const q = new URLSearchParams({
+        sort: o.sort ?? 'latest',
+        limit: String(o.limit ?? 12),
+        offset: String(o.offset ?? 0),
+      });
+      if (o.form) q.set('form', o.form);
+      if (o.only_outliers) q.set('only_outliers', '1');
+      if (o.period_days) q.set('period_days', String(o.period_days));
+      const res = await api.get<{ works: MonitorWork[]; total: number }>(
+        `/workspaces/${id}/benchmark/account-monitors/${mid}/works?${q}`,
       );
       worksById[mid] = res?.works ?? [];
+      worksTotal[mid] = res?.total ?? 0;
+      return res;
     } catch (e: any) {
       notify(e?.message ?? '作品加载失败');
+      return null;
     } finally {
       worksLoading[mid] = false;
     }
@@ -281,17 +370,18 @@ export function useBenchmark() {
 
   const toggleWorks = async (mid: string) => {
     if (worksById[mid]) { delete worksById[mid]; delete worksMode[mid]; return; }
-    await loadWorks(mid, 'latest3');
+    await loadWorks(mid, { sort: 'latest', limit: 12 });
   };
 
-  const loadReport = async (mid: string) => {
-    if (reportLoading[mid]) return; // 正在加载中，忽略重复点击
-    if (reportById[mid]) { reportById[mid] = null; return; }
+  const loadReport = async (mid: string, force = false) => {
+    if (reportLoading[mid]) return;
+    if (reportById[mid] && !force) return;
     reportLoading[mid] = true;
     try {
       const id = await wsId();
       if (!id) return;
-      reportById[mid] = await api.get(`/workspaces/${id}/benchmark/account-monitors/${mid}/report`);
+      reportById[mid] = await api.get(
+        `/workspaces/${id}/benchmark/account-monitors/${mid}/detail?period_days=${periodDays.value}`);
     } catch (e: any) {
       notify(e?.message ?? '报告加载失败');
     } finally {
@@ -364,7 +454,7 @@ export function useBenchmark() {
       : c.best_url;
     try {
       const res: any = await api.post(`/workspaces/${id}/benchmark/account-monitors/follow`, {
-        url, name: c.name, followers: c.followers, note: `sector:${macro}`,
+        url, name: c.name, followers: c.follower_count ?? c.followers ?? 0, note: `sector:${macro}`,
         platform: 'douyin', author_id: c.sec_uid || c.unique_id || '',
       });
       notify(res?.sync_supported ? `已加入对标并开始同步：${c.name}` : `已加入对标：${c.name}（${res?.sync_note ?? '暂不支持自动采集新作'}）`); 
@@ -444,11 +534,26 @@ export function useBenchmark() {
       member ? `已拆出 ${member.name}（${member.platform}）` : `已解散合并：${g.display_name}`);
   };
 
-  /** P2 拆解进流水线/一稿多吃：后端重算角度并带来源标记建线，前端只传序号 */
-  const toPipeline = async (mid: string, angle_index: number, target: 'writing' | 'repurpose') => {
+  const pauseAccount = async (mid: string) => {
+    const id = await wsId();
+    if (!id) return;
+    const res: any = await api.post(`/workspaces/${id}/benchmark/account-monitors/${mid}/pause`, {});
+    notify(res?.note ?? '已暂停监控');
+    await loadAccounts();
+  };
+  const resumeAccount = async (mid: string) => {
+    const id = await wsId();
+    if (!id) return;
+    const res: any = await api.post(`/workspaces/${id}/benchmark/account-monitors/${mid}/resume`, {});
+    notify(res?.sync_supported ? '已恢复监控，将按周期自动同步' : `已恢复监控（${res?.note ?? '暂不支持自动同步'}）`);
+    await loadAccounts();
+  };
+
+  /** 拆解进流水线/一稿多吃：按来源作品标识键控，后端重算证据链 */
+  const toPipeline = async (mid: string, source_work_key: string, target: 'writing' | 'repurpose') => {
     const id = await wsId();
     if (!id) return null;
-    const res: any = await api.post(`/workspaces/${id}/benchmark/account-monitors/${mid}/to-pipeline`, { angle_index, target });
+    const res: any = await api.post(`/workspaces/${id}/benchmark/account-monitors/${mid}/to-pipeline`, { source_work_key, target });
     notify(res?.reused ? '这条角度已建过流水线，直接打开' : (res?.note ?? '已新建流水线'));
     return res as { thread_id: string; href: string; reused: boolean };
   };
@@ -457,7 +562,8 @@ export function useBenchmark() {
     summary, summaryLoading, summaryError, showSummarySkeleton,
     accounts, accountsLoading, accountsError, showAccountsSkeleton,
     creators, creatorsLoading, showCreatorsSkeleton, drill,
-    worksById, worksLoading, worksMode, reportById, reportLoading,
+    worksById, worksLoading, worksMode, worksTotal, reportById, reportLoading,
+    feed, feedLoading, periodDays, loadFeed, pauseAccount, resumeAccount,
     syncSettings, candidates, candidatesLoading, candidatesNote,
     snapshots, snapshotsLoading, identities, identitiesLoading,
     loadSummary, loadAccounts, loadFirstScreen, loadCandidates, acceptCandidate, ignoreCandidate,

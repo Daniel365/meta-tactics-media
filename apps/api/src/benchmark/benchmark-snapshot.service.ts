@@ -1,13 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { StorageService } from '../storage/storage.service';
-// 中位数本地实现：避免 snapshot -> candidates -> account-monitor -> snapshot 循环导入
-const medianOf = (nums: number[]): number | null => {
-  if (!nums.length) return null;
-  const sorted = [...nums].sort((a, b) => a - b);
-  const m = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[m] : Math.round((sorted[m - 1] + sorted[m]) / 2);
-};
+import { aggregateAccount, medianOf, numOrNull, posOrNull, type WorkRow } from './benchmark-aggregate';
 
 const now = () => new Date().toISOString();
 /** 本地日（Asia/Shanghai 业务日近似：用本地时区日期） */
@@ -104,14 +98,51 @@ export class BenchmarkSnapshotService {
 
     const accounts = this.db.all('SELECT * FROM video_intel_accounts WHERE workspace_id=?', ws) as any[];
     for (const a of accounts) {
-      const key = String(a.external_uid || String(a.url ?? '').match(/\/user\/([^/?#]+)/)?.[1] || a.name || '').trim();
-      const works = key ? this.db.all(
-        `SELECT likes, author_followers FROM video_intel
-          WHERE workspace_id=? AND (author_sec_uid=? OR author_unique_id=? OR author_nickname=?)`,
+      // 与 01/02 同一聚合：video_intel + sources 合并，公众号用阅读、缺失 null
+      const platform = a.platform || (String(a.note ?? '').match(/^source_card:([a-z_]+)/)?.[1] ?? 'douyin');
+      const key = String(a.external_uid || String(a.url ?? '').match(/\/user\/(?:profile\/)?([^/?#]+)/)?.[1] || a.name || '').trim();
+      const intel = key ? this.db.all(
+        `SELECT id, aweme_id, title, url, cover_url, likes, comments, author_followers, fetched_at, hashtags
+           FROM video_intel WHERE workspace_id=? AND (author_sec_uid=? OR author_unique_id=? OR author_nickname=?)`,
         ws, key, key, key,
       ) as any[] : [];
-      const likes = works.map((w) => w.likes).filter((n: any) => n !== null && n !== undefined).map(Number);
-      const fans = works.map((w) => Number(w.author_followers)).filter((n: number) => n > 0);
+      const src = this.db.all(
+        `SELECT id, form, title, url, cover_url, likes, reads, comments, collects, shares, plays,
+                fans, published_at, created_at, topics_json, duration, video_url
+           FROM sources WHERE workspace_id=? AND platform=? AND (author_id=? OR author=?)`,
+        ws, platform, key, a.name,
+      ) as any[];
+      const seen = new Set<string>();
+      const works: WorkRow[] = [];
+      for (const r of intel) {
+        const url = r.url || (r.aweme_id ? `https://www.douyin.com/video/${r.aweme_id}` : '');
+        if (url && seen.has(url)) continue;
+        if (url) seen.add(url);
+        works.push({
+          work_key: `video_intel:${r.aweme_id || r.id}`, source_kind: 'video_intel', row_id: r.id,
+          platform: 'douyin', form: 'short_video', title: String(r.title ?? ''), url,
+          cover_url: r.cover_url || null, likes: numOrNull(r.likes), reads: null,
+          comments: numOrNull(r.comments), collects: null, shares: null, plays: null,
+          follower_count: posOrNull(r.author_followers), topics: [],
+          published_at: null, fetched_at: r.fetched_at || null,
+          duration_s: null, video_url: null, body_excerpt: null,
+        });
+      }
+      for (const r of src) {
+        if (r.url && seen.has(r.url)) continue;
+        if (r.url) seen.add(r.url);
+        works.push({
+          work_key: `sources:${r.id}`, source_kind: 'sources', row_id: r.id,
+          platform, form: r.form || (platform === 'wechat' ? 'rich_article' : platform === 'xiaohongshu' ? 'card_note' : 'short_video'),
+          title: String(r.title ?? ''), url: r.url || '', cover_url: r.cover_url || null,
+          likes: numOrNull(r.likes), reads: numOrNull(r.reads), comments: numOrNull(r.comments),
+          collects: numOrNull(r.collects), shares: numOrNull(r.shares), plays: numOrNull(r.plays),
+          follower_count: posOrNull(r.fans), topics: [],
+          published_at: r.published_at || null, fetched_at: r.created_at || null,
+          duration_s: numOrNull(r.duration), video_url: r.video_url || null, body_excerpt: null,
+        });
+      }
+      const { aggregate } = aggregateAccount(works, { platform, follower_count: posOrNull(a.followers) });
       this.db.run(
         `INSERT INTO benchmark_account_snapshots
            (id,workspace_id,account_id,day,follower_count,work_count,median_likes,best_likes,taken_at)
@@ -120,8 +151,8 @@ export class BenchmarkSnapshotService {
            work_count=excluded.work_count, median_likes=excluded.median_likes,
            best_likes=excluded.best_likes, taken_at=excluded.taken_at`,
         idOf(a.id, day), ws, a.id, day,
-        fans.length ? Math.max(...fans) : (a.followers > 0 ? a.followers : null),
-        works.length, medianOf(likes), likes.length ? Math.max(...likes) : null, ts,
+        aggregate.follower_count, aggregate.work_count,
+        aggregate.median_performance, aggregate.best_performance, ts,
       );
     }
     return { workspace_id: ws, day, pool_total: rows.length, metric_rows: rows.length, accounts: accounts.length, taken_at: ts };

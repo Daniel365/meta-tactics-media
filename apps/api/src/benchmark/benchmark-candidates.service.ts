@@ -4,6 +4,7 @@ import { StorageService } from '../storage/storage.service';
 import { SectorMapService } from './sector-map.service';
 import { AccountMonitorService } from './account-monitor.service';
 export { parseProfileInput, type ParsedProfile } from './benchmark-profile';
+import { aggregateAccount, metricLabelOf, metricNameOf, type WorkRow } from './benchmark-aggregate';
 
 const now = () => new Date().toISOString();
 const DAY = 864e5;
@@ -15,6 +16,9 @@ export interface AuthorWork {
   avatar_url: string | null;
   follower_count: number | null;
   likes: number | null;
+  reads?: number | null;
+  form?: string;
+  topics?: string[];
   at: string | null;
   title: string;
   url: string;
@@ -33,6 +37,14 @@ export interface Candidate {
   recent_30d_count: number;
   best_likes: number | null;
   median_likes: number | null;
+  metric_name: 'reads' | 'likes';
+  metric_label: string;
+  median_performance: number | null;
+  best_performance: number | null;
+  outlier_count: number;
+  max_multiplier: number | null;
+  baseline_sample: number;
+  baseline_ready: boolean;
   low_fans_hits: number;
   sample_title: string;
   sample_url: string;
@@ -99,11 +111,23 @@ export function aggregateCandidates(
     const n = normName(list[0].name);
     (namePlatforms.get(n) ?? namePlatforms.set(n, new Set()).get(n)!).add(list[0].platform);
   }
-  interface Agg { key: string; list: AuthorWork[]; median: number | null }
-  const aggs: Agg[] = [...groups.entries()].map(([key, list]) => ({
-    key, list,
-    median: medianOf(list.map((w) => w.likes).filter((n): n is number => n !== null)),
-  }));
+  interface Agg { key: string; list: AuthorWork[]; median: number | null; agg: ReturnType<typeof aggregateAccount>['aggregate'] }
+  const aggs: Agg[] = [...groups.entries()].map(([key, list]) => {
+    const platform = list[0].platform;
+    const rows: WorkRow[] = list.map((w, i) => ({
+      work_key: `${key}:${i}`, source_kind: 'sources', row_id: String(i), platform,
+      form: w.form || (platform === 'wechat' ? 'rich_article' : platform === 'xiaohongshu' ? 'card_note' : 'short_video'),
+      title: w.title, url: w.url, cover_url: null,
+      likes: w.likes, reads: w.reads ?? null, comments: null, collects: null, shares: null, plays: null,
+      follower_count: w.follower_count, topics: w.topics ?? [],
+      published_at: w.at, fetched_at: w.at, duration_s: null, video_url: null, body_excerpt: null,
+    }));
+    const { aggregate } = aggregateAccount(rows, {
+      platform, now_ms: nowMs,
+      low_fans_max: opts.low_fans_max, low_fans_min_metric: opts.low_fans_min_likes,
+    });
+    return { key, list, median: aggregate.median_performance, agg: aggregate };
+  });
   // 同平台作者中位赞前 25% 门槛
   const thresholdByPlatform = new Map<string, number | null>();
   for (const platform of new Set(aggs.map((a) => a.list[0].platform))) {
@@ -113,27 +137,26 @@ export function aggregateCandidates(
   }
 
   const out: Candidate[] = [];
-  for (const { key, list, median } of aggs) {
+  for (const { key, list, median, agg } of aggs) {
     const first = list[0];
     const authorKey = key.split('|').slice(1).join('|');
     if (opts.monitored_keys?.has(key) || opts.monitored_keys?.has(`${first.platform}|${normName(first.name)}`)) continue;
-    const likes = list.map((w) => w.likes).filter((n): n is number => n !== null);
-    const best = [...list].sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1))[0];
+    const metricOf = (w: AuthorWork) => (w.platform === 'wechat' ? (w.reads ?? null) : w.likes);
+    const likes = list.map(metricOf).filter((n): n is number => n !== null);
+    const best = [...list].sort((a, b) => (metricOf(b) ?? -1) - (metricOf(a) ?? -1))[0];
     const recent30 = list.filter((w) => w.at && nowMs - new Date(w.at).getTime() <= 30 * DAY && new Date(w.at).getTime() <= nowMs + DAY).length;
-    const lowFansHits = list.filter((w) => w.follower_count !== null && w.likes !== null
-      && w.follower_count <= opts.low_fans_max && w.likes >= opts.low_fans_min_likes
-      && w.likes / w.follower_count >= 1).length;
+    const lowFansHits = agg.low_fans_hits;
     const follower = list.map((w) => w.follower_count).filter((n): n is number => n !== null);
     const codes: string[] = [];
     const reasons: string[] = [];
     if (lowFansHits >= 1) {
       codes.push('low_fans_hit');
-      reasons.push(`低粉爆款作者：${lowFansHits} 条命中低粉判定（粉丝≤${opts.low_fans_max}、单条点赞≥${opts.low_fans_min_likes}、赞/粉≥1）`);
+      reasons.push(`低粉爆款作者：${lowFansHits} 条命中低粉判定（粉丝≤${opts.low_fans_max}、单条${metricLabelOf(first.platform)}≥${opts.low_fans_min_likes}、${metricLabelOf(first.platform)}/粉≥1）`);
     }
     const threshold = thresholdByPlatform.get(first.platform);
     if (recent30 >= 3 && median !== null && threshold !== null && median >= threshold && threshold > 0) {
       codes.push('high_output');
-      reasons.push(`同赛道高产出：近 30 天 ${recent30} 条，中位赞 ${median} 进同平台作者前 25%（门槛 ${threshold}）`);
+      reasons.push(`同赛道高产出：近 30 天 ${recent30} 条，中位${metricLabelOf(first.platform)} ${median} 进同平台作者前 25%（门槛 ${threshold}）`);
     }
     const platforms = namePlatforms.get(normName(first.name));
     if (platforms && platforms.size >= 2) {
@@ -142,7 +165,7 @@ export function aggregateCandidates(
     }
     if (first.platform === 'douyin' && opts.dark_horse_names?.has(normName(first.name))) {
       codes.push('dark_horse');
-      reasons.push(`黑马雷达现名单：最高赞 ${likes.length ? Math.max(...likes) : '未取到'}，低粉高赞、起号可复制性高`);
+      reasons.push(`黑马雷达现名单：最高${metricLabelOf(first.platform)} ${likes.length ? Math.max(...likes) : '未取到'}，低粉高表现、起号可复制性高`);
     }
     if (!codes.length) continue;
     const ats = list.map((w) => w.at).filter(Boolean).sort() as string[];
@@ -157,8 +180,16 @@ export function aggregateCandidates(
       reasons,
       work_count: list.length,
       recent_30d_count: recent30,
-      best_likes: likes.length ? Math.max(...likes) : null,
-      median_likes: median,
+      best_likes: agg.best_likes,
+      median_likes: agg.median_likes,
+      metric_name: metricNameOf(first.platform),
+      metric_label: metricLabelOf(first.platform),
+      median_performance: agg.median_performance,
+      best_performance: agg.best_performance,
+      outlier_count: agg.outlier_count,
+      max_multiplier: agg.max_multiplier,
+      baseline_sample: agg.baseline_sample,
+      baseline_ready: agg.baseline_ready,
       low_fans_hits: lowFansHits,
       sample_title: best?.title ?? '',
       sample_url: best?.url ?? '',
@@ -188,7 +219,7 @@ export class BenchmarkCandidatesService {
 
   private works(ws: string): AuthorWork[] {
     const sources = this.db.all(
-      `SELECT platform, author, author_id, author_avatar_url, fans, likes, published_at, created_at, title, url
+      `SELECT platform, form, author, author_id, author_avatar_url, fans, likes, reads, topics_json, published_at, created_at, title, url
          FROM sources WHERE workspace_id=? AND author IS NOT NULL AND TRIM(author)<>''`,
       ws,
     ) as any[];
@@ -202,12 +233,15 @@ export class BenchmarkCandidatesService {
       ...sources.map((r) => ({
         platform: String(r.platform ?? ''), author_id: String(r.author_id ?? ''), name: String(r.author),
         avatar_url: r.author_avatar_url || null, follower_count: pos(r.fans), likes: nonNeg(r.likes),
+        reads: nonNeg(r.reads), form: r.form || undefined,
+        topics: (() => { try { const v = JSON.parse(r.topics_json || '[]'); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } })(),
         at: r.published_at || r.created_at || null, title: String(r.title ?? ''), url: String(r.url ?? ''),
       })),
       ...intel.map((r) => ({
         platform: 'douyin', author_id: String(r.author_sec_uid || r.author_unique_id || ''),
         name: String(r.author_nickname), avatar_url: r.author_avatar_url || null,
-        follower_count: pos(r.author_followers), likes: nonNeg(r.likes), at: r.fetched_at || null,
+        follower_count: pos(r.author_followers), likes: nonNeg(r.likes), reads: null, form: 'short_video',
+        at: r.fetched_at || null,
         title: String(r.title ?? ''), url: String(r.url || (r.aweme_id ? `https://www.douyin.com/video/${r.aweme_id}` : '')),
       })),
     ];
@@ -257,21 +291,32 @@ export class BenchmarkCandidatesService {
     } else {
       this.db.run("DELETE FROM benchmark_candidates WHERE workspace_id=? AND status='pending'", ws);
     }
-    return this.list(ws);
+    return this.list(ws, candidates);
   }
 
-  list(ws: string) {
+  list(ws: string, fresh: Candidate[] = []) {
     const rows = this.db.all(
       "SELECT * FROM benchmark_candidates WHERE workspace_id=? AND status='pending' ORDER BY low_fans_hits DESC, recent_30d_count DESC, best_likes DESC LIMIT 50",
       ws,
     ) as any[];
+    const freshById = new Map(fresh.map((c) => [c.id, c]));
     return {
       items: rows.map((r) => ({
+        ...(freshById.get(r.id) ? {
+          outlier_count: freshById.get(r.id)!.outlier_count,
+          max_multiplier: freshById.get(r.id)!.max_multiplier,
+          baseline_sample: freshById.get(r.id)!.baseline_sample,
+          baseline_ready: freshById.get(r.id)!.baseline_ready,
+        } : {}),
         id: r.id, platform: r.platform, author_id: r.author_id ?? '', name: r.name,
         avatar_url: r.avatar_url, follower_count: r.follower_count,
         reason_codes: JSON.parse(r.reason_codes_json || '[]'), reasons: JSON.parse(r.reasons_json || '[]'),
         work_count: r.work_count, recent_30d_count: r.recent_30d_count,
         best_likes: r.best_likes, median_likes: r.median_likes, low_fans_hits: r.low_fans_hits,
+        metric_name: metricNameOf(r.platform), metric_label: metricLabelOf(r.platform),
+        median_performance: r.median_likes, best_performance: r.best_likes,
+        outlier_count: 0, max_multiplier: null, baseline_sample: r.work_count,
+        baseline_ready: r.work_count > 8,
         sample_title: r.sample_title, sample_url: r.sample_url,
         last_published_at: r.last_published_at, status: r.status, generated_at: r.generated_at,
       })),

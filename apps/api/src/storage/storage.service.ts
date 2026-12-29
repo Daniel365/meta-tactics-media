@@ -905,12 +905,13 @@ CREATE TABLE IF NOT EXISTS benchmark_identity_links (
 );
 CREATE INDEX IF NOT EXISTS idx_benchmark_identity_ws ON benchmark_identity_links(workspace_id, status);
 
--- 七点 P2 拆解进流水线留痕：同一账号同一角度同一入口复用已建流水线，来源可回查
+-- 拆解进流水线留痕：按来源作品标识键控复用已建流水线，来源可回查
 CREATE TABLE IF NOT EXISTS benchmark_report_handoffs (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
   account_id TEXT NOT NULL,
   angle_index INTEGER NOT NULL,
+  source_work_key TEXT,
   angle TEXT NOT NULL,
   evidence TEXT,
   source_url TEXT,
@@ -1553,6 +1554,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           this.db.exec(`ALTER TABLE sources ADD COLUMN ${col} ${def}`);
           this.logger.log(`migrate: sources.${col} added`);
         }
+      }
+      // handoff 按来源作品标识键控（老库补列）
+      const handoffCols = cols('benchmark_report_handoffs').map((c) => c.name);
+      if (handoffCols.length && !handoffCols.includes('source_work_key')) {
+        this.db.exec('ALTER TABLE benchmark_report_handoffs ADD COLUMN source_work_key TEXT');
+        this.logger.log('migrate: benchmark_report_handoffs.source_work_key added');
       }
       const imgCols = cols('source_images').map((c) => c.name);
       for (const col of ['width', 'height']) {

@@ -1,6 +1,6 @@
 <template>
   <div class="grid gap-3">
-    <!-- 对标账号视图切换：01 发现对标博主（找人）/ 02 已监控账号（盯人+拆解）；赛道三图只在 /insights -->
+    <!-- 01 发现对标博主（找人）/ 02 监控博主（谁更新/谁起量/谁值得拆）；赛道三图只在 /insights -->
     <div class="flex flex-wrap items-center gap-1.5">
       <button
         v-for="v in views"
@@ -38,7 +38,7 @@
         </div>
         <template v-else>
           <p v-if="transcriptText" class="whitespace-pre-wrap text-[13px] leading-7">{{ transcriptText }}</p>
-          <Empty v-else mark="文" title="还没有文案" description="该作品还没有采集到口播全文；抖音暂不支持自动同步新作，等既有采集匹配到该作品后再试。" />
+          <Empty v-else mark="文" title="暂无文案" description="该作品还没有可展示的文稿内容；可看原作，或等补采后重试。" />
         </template>
       </div>
       <template #footer><Button size="sm" @click="transcriptOpen = false">关闭</Button></template>
@@ -61,15 +61,21 @@ const focusId = ref('');
 
 const views = computed(() => [
   { key: 'sector' as const, label: '01 · 发现对标博主' },
-  { key: 'monitors' as const, label: '02 · 已监控账号作品与深度拆解' },
+  { key: 'monitors' as const, label: '02 · 监控博主' },
 ]);
 
 /** insights 赛道下钻带上下文：?sector=<主赛道>&sub=<细分>，发现页自动展开该赛道博主 */
 const initialSector = computed(() => String(route.query.sector ?? ''));
 const initialSub = computed(() => String(route.query.sub ?? ''));
 
+const router = useRouter();
 const switchTab = (key: 'sector' | 'monitors') => {
   tab.value = key;
+  const q: Record<string, string> = { ...route.query } as any;
+  q.tab = 'accounts';
+  q.view = key === 'monitors' ? '02' : '01';
+  if (key !== 'monitors') { delete q.monitor_tab; delete q.account; }
+  void router.replace({ query: q });
   if (key === 'monitors' && !bm.accounts.value.length && !bm.accountsLoading.value) void bm.loadAccounts();
 };
 
@@ -78,22 +84,36 @@ const openMonitors = (c: SectorCreator) => {
   const hit = bm.accounts.value.find((a) => (c.sec_uid && a.url?.includes(c.sec_uid)) || a.name === c.name);
   focusId.value = hit?.id ?? '';
   tab.value = 'monitors';
+  const q: Record<string, string> = { ...route.query } as any;
+  q.tab = 'accounts'; q.view = '02'; q.monitor_tab = 'accounts';
+  if (hit?.id) q.account = hit.id;
+  void router.replace({ query: q });
   if (!bm.accounts.value.length) void bm.loadAccounts();
 };
 
-/** 提取文稿并拆解：走视频情报的既有链路（先按 aweme_id 找同工作台情报行） */
-const transcriptOpen = ref(false);
-const transcriptLoading = ref(false);
-const transcriptText = ref('');
-const transcriptTitle = ref('');
-
+/**
+ * 提取文稿并拆解（统一链路，不弹空）：
+ * - sources 来源作品：直接用已入库正文摘要/话题，公众号/小红书不再弹空文案
+ * - 抖音情报行：走视频情报口播拆解；找不到行也明示原因并给原作入口
+ */
 const onExtract = async (a: MonitorAccount, w: MonitorWork) => {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
   if (!id) return;
   transcriptTitle.value = w.title;
   transcriptText.value = '';
-  transcriptLoading.value = true;
   transcriptOpen.value = true;
+  if (w.source_kind === 'sources') {
+    transcriptLoading.value = false;
+    const parts = [
+      w.body_excerpt ? `正文摘要：\n${w.body_excerpt}` : '正文尚未补全（可去素材库手动粘贴回填或重新补采）。',
+      w.topics?.length ? `话题：${w.topics.join('、')}` : '',
+      `表现：${w.metric_label} ${w.metric_value ?? '未取到'}${w.multiplier !== null ? `，${w.multiplier}x 于同形态基线中位 ${w.baseline_median}` : `（${w.multiplier_note}）`}`,
+      w.url ? `原作：${w.url}` : '',
+    ].filter(Boolean);
+    transcriptText.value = parts.join('\n\n');
+    return;
+  }
+  transcriptLoading.value = true;
   try {
     const feed: any = await api.get(`/workspaces/${id}/video-intel/feed`);
     const all = [
@@ -102,17 +122,21 @@ const onExtract = async (a: MonitorAccount, w: MonitorWork) => {
       ...(feed?.url_videos ?? []),
       ...Object.values(feed?.keyword_groups ?? {}).flat(),
     ] as any[];
-    const row = all.find((v) => String(v.aweme_id) === String(w.id));
+    const awemeId = String(w.work_key ?? '').replace('video_intel:', '');
+    const row = all.find((v) => String(v.aweme_id) === awemeId || String(v.id) === String(w.row_id));
     if (!row?.id) {
-      transcriptText.value = '';
-      transcriptLoading.value = false;
+      transcriptText.value = [
+        '这条作品还没进视频情报的口播拆解链路（抖音暂不支持自动同步新作）。',
+        `表现：${w.metric_label} ${w.metric_value ?? '未取到'}${w.multiplier !== null ? `，${w.multiplier}x 于基线中位 ${w.baseline_median}` : ''}`,
+        w.topics?.length ? `话题：${w.topics.join('、')}` : '',
+        w.url ? `原作：${w.url}` : '',
+      ].filter(Boolean).join('\n\n');
       return;
     }
     const res = await api.post(`/workspaces/${id}/video-intel/videos/${row.id}/breakdown`, {});
-    transcriptText.value = String(res?.breakdown ?? '');
+    transcriptText.value = String(res?.breakdown ?? '') || '口播拆解暂无结果，请稍后重试或看原作。';
   } catch (e: any) {
-    transcriptText.value = '';
-    notify(e?.message ?? '拆解失败');
+    transcriptText.value = `拆解失败：${e?.message ?? '未知错误'}${w.url ? `\n\n原作：${w.url}` : ''}`;
   } finally {
     transcriptLoading.value = false;
   }

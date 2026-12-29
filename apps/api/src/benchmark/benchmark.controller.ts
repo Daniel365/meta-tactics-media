@@ -38,7 +38,11 @@ export class BenchmarkController {
   candidateIgnore(@Param('id') id: string, @Param('cid') cid: string) { return this.candidates.ignore(id, cid); }
 
   @Get('account-monitors')
-  list(@Param('id') id: string) { return this.monitors.list(id); }
+  list(@Param('id') id: string, @Query() q: any) { return this.monitors.list(id, q); }
+
+  /** 跨账号动态：最新作品 / 爆款动态 */
+  @Get('monitor-feed')
+  feed(@Param('id') id: string, @Query() q: any) { return this.monitors.feed(id, q); }
 
   @Get('sync-settings')
   syncSettings(@Param('id') id: string) { return this.monitors.syncSettings(id); }
@@ -62,7 +66,21 @@ export class BenchmarkController {
   }
 
   @Get('account-monitors/:mid/report')
-  report(@Param('id') id: string, @Param('mid') mid: string) { return this.monitors.report(id, mid); }
+  report(@Param('id') id: string, @Param('mid') mid: string, @Query() q: any) {
+    return this.monitors.report(id, mid, q);
+  }
+
+  /** 博主详情五段（与 report 同数据，语义入口） */
+  @Get('account-monitors/:mid/detail')
+  detail(@Param('id') id: string, @Param('mid') mid: string, @Query() q: any) {
+    return this.monitors.detail(id, mid, q);
+  }
+
+  @Post('account-monitors/:mid/pause')
+  pause(@Param('id') id: string, @Param('mid') mid: string) { return this.monitors.pause(id, mid); }
+
+  @Post('account-monitors/:mid/resume')
+  resume(@Param('id') id: string, @Param('mid') mid: string) { return this.monitors.resume(id, mid); }
 
   /** P2 跨平台同人：疑似/已确认/已拒绝三组，人工确认才合并 */
   @Get('identities')

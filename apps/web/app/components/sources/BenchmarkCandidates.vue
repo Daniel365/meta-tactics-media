@@ -7,7 +7,7 @@
           从你已采集的选题作者里聚合，按低粉爆款 / 同赛道高产出 / 跨平台同名 / 黑马雷达四类理由推荐，理由带门槛数字。确认才加入监控，忽略后不再推荐；粉丝或点赞没取到的显示「—」、不假零。
         </p>
         <p class="text-[11px] leading-relaxed text-muted-foreground">
-          点表头可按粉丝数 / 中位点赞 / 最高点赞 / 已采作品 / 低粉爆款排序（降序 → 升序 → 回推荐序），缺失值始终沉底。当前：<span class="font-medium text-foreground">{{ sortLabel }}</span>
+          点表头可按粉丝数 / 中位表现（平台口径）/ 最高表现 / 已采作品 / 低粉爆款排序（降序 → 升序 → 回推荐序），缺失值始终沉底。加入监控后与 02 监控博主同字段同数字。当前：<span class="font-medium text-foreground">{{ sortLabel }}</span>
         </p>
       </div>
       <Button size="sm" variant="ghost" :disabled="bm.candidatesLoading.value" @click="bm.loadCandidates()">
@@ -75,12 +75,13 @@
             <span v-else class="text-muted-foreground" title="粉丝未取到">—</span>
           </TableCell>
           <TableCell class="text-right tabular-nums">
-            <span v-if="c.median_likes !== null" class="font-medium">{{ fmt(c.median_likes) }}</span>
-            <span v-else class="text-muted-foreground" title="点赞未取到">—</span>
+            <span v-if="(c.median_performance ?? c.median_likes) !== null" class="font-medium">{{ fmt(c.median_performance ?? c.median_likes) }}</span>
+            <span v-else class="text-muted-foreground" :title="`${c.metric_label ?? '点赞'}未取到`">—</span>
+            <span class="block text-[10px] text-muted-foreground">{{ c.metric_label ?? '点赞' }}中位</span>
           </TableCell>
           <TableCell class="text-right tabular-nums">
-            <span v-if="c.best_likes !== null">{{ fmt(c.best_likes) }}</span>
-            <span v-else class="text-muted-foreground" title="点赞未取到">—</span>
+            <span v-if="(c.best_performance ?? c.best_likes) !== null">{{ fmt(c.best_performance ?? c.best_likes) }}</span>
+            <span v-else class="text-muted-foreground" :title="`${c.metric_label ?? '点赞'}未取到`">—</span>
           </TableCell>
           <TableCell class="text-right tabular-nums">
             <span class="font-medium">{{ c.work_count }} 条</span>
@@ -127,10 +128,10 @@ const columns: Array<{ key: CandidateSortKey | null; label: string; numeric?: bo
   { key: null, label: '博主' },
   { key: null, label: '推荐理由' },
   { key: 'follower_count', label: '粉丝数', numeric: true, title: '已采集数据里的作者粉丝数，未取到显示 — 并沉底' },
-  { key: 'median_likes', label: '中位点赞', numeric: true, title: '已采作品点赞的中位数，未取到显示 — 并沉底' },
-  { key: 'best_likes', label: '最高点赞', numeric: true, title: '已采作品里单条最高点赞，未取到显示 — 并沉底' },
+  { key: 'median_likes', label: '中位表现（平台口径）', numeric: true, title: '公众号阅读、其余点赞的中位数，未取到显示 — 并沉底' },
+  { key: 'best_likes', label: '最高表现（平台口径）', numeric: true, title: '已采作品单条最高原生指标，未取到显示 — 并沉底' },
   { key: 'work_count', label: '已采作品', numeric: true, title: '本工作台已采集到的该作者作品数' },
-  { key: 'low_fans_hits', label: '低粉爆款', numeric: true, title: '命中低粉判定（粉丝≤门槛、单条点赞≥门槛、赞/粉≥1）的已采作品数' },
+  { key: 'low_fans_hits', label: '低粉爆款', numeric: true, title: '命中低粉判定（粉丝≤门槛、单条原生指标≥门槛、指标/粉≥1）的已采作品数' },
   { key: null, label: '操作' },
 ];
 

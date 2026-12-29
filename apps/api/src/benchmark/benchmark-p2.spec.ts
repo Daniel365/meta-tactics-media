@@ -119,17 +119,19 @@ class MonitorFakeDb {
   get(sql: string, ...args: any[]) {
     if (sql.includes('FROM video_intel_accounts')) return this.account;
     if (sql.includes('FROM benchmark_report_handoffs')) {
-      return this.handoffs.find((h) => h.workspace_id === args[0] && h.account_id === args[1] && h.angle_index === args[2] && h.target === args[3]);
+      return this.handoffs.find((h) => h.workspace_id === args[0] && h.account_id === args[1] && h.source_work_key === args[2] && h.target === args[3]);
     }
     if (sql.includes('FROM content_threads')) return this.threads.get(args[0]);
     return undefined;
   }
   run(sql: string, ...args: any[]) {
     if (sql.startsWith('INSERT INTO benchmark_report_handoffs')) {
-      const [id, workspace_id, account_id, angle_index, angle, evidence, source_url, target, thread_id, created_at] = args;
-      this.handoffs.push({ id, workspace_id, account_id, angle_index, angle, evidence, source_url, target, thread_id, created_at });
+      const [id, workspace_id, account_id, angle_index, source_work_key, angle, evidence, source_url, target, thread_id, created_at] = args;
+      const old = this.handoffs.find((h) => h.workspace_id === workspace_id && h.account_id === account_id && h.angle_index === angle_index && h.target === target);
+      if (old) Object.assign(old, { source_work_key, angle, evidence, source_url, thread_id });
+      else this.handoffs.push({ id, workspace_id, account_id, angle_index, source_work_key, angle, evidence, source_url, target, thread_id, created_at });
     } else if (sql.startsWith('DELETE FROM benchmark_report_handoffs')) {
-      this.handoffs = this.handoffs.filter((h) => !(h.workspace_id === args[0] && h.account_id === args[1] && h.angle_index === args[2] && h.target === args[3]));
+      this.handoffs = this.handoffs.filter((h) => !(h.workspace_id === args[0] && h.account_id === args[1] && h.source_work_key === args[2] && h.target === args[3]));
     }
     return { changes: 1 };
   }
@@ -164,6 +166,7 @@ assert.equal(created, 1);
 const repurpose = monitors.toPipeline('ws1', 'm1', { angle_index: 0, target: 'repurpose' });
 assert.match(repurpose.href, /^\/repurpose\?content=/);
 assert.throws(() => monitors.toPipeline('ws1', 'm1', { angle_index: 9 }), /不存在/);
-assert.throws(() => monitors.toPipeline('ws1', 'm1', { angle_index: -1 }), /无效/);
+assert.throws(() => monitors.toPipeline('ws1', 'm1', { angle_index: -1 }), /不存在/);
+assert.throws(() => monitors.toPipeline('ws1', 'm1', { source_work_key: 'sources:nope' }), /不存在/);
 
 console.log('benchmark-p2.spec: all assertions passed');
