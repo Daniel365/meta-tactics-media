@@ -2,6 +2,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { normalizePlatform, platformLabel } from '../common/catalog/catalog';
+import { deriveForm } from '../content/platform-content';
 import { DEFAULT_PLATFORM_MIN_LIKES, DEFAULT_PLATFORM_MIN_READS } from '../workspaces/templates';
 
 /**
@@ -41,13 +42,12 @@ export function nativeMetricOf(platform: string, rows: any[]): { key: string; la
 }
 const metricValue = (r: any, key: string) => (key === 'plays' || key === 'fans' ? pos(r[key]) : num(r[key]));
 
-/** 形态构成（图9）：form 四类 + 未知；热点线索单列，不与作品混算占比 */
-export const FORM_META: Record<string, { label: string; drill_kinds: string[] }> = {
-  card_note: { label: '图文笔记', drill_kinds: ['图文'] },
-  rich_article: { label: '富文本长文', drill_kinds: ['具体作品'] },
-  short_video: { label: '短视频', drill_kinds: ['具体作品'] },
-  hotspot: { label: '热点线索', drill_kinds: ['热点'] },
-  unknown: { label: '未知形态', drill_kinds: [] },
+/** 形态构成（图9）：form 四类；热点线索单列，不与作品混算占比。下钻带 forms 精确形态，不再压成粗粒度 kinds */
+export const FORM_META: Record<string, { label: string }> = {
+  card_note: { label: '图文笔记' },
+  rich_article: { label: '富文本长文' },
+  short_video: { label: '短视频' },
+  hotspot: { label: '热点线索' },
 };
 
 /**
@@ -240,7 +240,12 @@ export class SourcesAnalysisService {
     // 形态构成（图9）：热点线索单列；作品占比分母剔除热点线索并明示
     const formCounts = new Map<string, number>();
     for (const { r } of enriched) {
-      const form = FORM_META[r.form] ? r.form : 'unknown';
+      // 与选题列表 decorate/toPlatformContent 同一 deriveForm 口径，图上条数下钻后才对得上
+      const form = deriveForm({
+        form: r.form, kind: r.kind, platform: r.platform,
+        has_video: Boolean(r.video_url), video_url: r.video_url ?? null,
+        image_count: imageCounts.get(String(r.id)) ?? 0, duration_s: pos(r.duration),
+      });
       formCounts.set(form, (formCounts.get(form) ?? 0) + 1);
     }
     const hotspotCount = formCounts.get('hotspot') ?? 0;
@@ -250,7 +255,7 @@ export class SourcesAnalysisService {
       share: rows.length ? count / rows.length : 0,
       share_of_works: form === 'hotspot' ? null : (worksTotal ? count / worksTotal : 0),
       is_hotspot: form === 'hotspot',
-      drill: { kinds: FORM_META[form].drill_kinds },
+      drill: { forms: [form] },
     })).sort((a, b) => b.count - a.count);
 
     // 采集批次（图7 近 N 批）：读 collect_runs 落库行；表未建/无批次时空数组明示

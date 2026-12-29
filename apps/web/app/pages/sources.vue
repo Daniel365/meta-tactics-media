@@ -808,7 +808,7 @@ const copilotFilterBridge = (params: any) => {
   const patch = normalizeSourcesFilterPatch(params ?? {});
   Object.assign(filters.value, patch);
   if (patch.platforms) tab.value = 'radar';
-  if (patch.platforms || patch.angle || patch.days || patch.keyword || patch.sort) view.value = 'board';
+  if (patch.platforms || patch.forms || patch.angle || patch.days || patch.keyword || patch.sort) view.value = 'board';
 };
 
 /**
@@ -1225,11 +1225,12 @@ const resumeExtractJobs = async () => {
 watch(() => workspace.value?.id, () => { load(); loadVideoIntel(); void resumeExtractJobs(); });
 onMounted(() => {
   registerSourcesFilterBridge(copilotFilterBridge);
-  /* 热点分析下钻：platforms/keyword/kinds/days/sort 经 URL query 进同一套筛选 state */
+  /* 热点分析下钻：platforms/keyword/kinds/forms/days/sort 经 URL query 进同一套筛选 state；无平台传空串，归一化不得变「其他」 */
   const drillPatch = normalizeSourcesFilterPatch({
     platforms: String(route.query.platforms ?? ''),
     keyword: String(route.query.keyword ?? ''),
     kinds: String(route.query.kinds ?? ''),
+    forms: String(route.query.forms ?? ''),
     days: String(route.query.days ?? ''),
     sort: String(route.query.sort ?? ''),
   });

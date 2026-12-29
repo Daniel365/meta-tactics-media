@@ -1,6 +1,7 @@
 import type { Ref } from 'vue';
-import { SOURCE_TAXONOMY, matchTaxonomy, taxonomyLabel } from '~/components/sources/sourceTaxonomy';
-import { PLATFORMS, normalizePlatform } from '~/constants/catalog';
+// 相对导入：让 tests/sources-filter.spec.ts 能在 Nuxt 外直接跑归一化回归
+import { SOURCE_TAXONOMY, matchTaxonomy, taxonomyLabel } from '../components/sources/sourceTaxonomy';
+import { PLATFORMS, normalizePlatform } from '../constants/catalog';
 
 /**
  * sources 页的平铺筛选状态。
@@ -15,6 +16,8 @@ export interface SourcesFilterState {
   contents: string[];
   /** 类型：具体作品 / 图文 / 热点线索 / 低粉爆款 / 上升热点 */
   kinds: string[];
+  /** 精确形态：card_note / rich_article / short_video / hotspot（热点分析图9下钻） */
+  forms: string[];
   keyword: string;
   /** 兼容副驾旧参数（低粉/上升/热搜），不作为主 UI */
   angle: string;
@@ -37,6 +40,14 @@ export const SOURCE_OPTIONS = ['全部', '已采榜单', '我的收藏'] as cons
 export const KIND_OPTIONS = ['全部', '视频', '图文'] as const;
 export const DAYS_OPTIONS = ['全部', '近 24 小时', '近 7 天', '近 30 天'] as const;
 
+/** 精确形态选项（与后端 FORM_META / 统一内容模型 form 同口径） */
+export const FORM_OPTIONS = [
+  { key: 'card_note', label: '图文笔记' },
+  { key: 'rich_article', label: '富文本长文' },
+  { key: 'short_video', label: '短视频' },
+  { key: 'hotspot', label: '热点线索' },
+] as const;
+
 /** 抽屉里的三组分类 chips（顺序即产品要求：选题 → 内容来源 → 类型） */
 export const FACET_GROUPS = SOURCE_TAXONOMY.map((g) => ({
   key: g.key,
@@ -50,6 +61,7 @@ export const createSourcesFilters = (): SourcesFilterState => ({
   topics: [],
   contents: [],
   kinds: [],
+  forms: [],
   keyword: '',
   angle: '全部',
   source: '全部',
@@ -72,6 +84,7 @@ export interface SourcesFilterBridgeParams {
   topics?: string[] | string;
   contents?: string[] | string;
   kinds?: string[] | string;
+  forms?: string[] | string;
 }
 
 type SourcesFilterBridge = (params: SourcesFilterBridgeParams) => void;
@@ -112,9 +125,12 @@ export function normalizeSourcesFilterPatch(params: SourcesFilterBridgeParams): 
       ? params.platforms.split(/[,，\s]+/)
       : [];
   // 别名归一统一走 catalog 的 normalizePlatform（xhs/红书/视频号等别名由目录维护）
+  // 空串代表「不带平台下钻」，必须先剔除：normalizePlatform('') 会归一成未知平台 other，多出「其他」chip 且筛出 0 条
   const platforms = Array.from(new Set(
     rawPlatforms
-      .map((p) => normalizePlatform(String(p ?? '')))
+      .map((p) => String(p ?? '').trim())
+      .filter(Boolean)
+      .map((p) => normalizePlatform(p))
       .filter((key) => SOURCE_PLATFORMS.some((o) => o.key === key)),
   ));
   if (platforms.length) patch.platforms = platforms;
@@ -125,6 +141,12 @@ export function normalizeSourcesFilterPatch(params: SourcesFilterBridgeParams): 
   if (contents.length) patch.contents = contents;
   const kinds = pickFacet('kind', params.kinds);
   if (kinds.length) patch.kinds = kinds;
+  const forms = Array.from(new Set(
+    asList(params.forms)
+      .map((v) => FORM_OPTIONS.find((o) => o.key === v || o.label === v)?.key ?? '')
+      .filter(Boolean),
+  ));
+  if (forms.length) patch.forms = forms;
 
   if (typeof params.keyword === 'string') patch.keyword = params.keyword.trim();
 
@@ -160,7 +182,7 @@ export function normalizeSourcesFilterPatch(params: SourcesFilterBridgeParams): 
 export interface SourcesChip {
   id: string;
   label: string;
-  group: 'platforms' | 'topics' | 'contents' | 'kinds' | 'days' | 'keyword' | 'angle' | 'source' | 'kind';
+  group: 'platforms' | 'topics' | 'contents' | 'kinds' | 'forms' | 'days' | 'keyword' | 'angle' | 'source' | 'kind';
   value?: string;
 }
 
@@ -193,6 +215,7 @@ export function useSourcesFilter(items: Ref<any[]>) {
     if (f.topics.length) list = list.filter((i) => f.topics.some((k) => matchTaxonomy(i, 'topic', k)));
     if (f.contents.length) list = list.filter((i) => f.contents.some((k) => matchTaxonomy(i, 'source', k)));
     if (f.kinds.length) list = list.filter((i) => f.kinds.some((k) => matchTaxonomy(i, 'kind', k)));
+    if (f.forms.length) list = list.filter((i) => f.forms.includes(i.form ?? i.content?.form));
 
     // 低粉爆款以后端判定为准（门槛来自工作台规则，缺数据不判）。
     // 原来这里自己算了一遍 `fans < 10000 && likes >= fans`，漏了 fans > 0 与点赞门槛，
@@ -207,9 +230,14 @@ export function useSourcesFilter(items: Ref<any[]>) {
     if (f.kind === '视频') list = list.filter((i) => i.kind !== 'image');
     else if (f.kind === '图文') list = list.filter((i) => i.kind === 'image');
 
-    if (f.days === '近 24 小时') list = list.filter((i) => (i.hours ?? 9999) <= 24);
-    else if (f.days === '近 7 天') list = list.filter((i) => (i.hours ?? 9999) <= 168);
-    else if (f.days === '近 30 天') list = list.filter((i) => (i.hours ?? 9999) <= 720);
+    // 与热点分析页同口径：按 published_at 精确切窗，发布时间缺失不丢弃（单列计数、不冒充），下钻条数才对得上图上数字
+    const withinDays = (days: number) => (i: any) => {
+      const t = new Date(i.published_at ?? '').getTime();
+      return !Number.isFinite(t) || t >= Date.now() - days * 864e5;
+    };
+    if (f.days === '近 24 小时') list = list.filter(withinDays(1));
+    else if (f.days === '近 7 天') list = list.filter(withinDays(7));
+    else if (f.days === '近 30 天') list = list.filter(withinDays(30));
 
     const q = normalized(f.keyword).trim();
     if (q) {
@@ -252,6 +280,7 @@ export function useSourcesFilter(items: Ref<any[]>) {
     for (const k of f.topics) out.push({ id: `topic:${k}`, label: taxonomyLabel('topic', k), group: 'topics', value: k });
     for (const k of f.contents) out.push({ id: `content:${k}`, label: taxonomyLabel('source', k), group: 'contents', value: k });
     for (const k of f.kinds) out.push({ id: `kind:${k}`, label: taxonomyLabel('kind', k), group: 'kinds', value: k });
+    for (const k of f.forms) out.push({ id: `form:${k}`, label: FORM_OPTIONS.find((o) => o.key === k)?.label ?? k, group: 'forms', value: k });
     if (f.angle !== '全部') out.push({ id: `angle:${f.angle}`, label: f.angle, group: 'angle', value: f.angle });
     if (f.source !== '全部') out.push({ id: `source:${f.source}`, label: f.source, group: 'source', value: f.source });
     if (f.kind !== '全部') out.push({ id: `type:${f.kind}`, label: f.kind, group: 'kind', value: f.kind });

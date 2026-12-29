@@ -211,7 +211,7 @@
             </div>
             <ul class="grid min-w-0 flex-1 gap-1">
               <li v-for="(f, i) in data.by_form" :key="f.form">
-                <button type="button" class="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-selected" @click="drill({ kinds: f.drill?.kinds })">
+                <button type="button" class="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-selected" @click="drill({ forms: f.drill?.forms })">
                   <span class="h-2.5 w-2.5 shrink-0 rounded-sm" :style="{ background: formColor(i) }" />
                   <span class="min-w-0 flex-1 truncate text-[12px]">{{ f.label }}<span v-if="f.is_hotspot" class="text-muted-foreground">（线索，非作品）</span></span>
                   <span class="shrink-0 text-[11.5px] tabular-nums text-muted-foreground">{{ f.count }} 条 · {{ f.share_of_works == null ? '单列' : `作品内 ${Math.round(f.share_of_works * 100)}%` }}</span>
@@ -396,13 +396,14 @@ const hotWordGroups = computed(() => {
 });
 const onSectorDrill = () => navigateTo({ path: '/sources', query: { tab: 'accounts', view: '01' } });
 
-/** 下钻协议：筛选参数经 URL query 交给选题页（platforms/keyword/kinds/days/sort） */
+/** 下钻协议：筛选参数经 URL query 交给选题页（platforms/keyword/kinds/forms/days/sort）；无平台不传 platforms，不让选题页归一出「其他」 */
 const drill = (d: any = {}) => {
   const query: Record<string, string> = {};
-  const platforms = d.platforms?.length ? d.platforms : selectedPlatforms.value;
+  const platforms = (d.platforms?.length ? d.platforms : selectedPlatforms.value)?.filter(Boolean);
   if (platforms?.length) query.platforms = platforms.join(',');
   if (d.keyword) query.keyword = d.keyword;
   if (d.kinds?.length) query.kinds = d.kinds.join(',');
+  if (d.forms?.length) query.forms = d.forms.join(',');
   query.days = d.days ?? (days.value === 1 ? '近 24 小时' : `近 ${days.value} 天`);
   if (d.sort) query.sort = d.sort;
   navigateTo({ path: '/sources', query });
@@ -465,7 +466,7 @@ const formColor = (i: number) => seriesColors()[i % seriesColors().length];
 const onFormClick = (params: any) => {
   const form = datumOf(params).form;
   const row = (data.value?.by_form ?? []).find((f: any) => f.form === form);
-  if (row) drill({ kinds: row.drill?.kinds });
+  if (row) drill({ forms: row.drill?.forms });
 };
 
 const platformSpec = computed<Record<string, any> | null>(() => {

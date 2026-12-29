@@ -48,6 +48,29 @@
       </div>
     </section>
 
+    <!-- 精确形态（热点分析图9下钻同口径） -->
+    <section class="grid gap-1.5" data-testid="facet-form">
+      <Label label="形态" />
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="form-all"
+          :aria-pressed="filters.forms.length === 0"
+          :class="chipClass(filters.forms.length === 0)"
+          @click="setField('forms', [])"
+        >全部形态</button>
+        <button
+          v-for="opt in FORM_OPTIONS"
+          :key="opt.key"
+          type="button"
+          :data-testid="`form-${opt.key}`"
+          :aria-pressed="filters.forms.includes(opt.key)"
+          :class="chipClass(filters.forms.includes(opt.key))"
+          @click="toggleForm(opt.key)"
+        >{{ opt.label }}</button>
+      </div>
+    </section>
+
     <!-- 平台多选 -->
     <section class="grid gap-1.5">
       <Label label="平台" />
@@ -112,6 +135,7 @@ import { cn } from '~/lib/utils';
 import {
   DAYS_OPTIONS,
   FACET_GROUPS,
+  FORM_OPTIONS,
   SOURCE_PLATFORMS,
   type SourcesFilterState,
 } from '~/composables/useSourcesFilter';
@@ -156,6 +180,13 @@ const toggleFacet = (group: FacetKey, itemKey: string) => {
 };
 
 const clearGroup = (group: FacetKey) => setField(FIELD[group], []);
+
+const toggleForm = (key: string) => {
+  const forms = props.filters.forms.includes(key)
+    ? props.filters.forms.filter((f) => f !== key)
+    : [...props.filters.forms, key];
+  setField('forms', forms);
+};
 
 const togglePlatform = (key: string) => {
   const platforms = key === 'all'
