@@ -143,15 +143,21 @@
         <p v-else-if="!filtered.length" class="rounded-md border border-dashed border-border px-3 py-2 text-[12px] text-muted-foreground">
           没有符合筛选的博主，换个平台/来源/关键词试试。
         </p>
-        <Table v-else class="rounded-lg border border-border/70" table-class="min-w-[1180px]">
+        <Table v-else class="rounded-lg border border-border/70" table-class="min-w-[1180px] table-fixed">
           <TableCaption class="sr-only">监控博主列表，可按粉丝、中位表现、最高表现、已采作品、爆款、最近发布排序</TableCaption>
+          <!-- 固定列宽：宽屏时 auto 布局会把数值列撑得过散、与表头对不上眼 -->
+          <colgroup>
+            <col class="w-9" /><col class="w-[190px]" /><col class="w-[75px]" /><col class="w-[115px]" />
+            <col class="w-[115px]" /><col class="w-[90px]" /><col class="w-[100px]" /><col class="w-[85px]" />
+            <col class="w-[160px]" /><col class="w-[230px]" />
+          </colgroup>
           <TableHeader>
             <TableRow class="bg-secondary/40 hover:bg-secondary/40">
               <TableHead class="w-9"><span class="sr-only">对比勾选</span></TableHead>
               <TableHead
                 v-for="col in columns"
                 :key="col.label"
-                :class="cn(col.numeric ? 'text-right' : '', col.key === 'actions' ? 'sticky right-0 bg-secondary/40' : '')"
+                :class="cn(col.numeric ? 'text-right' : '', col.key === 'actions' ? 'sticky right-0 bg-[color-mix(in_oklab,var(--secondary)_40%,var(--card))] shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.18)]' : '')"
                 :aria-sort="col.sortKey ? ariaSort(col.sortKey) : undefined"
                 :title="col.title"
               >
@@ -183,14 +189,14 @@
                   @change="toggleCompare(a.id)"
                 />
               </TableCell>
-              <TableCell class="min-w-[180px]">
+              <TableCell>
                 <div class="flex items-start gap-2.5">
                   <span class="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-selected text-[13px] font-semibold text-muted-foreground">
                     <img v-if="a.avatar_url" :src="a.avatar_url" :alt="a.name" class="h-full w-full object-cover" loading="lazy" referrerpolicy="no-referrer" />
                     <template v-else>{{ a.name.slice(0, 1) }}</template>
                   </span>
                   <div class="grid min-w-0 gap-0.5">
-                    <button type="button" class="max-w-[190px] truncate text-left text-[13px] font-semibold hover:underline" :title="a.name" @click="openDetail(a, 'overview')">
+                    <button type="button" class="block max-w-full truncate text-left text-[13px] font-semibold hover:underline" :title="a.name" @click="openDetail(a, 'overview')">
                       {{ a.name }}
                       <span v-if="isUnreadNew(a, seenAt)" class="ml-1 rounded-full bg-primary px-1.5 py-px text-[9.5px] font-medium text-primary-foreground">新作</span>
                     </button>
@@ -234,13 +240,13 @@
                   {{ a.last_published_at ? '发布时间' : a.last_effective_at ? '采集时间' : '暂无作品' }}
                 </span>
               </TableCell>
-              <TableCell class="min-w-[130px]">
-                <span :class="syncBadgeClass(a)">{{ syncBadge(a) }}</span>
-                <span v-if="a.last_error" class="block max-w-[160px] truncate text-[10px] text-destructive" :title="a.last_error">{{ a.last_error }}</span>
-                <span v-else-if="a.sync_note" class="block max-w-[170px] text-[10px] leading-snug text-muted-foreground">{{ a.sync_note }}</span>
+              <TableCell>
+                <span :class="cn(syncBadgeClass(a), 'whitespace-nowrap')">{{ syncBadge(a) }}</span>
+                <span v-if="a.last_error" class="block truncate text-[10px] text-destructive" :title="a.last_error">{{ a.last_error }}</span>
+                <span v-else-if="a.sync_note" class="block truncate text-[10px] text-muted-foreground" :title="a.sync_note">{{ a.sync_note }}</span>
               </TableCell>
-              <TableCell class="sticky right-0 min-w-[248px] bg-card">
-                <div class="flex flex-wrap items-center gap-1">
+              <TableCell class="sticky right-0 bg-card shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.18)]">
+                <div class="flex flex-nowrap items-center gap-1">
                   <Button size="sm" class="h-7 px-2.5 text-[11px]" @click="openDetail(a, 'overview')">查看</Button>
                   <Button size="sm" variant="ghost" class="h-7 px-2 text-[11px]" @click="openDetail(a, 'works')">作品</Button>
                   <Button
@@ -249,23 +255,8 @@
                     :title="a.baseline_ready ? '爆款 vs 普通对照与选题模式' : `还没有跑出来的作品：${a.baseline_note}`"
                     @click="openDetail(a, 'breakout')"
                   >拆解</Button>
-                  <div class="relative">
-                    <Button size="sm" variant="ghost" class="h-7 px-2 text-[11px]" :aria-expanded="moreId === a.id" @click="moreId = moreId === a.id ? '' : a.id">更多</Button>
-                    <div v-if="moreId === a.id" class="absolute right-0 top-8 z-30 grid w-44 gap-0.5 rounded-lg border border-border bg-card p-1 shadow-lg">
-                      <button
-                        type="button"
-                        class="rounded px-2 py-1.5 text-left text-[11.5px] hover:bg-secondary disabled:cursor-not-allowed disabled:text-muted-foreground"
-                        :disabled="a.sync_supported === false || syncing.has(a.id) || a.status === 'paused'"
-                        :title="a.status === 'paused' ? '已暂停，先恢复监控' : a.sync_note ?? ''"
-                        @click="sync(a)"
-                      >{{ a.sync_supported === false ? '同步补采（不支持）' : syncing.has(a.id) ? '同步中…' : '同步补采' }}</button>
-                      <button v-if="a.status !== 'paused'" type="button" class="rounded px-2 py-1.5 text-left text-[11.5px] hover:bg-secondary" @click="pause(a)">暂停监控</button>
-                      <button v-else type="button" class="rounded px-2 py-1.5 text-left text-[11.5px] hover:bg-secondary" @click="resume(a)">恢复监控</button>
-                      <a v-if="a.url" :href="a.url" target="_blank" class="rounded px-2 py-1.5 text-[11.5px] hover:bg-secondary">打开原主页 ↗</a>
-                      <span v-else class="rounded px-2 py-1.5 text-[11.5px] text-muted-foreground" title="没有主页链接">原主页未取到</span>
-                      <button type="button" class="rounded px-2 py-1.5 text-left text-[11.5px] text-destructive hover:bg-destructive/5" @click="askRemove(a)">移除监控</button>
-                    </div>
-                  </div>
+                  <!-- 菜单不能留在表格里：横向滚动容器会裁切并产生纵向滚动把表头滚走，改 Teleport 固定定位 -->
+                  <Button size="sm" variant="ghost" class="h-7 px-2 text-[11px]" :aria-expanded="moreId === a.id" @click="toggleMore(a, $event)">更多</Button>
                 </div>
               </TableCell>
             </TableRow>
@@ -276,6 +267,31 @@
         </p>
       </section>
     </template>
+
+    <!-- 「更多」菜单：Teleport 到 body 固定定位，避开表格滚动容器裁切 -->
+    <Teleport to="body">
+      <template v-if="moreAccount">
+        <div class="fixed inset-0 z-40" @click="closeMore" />
+        <div
+          class="fixed z-50 grid w-44 gap-0.5 rounded-lg border border-border bg-card p-1 shadow-lg"
+          :style="{ top: `${morePos.top}px`, right: `${morePos.right}px` }"
+          role="menu"
+        >
+          <button
+            type="button"
+            class="rounded px-2 py-1.5 text-left text-[11.5px] hover:bg-secondary disabled:cursor-not-allowed disabled:text-muted-foreground"
+            :disabled="moreAccount.sync_supported === false || syncing.has(moreAccount.id) || moreAccount.status === 'paused'"
+            :title="moreAccount.status === 'paused' ? '已暂停，先恢复监控' : moreAccount.sync_note ?? ''"
+            @click="sync(moreAccount)"
+          >{{ moreAccount.sync_supported === false ? '同步补采（不支持）' : syncing.has(moreAccount.id) ? '同步中…' : '同步补采' }}</button>
+          <button v-if="moreAccount.status !== 'paused'" type="button" class="rounded px-2 py-1.5 text-left text-[11.5px] hover:bg-secondary" @click="pause(moreAccount)">暂停监控</button>
+          <button v-else type="button" class="rounded px-2 py-1.5 text-left text-[11.5px] hover:bg-secondary" @click="resume(moreAccount)">恢复监控</button>
+          <a v-if="moreAccount.url" :href="moreAccount.url" target="_blank" class="rounded px-2 py-1.5 text-[11.5px] hover:bg-secondary" @click="closeMore">打开原主页 ↗</a>
+          <span v-else class="rounded px-2 py-1.5 text-[11.5px] text-muted-foreground" title="没有主页链接">原主页未取到</span>
+          <button type="button" class="rounded px-2 py-1.5 text-left text-[11.5px] text-destructive hover:bg-destructive/5" @click="askRemove(moreAccount)">移除监控</button>
+        </div>
+      </template>
+    </Teleport>
 
     <!-- 对比浮条 + 矩阵 -->
     <div v-if="compareIds.size" class="sticky bottom-3 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/95 px-3 py-2 shadow-lg backdrop-blur">
@@ -483,6 +499,36 @@ const compareRows = computed(() => {
 
 /* 更多菜单 / 同步 / 暂停 / 移除 */
 const moreId = ref('');
+const morePos = ref({ top: 0, right: 0 });
+const moreAccount = computed(() => accounts.value.find((a) => a.id === moreId.value) ?? null);
+const closeMore = () => { moreId.value = ''; };
+const toggleMore = (a: MonitorAccount, e: MouseEvent) => {
+  if (moreId.value === a.id) { closeMore(); return; }
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  // 菜单约 170px 高：下方放不下就翻到按钮上方
+  morePos.value = {
+    top: r.bottom + 176 > window.innerHeight ? Math.max(8, r.top - 176) : r.bottom + 4,
+    right: Math.max(8, window.innerWidth - r.right),
+  };
+  moreId.value = a.id;
+};
+const onMoreKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeMore(); };
+watch(moreId, (id) => {
+  if (id) {
+    window.addEventListener('scroll', closeMore, true);
+    window.addEventListener('resize', closeMore);
+    window.addEventListener('keydown', onMoreKey);
+  } else {
+    window.removeEventListener('scroll', closeMore, true);
+    window.removeEventListener('resize', closeMore);
+    window.removeEventListener('keydown', onMoreKey);
+  }
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', closeMore, true);
+  window.removeEventListener('resize', closeMore);
+  window.removeEventListener('keydown', onMoreKey);
+});
 const syncing = reactive(new Set<string>());
 const sync = async (a: MonitorAccount) => {
   moreId.value = '';

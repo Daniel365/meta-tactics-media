@@ -21,8 +21,12 @@
     <p v-else-if="!bm.candidates.value.length" class="rounded-md border border-dashed border-border px-2.5 py-2 text-[11px] text-muted-foreground">
       暂时没有达到推荐门槛的作者。先多采一批选题，或去下方赛道博主里挑、自己粘贴添加。
     </p>
-    <Table v-else class="rounded-lg border border-border/70" table-class="min-w-[1020px]">
+    <Table v-else class="rounded-lg border border-border/70" table-class="min-w-[1130px] table-fixed">
       <TableCaption class="sr-only">系统推荐对标候选，可按粉丝数、中位点赞、最高点赞、已采作品、低粉爆款排序</TableCaption>
+      <colgroup>
+        <col class="w-[190px]" /><col class="w-[320px]" /><col class="w-[80px]" /><col class="w-[115px]" />
+        <col class="w-[105px]" /><col class="w-[95px]" /><col class="w-[85px]" /><col class="w-[140px]" />
+      </colgroup>
       <TableHeader>
         <TableRow class="bg-secondary/40 hover:bg-secondary/40">
           <TableHead
@@ -51,7 +55,7 @@
       </TableHeader>
       <TableBody>
         <TableRow v-for="c in sorted" :key="c.id">
-          <TableCell class="min-w-[168px]">
+          <TableCell>
             <div class="flex items-start gap-2.5">
               <span class="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-selected text-[13px] font-semibold text-muted-foreground">
                 <img v-if="c.avatar_url" :src="c.avatar_url" :alt="c.name" class="h-full w-full object-cover" loading="lazy" referrerpolicy="no-referrer" />
@@ -64,7 +68,7 @@
               </div>
             </div>
           </TableCell>
-          <TableCell class="min-w-[260px] max-w-[360px]">
+          <TableCell>
             <ul class="grid gap-0.5">
               <li v-for="r in c.reasons" :key="r" class="text-[11.5px] leading-relaxed text-foreground/85">· {{ r }}</li>
             </ul>
@@ -90,8 +94,8 @@
           <TableCell class="text-right tabular-nums">
             <span :class="c.low_fans_hits ? 'font-medium text-primary' : 'text-muted-foreground'">{{ c.low_fans_hits }} 条</span>
           </TableCell>
-          <TableCell class="min-w-[132px]">
-            <div class="flex flex-wrap items-center gap-1.5">
+          <TableCell>
+            <div class="flex flex-nowrap items-center gap-1.5">
               <Button size="sm" class="h-7 px-2.5 text-[11px]" :disabled="busy.has(c.id)" @click="accept(c)">
                 {{ busy.has(c.id) ? '加入中…' : '加入监控' }}
               </Button>
