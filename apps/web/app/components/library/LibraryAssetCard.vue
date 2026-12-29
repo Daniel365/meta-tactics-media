@@ -30,14 +30,11 @@
         class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         @click.stop
       >原作 ↗</a>
-      <button
-        type="button"
-        class="ml-auto grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
-        aria-label="删除"
-        @click.stop="emit('remove', item.id)"
-      >
-        <Trash2 class="h-3.5 w-3.5" />
-      </button>
+    </template>
+    <template #actions-right>
+      <IconButton class="hover:text-destructive" aria-label="删除" title="删除" @click.stop="emit('remove', item.id)">
+        <Trash2 />
+      </IconButton>
     </template>
     <template v-if="(item as any).completeness" #footer>
       <!-- 所有平台信息不全都可手动重新补采（force，loading 改原按钮） -->
@@ -49,6 +46,7 @@
 
 <script setup lang="ts">
 import { ExternalLink, Trash2 } from 'lucide-vue-next';
+import IconButton from '~/components/ui/IconButton.vue';
 import ContentCard from '~/components/platform-content/ContentCard.vue';
 import CompletenessHint from '~/components/platform-content/CompletenessHint.vue';
 import { normalizeContent } from '~/components/platform-content/types';

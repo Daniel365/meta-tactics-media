@@ -101,19 +101,24 @@
         <span class="ml-auto shrink-0 text-[10.5px] text-muted-foreground/75">{{ FORM_LABEL[content.form] }}</span>
       </div>
       <StatsLine :content="content" />
-      <div class="mt-auto flex min-h-[22px] flex-wrap items-center gap-1" @click.stop>
+      <!-- footer 操作行：左侧 actions，右侧图标组（actions-right + 打开原文）相邻右对齐。
+           图标一律 IconButton 统一 24px/14px，禁止各卡自创图标框或双 ml-auto 撑开 -->
+      <div class="mt-auto flex min-h-[24px] flex-wrap items-center gap-1" @click.stop>
         <slot name="actions" />
-        <a
-          v-if="content.url"
-          :href="content.url"
-          target="_blank"
-          rel="noopener"
-          class="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
-          aria-label="打开原文"
-          title="打开原文"
-          data-open-original
-          @click.stop
-        ><ExternalLink class="h-3.5 w-3.5" /></a>
+        <span class="ml-auto flex shrink-0 items-center gap-0.5" data-card-icon-actions>
+          <slot name="actions-right" />
+          <IconButton
+            v-if="content.url"
+            as="a"
+            :href="content.url"
+            target="_blank"
+            rel="noopener"
+            aria-label="打开原文"
+            title="打开原文"
+            data-open-original
+            @click.stop
+          ><ExternalLink /></IconButton>
+        </span>
       </div>
       <div v-if="$slots.footer" @click.stop>
         <slot name="footer" />
@@ -125,6 +130,7 @@
 <script setup lang="ts">
 import { Check, ExternalLink, Images, Play, Star } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import IconButton from '~/components/ui/IconButton.vue';
 import CoverImage from './CoverImage.vue';
 import AuthorLine from './AuthorLine.vue';
 import StatsLine from './StatsLine.vue';

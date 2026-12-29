@@ -1,10 +1,11 @@
 <template>
   <!--
-    封面三级回退全站一处实现：代理 → 直链 → 中性占位。
+    封面回退全站一处实现：代理 → 直链 → 平台无图底图 → 中性占位。
     有图居中不丢主体：与框比例接近时 object-cover 铺满；
     比例差大（如公众号 2.35:1 横图进 3:4 竖框）时同图模糊垫底 +
-    前景 object-contain 完整居中。无图占位做减法：中性面随亮暗主题 +
-    细平台色条 + 小号首字，不再整片饱和色。
+    前景 object-contain 完整居中。无图底图按平台配置（cover-fallback.ts，
+    默认小红书红底 logo），同样 contain 完整居中 + 同图模糊垫底，不裁字；
+    没配底图的平台走中性占位：中性面随亮暗主题 + 细平台色条 + 小号首字。
     失败文案「封面未取到」，不冒充原作失效。
   -->
   <div :class="cn('@container relative overflow-hidden bg-secondary', ratioClass, props.class)" data-cover-image>
@@ -34,6 +35,28 @@
         @error="onError"
       />
     </template>
+    <!-- 平台无图底图：完整居中不裁主体，同图模糊垫底补齐竖框 -->
+    <template v-else-if="fallbackUrl && !fallbackFailed">
+      <img
+        :src="fallbackUrl"
+        alt=""
+        aria-hidden="true"
+        class="absolute inset-0 h-full w-full scale-110 object-cover object-center opacity-80 blur-xl saturate-150"
+        loading="lazy"
+        decoding="async"
+        data-cover-fallback-bg
+      />
+      <img
+        :src="fallbackUrl"
+        alt=""
+        aria-hidden="true"
+        class="absolute inset-0 h-full w-full object-contain object-center"
+        loading="lazy"
+        decoding="async"
+        data-cover-fallback
+        @error="fallbackFailed = true"
+      />
+    </template>
     <!-- bg-subtle 才是浅中性面；本项目 bg-muted 映射 muted-foreground 灰字色 -->
     <div v-else class="absolute inset-0 bg-subtle" aria-hidden="true" data-cover-placeholder>
       <span class="absolute inset-x-0 top-0 h-[3px]" :style="{ background: platformColor }" />
@@ -53,6 +76,7 @@
 <script setup lang="ts">
 import { ImageOff } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import { coverFallbackOf } from './cover-fallback';
 import type { MediaAsset } from './types';
 
 const props = withDefaults(defineProps<{
@@ -71,8 +95,11 @@ const proxy = computed(() => String(props.asset?.proxy_url ?? props.proxyUrl ?? 
 const direct = computed(() => String(props.asset?.url ?? props.directUrl ?? '').trim());
 const proxyFailed = ref(false);
 const failed = ref(false);
+const fallbackFailed = ref(false);
 const imageRatio = ref<number | null>(null);
-watch([proxy, direct], () => { proxyFailed.value = false; failed.value = false; imageRatio.value = null; });
+/** 平台无图底图（cover-fallback.ts 配置，未配为 ''） */
+const fallbackUrl = computed(() => coverFallbackOf(props.platform)?.fallback_url ?? '');
+watch([proxy, direct, fallbackUrl], () => { proxyFailed.value = false; failed.value = false; fallbackFailed.value = false; imageRatio.value = null; });
 
 const src = computed(() => {
   if (proxy.value && !proxyFailed.value) return proxy.value;

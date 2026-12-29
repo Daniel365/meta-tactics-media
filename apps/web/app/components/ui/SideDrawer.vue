@@ -70,16 +70,9 @@
 
           <slot name="header-extra" />
 
-          <button
-            v-if="closable"
-            type="button"
-            class="-mr-1 grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-            aria-label="关闭"
-            data-drawer-close
-            @click="close"
-          >
-            <X class="h-4 w-4" aria-hidden="true" />
-          </button>
+          <IconButton v-if="closable" class="-mr-1" aria-label="关闭" data-drawer-close @click="close">
+            <X aria-hidden="true" />
+          </IconButton>
         </header>
 
         <!-- 内容区 -->
@@ -135,6 +128,7 @@ let scrollLockCount = 0;
 <script setup lang="ts">
 import { Loader2, X } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import IconButton from './IconButton.vue';
 import { isTopOverlay, pushOverlay, removeOverlay } from '~/composables/useOverlayStack';
 
 defineOptions({ inheritAttrs: false });

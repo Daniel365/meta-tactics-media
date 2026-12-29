@@ -1,5 +1,6 @@
 <template>
-  <!-- 主区结果条：条数 + 单一「筛选」入口 + 已选条件 chips + 排序快捷项 -->
+  <!-- 主区结果条：条数 +「筛选」+「选题推荐」入口 + 已选条件 chips + 排序快捷项。
+       选题推荐（飙升选题 + 今日推荐）收进右侧抽屉，入口紧挨筛选，不再压看板上方 -->
   <div class="grid gap-1.5">
     <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
       <strong class="text-[13px] font-semibold">共 {{ visible }} 条选题</strong>
@@ -19,6 +20,17 @@
           class="ml-1 inline-flex min-w-[16px] items-center justify-center rounded-full bg-foreground px-1 font-mono text-[10px] font-semibold leading-4 text-background"
           data-testid="filter-badge"
         >{{ activeCount }}</span>
+      </Button>
+
+      <Button
+        size="sm"
+        variant="ghost"
+        class="h-8 border border-border px-2.5 text-[12px]"
+        data-testid="open-topic-drawer"
+        aria-label="打开选题推荐（飙升选题与今日推荐）"
+        @click="emit('open-topics')"
+      >
+        <Flame class="mr-1 h-3.5 w-3.5" />选题推荐
       </Button>
 
       <div class="ml-auto flex items-center gap-1 rounded-lg border border-border p-0.5" role="group" aria-label="排序">
@@ -51,7 +63,7 @@
 </template>
 
 <script setup lang="ts">
-import { SlidersHorizontal, X } from 'lucide-vue-next';
+import { Flame, SlidersHorizontal, X } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import type { SourcesChip } from '~/composables/useSourcesFilter';
 
@@ -65,6 +77,7 @@ defineProps<{
 
 const emit = defineEmits<{
   open: [];
+  'open-topics': [];
   remove: [chip: SourcesChip];
   clear: [];
   sort: [sort: 'heat' | 'ratio' | 'new'];

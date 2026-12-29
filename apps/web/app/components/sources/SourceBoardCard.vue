@@ -20,15 +20,11 @@
         <span class="text-[11px] font-medium leading-none tabular-nums">{{ ratio.toFixed(2) }}</span>
         <span class="text-[10px] leading-none">赞粉比</span>
       </span>
-      <button
-        type="button"
-        class="ml-auto grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        aria-label="更多操作"
-        data-card-more
-        @click="emit('action', { kind: 'angles', item })"
-      >
-        <MoreHorizontal class="h-4 w-4" />
-      </button>
+    </template>
+    <template #actions-right>
+      <IconButton aria-label="更多操作" title="更多操作" data-card-more @click="emit('action', { kind: 'angles', item })">
+        <MoreHorizontal />
+      </IconButton>
     </template>
     <template #footer>
       <!-- 所有平台信息不全都可手动重新补采（force 绕自动冷却，loading 改原按钮） -->
@@ -40,6 +36,7 @@
 
 <script setup lang="ts">
 import { MoreHorizontal } from 'lucide-vue-next';
+import IconButton from '~/components/ui/IconButton.vue';
 import ContentCard from '~/components/platform-content/ContentCard.vue';
 import CompletenessHint from '~/components/platform-content/CompletenessHint.vue';
 import { normalizeContent } from '~/components/platform-content/types';
