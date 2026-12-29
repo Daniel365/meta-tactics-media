@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { SourcesController } from './sources.controller';
 import { SourcesService } from './sources.service';
 import { SourceAnalysisService } from './source-analysis.service';
+import { SourcesAnalysisService } from './sources-analysis.service';
 import { BillingModule } from '../billing/billing.module';
 import { TasksModule } from '../tasks/tasks.module';
 import { VideoIntelModule } from '../video-intel/video-intel.module';
@@ -16,7 +17,7 @@ import { VideoIntelModule } from '../video-intel/video-intel.module';
 @Module({
   imports: [BillingModule, TasksModule, VideoIntelModule],
   controllers: [SourcesController],
-  providers: [SourcesService, SourceAnalysisService],
+  providers: [SourcesService, SourceAnalysisService, SourcesAnalysisService],
   exports: [SourcesService],
 })
 export class SourcesModule {}

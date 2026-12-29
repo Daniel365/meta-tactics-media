@@ -1,0 +1,413 @@
+<template>
+  <div class="page-stack">
+    <PageHeader title="热点分析" description="这一批热点与采集结果怎么样、先看哪，点图就能去选题页挑。结论在前，图表是证据。">
+      <template #actions>
+        <Button variant="outline" @click="navigateTo('/sources')">去选题页挑素材</Button>
+        <Button variant="primary" :disabled="collecting" @click="collect">
+          {{ collecting ? '采集中…' : '按规则采集一批' }}
+        </Button>
+      </template>
+    </PageHeader>
+
+    <!-- 范围条：只有时间 + 平台，不做设定面板 -->
+    <div class="sticky top-0 z-20 -mx-1 flex flex-wrap items-center gap-2 bg-background/95 px-1 py-2 backdrop-blur">
+      <div class="flex gap-1" role="group" aria-label="时间范围">
+        <button v-for="d in DAY_OPTIONS" :key="d.value" type="button"
+          class="rounded-full border px-3 py-1.5 text-[12.5px] transition-colors"
+          :class="days === d.value ? 'border-foreground bg-foreground font-semibold text-background' : 'border-border bg-card text-muted-foreground hover:text-foreground'"
+          @click="setDays(d.value)">{{ d.label }}</button>
+      </div>
+      <span class="text-[12px] text-muted-foreground">平台</span>
+      <button type="button" class="rounded-full border px-3 py-1.5 text-[12.5px]"
+        :class="!selectedPlatforms.length ? 'border-foreground bg-secondary font-semibold' : 'border-border bg-card text-muted-foreground'"
+        @click="selectedPlatforms = []">全部</button>
+      <button v-for="p in platformOptions" :key="p.key" type="button"
+        class="rounded-full border px-3 py-1.5 text-[12.5px] transition-colors"
+        :class="selectedPlatforms.includes(p.key) ? 'border-foreground bg-secondary font-semibold' : 'border-border bg-card text-muted-foreground hover:text-foreground'"
+        @click="togglePlatform(p.key)">{{ p.label }}</button>
+      <span v-if="data" class="ml-auto text-[11.5px] text-muted-foreground">
+        快照 {{ fmtTime(data.range.generated_at) }} · 样本 {{ data.range.sample_total }} 条（已入库口径，非全网）
+      </span>
+    </div>
+
+    <p v-if="collectStatus" class="rounded-lg border border-border bg-card px-3 py-2 text-[12.5px]" role="status">{{ collectStatus }}</p>
+    <p v-if="error" class="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-[12.5px] text-destructive" role="alert">
+      {{ error }} <button type="button" class="underline" @click="load">重试</button>
+    </p>
+
+    <div v-if="loading && !data" class="grid gap-3 md:grid-cols-3" aria-busy="true" aria-label="正在加载热点分析">
+      <div v-for="i in 3" :key="i" class="h-32 animate-pulse rounded-xl bg-secondary/60" />
+      <div class="h-24 animate-pulse rounded-xl bg-secondary/60 md:col-span-3" />
+      <div v-for="i in 4" :key="`c${i}`" class="h-64 animate-pulse rounded-xl bg-secondary/60 md:col-span-1" />
+    </div>
+
+    <!-- 空态引导：没数据不硬凑结论 -->
+    <Card v-else-if="data && !data.range.sample_total" class="grid gap-2 p-6">
+      <h2 class="font-serif text-[18px] font-bold">还没采集过，或这个范围里没有素材</h2>
+      <p class="text-[13px] leading-relaxed text-muted-foreground">
+        先去选题页配关键词采一批，这里就会有结论：哪类题材值得挑、哪个关键词真产出、多少条能直接用。
+      </p>
+      <div class="flex gap-2">
+        <Button variant="primary" :disabled="collecting" @click="collect">{{ collecting ? '采集中…' : '按规则采集一批' }}</Button>
+        <Button variant="outline" @click="navigateTo('/sources')">去选题页配规则</Button>
+      </div>
+    </Card>
+
+    <template v-else-if="data">
+      <!-- 结论卡 -->
+      <section v-if="data.conclusions.length" class="grid gap-3 md:grid-cols-3" aria-label="结论">
+        <Card v-for="(c, i) in data.conclusions" :key="i" class="flex flex-col gap-2 p-4">
+          <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-accent">{{ conclusionLabel(c.kind) }}</span>
+          <p class="flex-1 text-[13.5px] leading-relaxed">{{ c.text }}</p>
+          <div class="flex items-end justify-between gap-2">
+            <span class="grid"><strong class="font-serif text-[22px] leading-none">{{ c.evidence.value }}</strong>
+              <small class="text-[11px] text-muted-foreground">{{ c.evidence.label }}</small></span>
+            <Button size="sm" variant="outline" @click="drill(c.drill)">{{ c.drill_label }} →</Button>
+          </div>
+        </Card>
+      </section>
+      <Card v-else class="p-4 text-[13px] text-muted-foreground">样本还太少，先多采一批再下结论。下面图表只报事实。</Card>
+
+      <!-- KPI 带 -->
+      <section class="flex flex-wrap gap-x-6 gap-y-2 rounded-xl border border-border bg-card px-4 py-3 text-[12.5px]" aria-label="规模与新鲜度">
+        <span>入库 <b>{{ data.kpis.total }}</b> 条</span>
+        <span>覆盖 <b>{{ data.kpis.platform_count }}</b> 个平台</span>
+        <span>最新发布 <b>{{ fmtTime(data.kpis.latest_published_at) }}</b></span>
+        <span>最近采集 <b>{{ fmtTime(data.kpis.last_collected_at) }}</b></span>
+        <span>低粉爆款 <b>{{ data.kpis.low_fans_count }}</b> 条</span>
+        <span>可直接用 <b>{{ Math.round(data.kpis.full_ratio * 100) }}%</b></span>
+        <span v-if="data.kpis.published_at_missing" class="text-muted-foreground">发布时间未知 {{ data.kpis.published_at_missing }} 条</span>
+      </section>
+
+      <div class="grid gap-3 lg:grid-cols-2">
+        <!-- 图1 平台构成 -->
+        <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
+          <header class="flex items-start justify-between gap-2">
+            <div class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">这一批主要来自哪个平台？</h3>
+              <p class="text-[11px] text-muted-foreground">样本 {{ data.range.sample_total }} 条 · 按入库条数 · 点柱去选题页看该平台</p></div>
+            <button type="button" class="shrink-0 text-[11.5px] text-muted-foreground hover:text-foreground" @click="drill({})">去选题页 →</button>
+          </header>
+          <VChart :spec="platformSpec" :height="Math.max(140, data.by_platform.length * 44)" aria-label="平台条数" empty-text="这个范围没有素材" @chart-click="onPlatformClick" />
+        </section>
+
+        <!-- 图2 关键词成效 -->
+        <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
+          <header class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">哪个关键词真产出、哪个白配？</h3>
+            <p class="text-[11px] text-muted-foreground">柱=入库条数；一条素材命中多个词会重复计数；零产出词也画出来。点行去选题页</p></header>
+          <VChart v-if="data.by_keyword.length" :spec="keywordSpec" :height="Math.max(140, data.by_keyword.length * 36)" aria-label="关键词入库条数" @chart-click="onKeywordClick" />
+          <p v-else class="py-8 text-center text-[12px] text-muted-foreground">还没配采集关键词，去选题页采集规则里填。</p>
+          <ul v-if="data.by_keyword.length" class="grid gap-1 text-[11.5px] text-muted-foreground">
+            <li v-for="k in data.by_keyword" :key="k.keyword" class="flex justify-between gap-2">
+              <span class="truncate">「{{ k.keyword }}」{{ k.count ? '' : ' · 未采到' }}</span>
+              <span class="shrink-0">{{ k.count }} 条<span v-if="k.median_native != null"> · {{ k.native_label }}中位数 {{ fmtStat(Math.round(k.median_native)) }}</span><span v-if="k.low_fans_count"> · 低粉爆款 {{ k.low_fans_count }}</span></span>
+            </li>
+          </ul>
+        </section>
+
+        <!-- 图3 热度分布分位带 -->
+        <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
+          <header class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">热度是普遍高，还是靠一两条撑？</h3>
+            <p class="text-[11px] text-muted-foreground">分平台原生指标，不跨平台混算；缺失不进分位。样本 &lt;10 只报中位数与最高</p></header>
+          <div class="grid gap-3">
+            <div v-for="p in data.by_platform" :key="p.platform" class="grid gap-1">
+              <div class="flex flex-wrap justify-between gap-2 text-[12px]">
+                <button type="button" class="font-medium hover:underline" @click="drill({ platforms: [p.platform], sort: 'heat' })">{{ p.label }} · {{ p.native_label }}</button>
+                <span class="text-muted-foreground">中位数 {{ fmtStat(p.median == null ? null : Math.round(p.median)) }} · 最高 {{ fmtStat(p.max) }} · 覆盖 {{ Math.round(p.metric_coverage * 100) }}%（{{ p.metric_sample }}/{{ p.count }}）</span>
+              </div>
+              <div v-if="p.p75 != null && p.max" class="relative h-3 rounded bg-secondary" :aria-label="`${p.label}热度分位带`">
+                <div class="absolute inset-y-0 rounded bg-primary/25" :style="{ left: pct(p.p25, p.max), width: widthPct(p.p25, p.p90, p.max) }" />
+                <div class="absolute inset-y-0 w-0.5 bg-primary" :style="{ left: pct(p.median, p.max) }" />
+              </div>
+              <p v-else class="text-[11px] text-muted-foreground">{{ p.metric_sample ? '样本少，不画分位带' : '该指标未取得，无法判断热度' }}</p>
+              <p v-if="p.p75 != null" class="text-[10.5px] text-muted-foreground">P25 {{ fmtStat(Math.round(p.p25 ?? 0)) }} · P75 {{ fmtStat(Math.round(p.p75)) }} · P90 {{ fmtStat(Math.round(p.p90 ?? 0)) }}（带宽按最高值缩放）</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 图4 发布时间 -->
+        <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
+          <header class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">这批内容什么时候发的、还新不新？</h3>
+            <p class="text-[11px] text-muted-foreground">按原作发布时间分桶（不是采集时间）<span v-if="data.kpis.published_at_missing"> · 时间未知 {{ data.kpis.published_at_missing }} 条未进图</span></p></header>
+          <VChart :spec="publishSpec" :height="200" aria-label="发布时间分布" empty-text="没有带发布时间的素材" />
+        </section>
+      </div>
+
+      <!-- 图5 低粉散点 -->
+      <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
+        <header class="flex flex-wrap items-start justify-between gap-2">
+          <div class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">小账号的爆款在哪？</h3>
+            <p class="text-[11px] text-muted-foreground">粉丝 vs 点赞（对数轴）· 已画 {{ data.low_fans_points.length }}/{{ data.low_fans_points_total }} 条 · {{ data.kpis.fans_missing }} 条因缺粉丝数据未画 · 门槛粉丝 ≤{{ fmtStat(data.rules_snapshot.low_fans_max) }}、点赞 ≥{{ fmtStat(data.rules_snapshot.low_fans_min_likes) }}、赞粉比 ≥1</p></div>
+          <Button size="sm" variant="outline" @click="drill({ kinds: ['低粉爆款'], sort: 'ratio' })">去挑低粉爆款 →</Button>
+        </header>
+        <VChart :spec="scatterSpec" :height="260" aria-label="粉丝点赞散点" empty-text="没有同时带粉丝和点赞数据的素材" @chart-click="onScatterClick" />
+      </section>
+
+      <div class="grid gap-3 lg:grid-cols-2">
+        <!-- 图6 完整度 -->
+        <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
+          <header class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">多少条能直接用、缺什么？</h3>
+            <p class="text-[11px] text-muted-foreground">完整=正文/图集/视频齐全；稿序来源天然偏摘要级，缺项在卡片上可补采</p></header>
+          <div class="flex h-5 overflow-hidden rounded" role="img" :aria-label="`完整 ${data.completeness.by_level.full} 条，摘要 ${data.completeness.by_level.summary} 条，只有线索 ${data.completeness.by_level.stub} 条`">
+            <div class="bg-primary" :style="{ width: levelPct('full') }" />
+            <div class="bg-primary/40" :style="{ width: levelPct('summary') }" />
+            <div class="bg-secondary" :style="{ width: levelPct('stub') }" />
+          </div>
+          <p class="text-[11.5px] text-muted-foreground">完整 {{ data.completeness.by_level.full }} · 摘要级 {{ data.completeness.by_level.summary }} · 只有线索 {{ data.completeness.by_level.stub }}</p>
+          <ul class="grid gap-1 text-[12px]">
+            <li v-for="m in data.completeness.missing_rank" :key="m.field" class="flex justify-between">
+              <span>缺{{ missingLabel(m.field) }}</span><span class="text-muted-foreground">{{ m.count }} 条</span>
+            </li>
+          </ul>
+          <ul class="grid gap-1 border-t border-border pt-2 text-[11.5px] text-muted-foreground">
+            <li v-for="p in data.completeness.by_platform" :key="p.platform" class="flex justify-between gap-2">
+              <button type="button" class="hover:underline" @click="drill({ platforms: [p.platform] })">{{ p.label }}</button>
+              <span>完整 {{ p.full }}/{{ p.total }} · 线索 {{ p.stub }}</span>
+            </li>
+          </ul>
+        </section>
+
+        <!-- 图7 最近一批采集漏斗（单批，本地留存） -->
+        <section class="grid content-start gap-2 rounded-xl border border-border bg-card p-3.5">
+          <header class="grid gap-0.5"><h3 class="text-[13.5px] font-semibold">最近采集都采了什么、过滤掉了什么？</h3>
+            <p class="text-[11px] text-muted-foreground">只显示最近一批（本机留存）；当前门槛：抖音点赞 ≥{{ data.rules_snapshot.platform_min_likes.douyin ?? '—' }}、小红书 ≥{{ data.rules_snapshot.platform_min_likes.xiaohongshu ?? '—' }}、公众号阅读 ≥{{ data.rules_snapshot.platform_min_reads.wechat ?? '—' }}</p></header>
+          <template v-if="lastBatch">
+            <p class="text-[11.5px] text-muted-foreground">{{ fmtTime(lastBatch.at) }} · 通道返回 {{ lastBatch.fetched ?? 0 }} 条</p>
+            <ul class="grid gap-1.5 text-[12.5px]">
+              <li v-for="row in batchRows" :key="row.label" class="grid grid-cols-[110px_1fr_52px] items-center gap-2">
+                <span>{{ row.label }}</span>
+                <span class="h-2.5 rounded bg-secondary"><span class="block h-full rounded bg-primary/70" :style="{ width: batchPct(row.value) }" /></span>
+                <span class="text-right tabular-nums">{{ row.value }}</span>
+              </li>
+            </ul>
+            <p v-if="lastBatch.reason" class="text-[11.5px] text-muted-foreground">{{ lastBatch.reason }}</p>
+          </template>
+          <p v-else class="py-6 text-center text-[12px] text-muted-foreground">还没有本机采集记录，点上方「按规则采集一批」后这里显示过滤明细。</p>
+        </section>
+      </div>
+
+      <!-- Top 素材 -->
+      <section class="grid gap-2" aria-label="先挑这几条">
+        <header class="flex items-center justify-between gap-2">
+          <h3 class="text-[13.5px] font-semibold">先挑这几条</h3>
+          <span class="text-[11px] text-muted-foreground">分平台按原生指标各取前列，不跨平台混排</span>
+        </header>
+        <div class="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+          <ContentCard v-for="item in data.top_items" :key="item.id" :item="item" @open="navigateTo(`/writing?source=${item.id}`)" />
+        </div>
+      </section>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import ContentCard from '~/components/platform-content/ContentCard.vue';
+import { fmtStat } from '~/components/platform-content/types';
+import { SOURCE_PLATFORMS } from '~/composables/useSourcesFilter';
+import { chartAxes, chartColors, chartLegend, chartTooltip } from '~/utils/chart-theme';
+
+const api = useApi();
+const workspace = useWorkspace();
+const route = useRoute();
+
+const DAY_OPTIONS = [
+  { value: 1, label: '近 24 小时' },
+  { value: 7, label: '近 7 天' },
+  { value: 30, label: '近 30 天' },
+];
+const days = ref([1, 7, 30].includes(Number(route.query.days)) ? Number(route.query.days) : 7);
+const selectedPlatforms = ref<string[]>(String(route.query.platforms ?? '').split(',').filter(Boolean));
+const platformOptions = SOURCE_PLATFORMS.filter((p) => p.key !== 'saved');
+const data = ref<any>(null);
+const loading = ref(true);
+const error = ref('');
+const collecting = ref(false);
+const collectStatus = ref('');
+const lastBatch = ref<any>(null);
+
+const conclusionLabel = (kind: string) => ({ opportunity: '机会', keyword: '关键词成效', health: '数据健康' }[kind] ?? '结论');
+const missingLabel = (f: string) => ({ body: '正文', cover: '封面', images: '图片数组', video: '视频直链', author_avatar: '作者头像', form_probe: '形态待探' }[f] ?? f);
+const fmtTime = (v: any) => {
+  if (!v) return '—';
+  const t = new Date(v);
+  if (Number.isNaN(t.getTime())) return '—';
+  const diff = Date.now() - t.getTime();
+  if (diff < 36e5) return `${Math.max(1, Math.round(diff / 6e4))} 分钟前`;
+  if (diff < 864e5) return `${Math.round(diff / 36e5)} 小时前`;
+  return `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+};
+const pct = (v: any, max: number) => `${Math.min(100, Math.max(0, ((Number(v) || 0) / max) * 100))}%`;
+const widthPct = (a: any, b: any, max: number) => `${Math.max(1, ((Number(b) || 0) - (Number(a) || 0)) / max * 100)}%`;
+const levelPct = (level: string) => {
+  const total = data.value?.range.sample_total || 1;
+  return `${((data.value?.completeness.by_level[level] ?? 0) / total) * 100}%`;
+};
+
+const resolveWs = async () => {
+  if (workspace.value?.id) return workspace.value.id;
+  try { await loadSession(); } catch { /* 未登录 */ }
+  return workspace.value?.id ?? (await ensureWorkspace())?.id ?? '';
+};
+
+const load = async () => {
+  const id = await resolveWs();
+  if (!id) { loading.value = false; error.value = '未找到工作台，请刷新重试'; return; }
+  loading.value = true;
+  error.value = '';
+  try {
+    const qs = new URLSearchParams({ days: String(days.value) });
+    if (selectedPlatforms.value.length) qs.set('platforms', selectedPlatforms.value.join(','));
+    data.value = await api.get(`/workspaces/${id}/sources/analysis?${qs}`);
+  } catch (e: any) {
+    error.value = `加载失败：${e?.message ?? '未知错误'}`;
+  } finally {
+    loading.value = false;
+  }
+};
+const setDays = (d: number) => { days.value = d; void load(); };
+const togglePlatform = (key: string) => {
+  selectedPlatforms.value = selectedPlatforms.value.includes(key)
+    ? selectedPlatforms.value.filter((p) => p !== key)
+    : [...selectedPlatforms.value, key];
+  void load();
+};
+
+/** 下钻协议：筛选参数经 URL query 交给选题页（platforms/keyword/kinds/days/sort） */
+const drill = (d: any = {}) => {
+  const query: Record<string, string> = {};
+  const platforms = d.platforms?.length ? d.platforms : selectedPlatforms.value;
+  if (platforms?.length) query.platforms = platforms.join(',');
+  if (d.keyword) query.keyword = d.keyword;
+  if (d.kinds?.length) query.kinds = d.kinds.join(',');
+  query.days = d.days ?? (days.value === 1 ? '近 24 小时' : `近 ${days.value} 天`);
+  if (d.sort) query.sort = d.sort;
+  navigateTo({ path: '/sources', query });
+};
+const datumOf = (params: any) => params?.datum?.datum ?? params?.datum ?? {};
+const onPlatformClick = (params: any) => { const p = datumOf(params).platform; if (p) drill({ platforms: [p] }); };
+const onKeywordClick = (params: any) => { const k = datumOf(params).keyword; if (k) drill({ keyword: k }); };
+const onScatterClick = (params: any) => { const id = datumOf(params).id; if (id) navigateTo(`/writing?source=${id}`); };
+
+const collect = async () => {
+  const id = await resolveWs();
+  if (!id) { notify('采集失败：未找到工作台'); return; }
+  collecting.value = true;
+  collectStatus.value = '按规则采集中，正在调用采集通道…';
+  try {
+    const res = await api.post(`/workspaces/${id}/sources/collect`, { mode: 'rules' });
+    const jobId = res?.job_id;
+    if (!jobId) throw new Error('采集任务创建失败');
+    let job: any = null;
+    for (let i = 0; i < 90; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      job = await api.get(`/workspaces/${id}/jobs/${jobId}`);
+      if (['success', 'failed', 'cancelled'].includes(job?.status)) break;
+      collectStatus.value = `采集中…（${job?.stageLabel || job?.status || '进行中'}）`;
+    }
+    if (job?.status !== 'success') throw new Error(job?.error || '采集任务未完成，稍后刷新查看');
+    const r = job.result ?? {};
+    lastBatch.value = { ...r, at: new Date().toISOString() };
+    try { localStorage.setItem('metadream:last-collect-batch', JSON.stringify(lastBatch.value)); } catch { /* noop */ }
+    collectStatus.value = r.degraded || !(Number(r.added ?? 0) + Number(r.updated ?? 0))
+      ? (r.reason || '本次采集没有新数据（采集免费，未扣积分）。')
+      : `采集完成：新增 ${r.added ?? 0} 条、更新 ${r.updated ?? 0} 条。`;
+    await load();
+  } catch (e: any) {
+    collectStatus.value = `采集失败：${e?.message ?? '未知错误'}`;
+    notify(e?.message ?? '采集失败');
+  } finally {
+    collecting.value = false;
+  }
+};
+
+const batchRows = computed(() => {
+  const r = lastBatch.value ?? {};
+  return [
+    { label: '通道返回', value: Number(r.fetched ?? 0) },
+    { label: '排除词过滤', value: Number(r.filtered_exclude ?? 0) },
+    { label: '点赞门槛过滤', value: Number(r.filtered_min_likes ?? 0) },
+    { label: '阅读门槛过滤', value: Number(r.filtered_min_reads ?? 0) },
+    { label: '超期过滤', value: Number(r.filtered_days ?? 0) },
+    { label: '失效/违规过滤', value: Number(r.filtered_unavailable ?? 0) },
+    { label: '新增入库', value: Number(r.added ?? 0) },
+    { label: '更新已有', value: Number(r.updated ?? 0) },
+  ];
+});
+const batchPct = (v: number) => `${Math.min(100, (v / Math.max(1, Number(lastBatch.value?.fetched ?? 0))) * 100)}%`;
+
+const platformSpec = computed<Record<string, any> | null>(() => {
+  const list = data.value?.by_platform ?? [];
+  if (!list.length) return null;
+  const values = list.map((p: any) => ({ ...p, name: p.label, value: p.count, countText: `${p.count} 条`, shareText: `${Math.round(p.share * 100)}%` }));
+  return {
+    type: 'bar', direction: 'horizontal', background: 'transparent',
+    data: [{ id: 'platform', values }], xField: 'value', yField: 'name',
+    style: { fill: chartColors.primary(), cornerRadius: [0, 3, 3, 0] },
+    label: { visible: true, position: 'right', style: { fontSize: 11, fill: chartColors.axisText() }, formatMethod: (v: any) => String(typeof v === 'object' ? v?.value : v) },
+    axes: [
+      { orient: 'left', type: 'band', label: { style: { fontSize: 11, fill: chartColors.axisText() } }, grid: { visible: false }, domainLine: { visible: false }, tick: { visible: false } },
+      { orient: 'bottom', type: 'linear', label: { style: { fontSize: 10, fill: chartColors.axisText() } }, grid: { visible: true, style: { stroke: chartColors.grid(), lineWidth: 1 } }, domainLine: { visible: false }, tick: { visible: false } },
+    ],
+    legends: chartLegend(false),
+    tooltip: { ...chartTooltip, content: [{ key: '平台', value: 'name' }, { key: '入库', value: 'countText' }, { key: '占比', value: 'shareText' }] },
+  };
+});
+
+const keywordSpec = computed<Record<string, any> | null>(() => {
+  const list = data.value?.by_keyword ?? [];
+  if (!list.length) return null;
+  const values = list.map((k: any) => ({ ...k, name: k.keyword, value: k.count, countText: k.count ? `${k.count} 条` : '未采到' }));
+  return {
+    type: 'bar', direction: 'horizontal', background: 'transparent',
+    data: [{ id: 'keyword', values }], xField: 'value', yField: 'name',
+    style: { fill: (d: any) => (d.count ? chartColors.primary() : chartColors.grid()), cornerRadius: [0, 3, 3, 0] },
+    label: { visible: true, position: 'right', style: { fontSize: 11, fill: chartColors.axisText() }, formatMethod: (v: any) => String(typeof v === 'object' ? v?.value : v) },
+    axes: [
+      { orient: 'left', type: 'band', label: { style: { fontSize: 11, fill: chartColors.axisText() } }, grid: { visible: false }, domainLine: { visible: false }, tick: { visible: false } },
+      { orient: 'bottom', type: 'linear', label: { style: { fontSize: 10, fill: chartColors.axisText() } }, grid: { visible: true, style: { stroke: chartColors.grid(), lineWidth: 1 } }, domainLine: { visible: false }, tick: { visible: false } },
+    ],
+    legends: chartLegend(false),
+    tooltip: { ...chartTooltip, content: [{ key: '关键词', value: 'name' }, { key: '入库', value: 'countText' }] },
+  };
+});
+
+const publishSpec = computed<Record<string, any> | null>(() => {
+  const buckets = data.value?.publish_buckets ?? [];
+  if (!buckets.some((b: any) => b.total)) return null;
+  const platforms: string[] = [...new Set(buckets.flatMap((b: any) => Object.keys(b.by_platform)))];
+  const labelOf = (p: string) => data.value.by_platform.find((x: any) => x.platform === p)?.label ?? p;
+  const values = buckets.flatMap((b: any) => platforms.map((p) => ({
+    bucket: b.bucket, platform: p, name: labelOf(p), value: b.by_platform[p] ?? 0,
+  }))).filter((v: any) => v.value > 0);
+  return {
+    type: 'bar', stack: true, background: 'transparent',
+    data: [{ id: 'publish', values }], xField: 'bucket', yField: 'value', seriesField: 'name',
+    axes: chartAxes(), legends: chartLegend(platforms.length > 1),
+    tooltip: { ...chartTooltip, content: [{ key: '平台', value: 'name' }, { key: '条数', value: 'value' }] },
+  };
+});
+
+const scatterSpec = computed<Record<string, any> | null>(() => {
+  const points = data.value?.low_fans_points ?? [];
+  if (!points.length) return null;
+  const values = points.map((p: any) => ({
+    ...p, fansText: `${fmtStat(p.fans)} 粉`, likesText: `${fmtStat(p.likes)} 赞`,
+  }));
+  return {
+    type: 'scatter', background: 'transparent',
+    data: [{ id: 'points', values }], xField: 'fans', yField: 'likes', seriesField: 'label',
+    point: { style: { size: 7, opacity: (d: any) => (d.low_fans ? 0.95 : 0.45) } },
+    axes: [
+      { orient: 'bottom', type: 'log', label: { style: { fontSize: 10, fill: chartColors.axisText() }, formatMethod: (v: any) => fmtStat(Number(v)) }, grid: { visible: true, style: { stroke: chartColors.grid(), lineWidth: 1 } }, domainLine: { visible: false }, tick: { visible: false }, title: { visible: true, text: '粉丝', style: { fontSize: 11, fill: chartColors.axisText() } } },
+      { orient: 'left', type: 'log', label: { style: { fontSize: 10, fill: chartColors.axisText() }, formatMethod: (v: any) => fmtStat(Number(v)) }, grid: { visible: true, style: { stroke: chartColors.grid(), lineWidth: 1 } }, domainLine: { visible: false }, tick: { visible: false }, title: { visible: true, text: '点赞', style: { fontSize: 11, fill: chartColors.axisText() } } },
+    ],
+    legends: chartLegend(true),
+    tooltip: { ...chartTooltip, content: [{ key: '标题', value: 'title' }, { key: '粉丝', value: 'fansText' }, { key: '点赞', value: 'likesText' }] },
+  };
+});
+
+watch(() => workspace.value?.id, (id, prev) => { if (id && id !== prev) void load(); });
+onMounted(() => {
+  try { lastBatch.value = JSON.parse(localStorage.getItem('metadream:last-collect-batch') ?? 'null'); } catch { lastBatch.value = null; }
+  void load();
+});
+</script>

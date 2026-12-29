@@ -131,6 +131,7 @@ const toggleCollapse = () => {
 const STAGE_MAP: Record<string, string> = {
   '/today': '今天从哪开始',
   '/sources': '选题',
+  '/insights': '热点分析',
   '/writing': '成稿',
   '/library': '成稿',
   '/cover': '视频封面',

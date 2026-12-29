@@ -1,0 +1,285 @@
+import { Injectable } from '@nestjs/common';
+import { StorageService } from '../storage/storage.service';
+import { normalizePlatform, platformLabel } from '../common/catalog/catalog';
+import { DEFAULT_PLATFORM_MIN_LIKES, DEFAULT_PLATFORM_MIN_READS } from '../workspaces/templates';
+
+/**
+ * 热点分析聚合（P0）：后端一次算完整页，前端只渲染。
+ * 口径硬规矩（思考文档 §6）：分平台原生指标不混算、null 不进分位、
+ * 中位数不用均值、published_at 与 created_at（入库/采集）分开、
+ * 关键词可重复计数、结论数字与图表同源。
+ */
+
+const num = (v: any): number | null => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+const pos = (v: any): number | null => { const n = num(v); return n != null && n > 0 ? n : null; };
+const ts = (v: any): number | null => { const t = new Date(v ?? '').getTime(); return Number.isFinite(t) ? t : null; };
+const iso = (t: number | null) => (t == null ? null : new Date(t).toISOString());
+const parseJson = (v: any, fallback: any) => { try { return v ? JSON.parse(v) : fallback; } catch { return fallback; } };
+
+export function percentile(sorted: number[], q: number): number | null {
+  if (!sorted.length) return null;
+  if (sorted.length === 1) return sorted[0];
+  const idx = (sorted.length - 1) * q;
+  const lo = Math.floor(idx); const hi = Math.ceil(idx);
+  return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+export const median = (values: number[]) => percentile([...values].sort((a, b) => a - b), 0.5);
+
+/** 平台原生指标：公众号看阅读，B站/YouTube 看播放，视频号看在看（无在看回落点赞并标明），其余点赞 */
+export function nativeMetricOf(platform: string, rows: any[]): { key: string; label: string } {
+  if (platform === 'wechat') return { key: 'reads', label: '阅读' };
+  if (platform === 'bilibili' || platform === 'youtube') return { key: 'plays', label: '播放' };
+  if (platform === 'wechat_channels') {
+    return rows.some((r) => num(r.watch) != null) ? { key: 'watch', label: '在看' } : { key: 'likes', label: '点赞' };
+  }
+  return { key: 'likes', label: '点赞' };
+}
+const metricValue = (r: any, key: string) => (key === 'plays' || key === 'fans' ? pos(r[key]) : num(r[key]));
+
+@Injectable()
+export class SourcesAnalysisService {
+  constructor(private readonly db: StorageService) {}
+
+  private rules(workspaceId: string) {
+    const row = this.db.get('SELECT collect_rules FROM workspace_settings WHERE workspace_id = ?', workspaceId) as any;
+    const parsed = parseJson(row?.collect_rules, {});
+    const clampMap = (v: any, defaults: Record<string, number>) => {
+      const out: Record<string, number> = { ...defaults };
+      if (v && typeof v === 'object') for (const [k, val] of Object.entries(v)) {
+        const n = Number(val); if (Number.isFinite(n)) out[normalizePlatform(k)] = Math.max(0, Math.round(n));
+      }
+      return out;
+    };
+    const int = (v: any, d: number) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n) : d; };
+    return {
+      keywords: (Array.isArray(parsed.keywords) ? parsed.keywords : []).map((k: any) => String(k).trim()).filter(Boolean).slice(0, 20),
+      exclude: (Array.isArray(parsed.exclude) ? parsed.exclude : []).map((k: any) => String(k).trim()).filter(Boolean).slice(0, 20),
+      days: int(parsed.days, 7),
+      per_platform: int(parsed.per_platform, 10),
+      platform_min_likes: clampMap(parsed.platform_min_likes, DEFAULT_PLATFORM_MIN_LIKES),
+      platform_min_reads: clampMap(parsed.platform_min_reads, DEFAULT_PLATFORM_MIN_READS),
+      low_fans_max: int(parsed.low_fans_max, 10000),
+      low_fans_min_likes: int(parsed.low_fans_min_likes, 1000),
+    };
+  }
+
+  private completeness(r: any, imageCount: number) {
+    const stored = parseJson(r.completeness_json, null);
+    const missing: string[] = [];
+    const hasBody = String(r.fulltext ?? '').trim().length > 40;
+    if (!String(r.cover_url ?? '').trim() && !imageCount) missing.push('cover');
+    if ((r.form === 'rich_article' || r.form === 'card_note') && !hasBody) missing.push('body');
+    if (r.form === 'card_note' && !imageCount) missing.push('images');
+    if (r.form === 'short_video' && !String(r.video_url ?? '').trim()) missing.push('video');
+    if (!String(r.author_avatar_url ?? '').trim()) missing.push('author_avatar');
+    if (stored?.level && Array.isArray(stored.missing)) return { level: stored.level, missing: stored.missing };
+    const core = missing.filter((m) => m !== 'author_avatar');
+    const level = !core.length ? 'full' : core.includes('body') && core.includes('cover') ? 'stub' : 'summary';
+    return { level, missing };
+  }
+
+  analysis(workspaceId: string, q: { days?: string; platforms?: string }) {
+    const days = [1, 7, 30].includes(Number(q.days)) ? Number(q.days) : 7;
+    const platforms = String(q.platforms ?? '').split(',').map((p) => p.trim()).filter(Boolean).map((p) => normalizePlatform(p));
+    const rules = this.rules(workspaceId);
+    const all = this.db.all('SELECT * FROM sources WHERE workspace_id = ?', workspaceId) as any[];
+    const imageCounts = new Map<string, number>();
+    try {
+      for (const r of this.db.all(
+        'SELECT si.source_id AS id, COUNT(*) AS n FROM source_images si JOIN sources s ON s.id=si.source_id WHERE s.workspace_id=? GROUP BY si.source_id',
+        workspaceId) as any[]) imageCounts.set(String(r.id), Number(r.n) || 0);
+    } catch { /* 无图集表时按 0 */ }
+
+    const cut = Date.now() - days * 864e5;
+    const rows = all.filter((r) => {
+      if (platforms.length && !platforms.includes(r.platform)) return false;
+      const p = ts(r.published_at);
+      return p == null || p >= cut; // 发布时间缺失不冒充、单列计数，不直接丢弃
+    });
+    const isLowFans = (r: any) => {
+      const fans = pos(r.fans); const likes = num(r.likes);
+      return fans != null && likes != null && fans <= rules.low_fans_max && likes >= rules.low_fans_min_likes && likes / fans >= 1;
+    };
+    const enriched = rows.map((r) => ({ r, low: isLowFans(r), comp: this.completeness(r, imageCounts.get(String(r.id)) ?? 0) }));
+
+    // 平台构成 + 原生指标分位
+    const byPlatformMap = new Map<string, any[]>();
+    for (const { r } of enriched) byPlatformMap.set(r.platform, [...(byPlatformMap.get(r.platform) ?? []), r]);
+    const by_platform = [...byPlatformMap.entries()].map(([platform, list]) => {
+      const native = nativeMetricOf(platform, list);
+      const values = list.map((r) => metricValue(r, native.key)).filter((v): v is number => v != null).sort((a, b) => a - b);
+      const enough = values.length >= 10;
+      return {
+        platform, label: platformLabel(platform as any), count: list.length,
+        share: rows.length ? list.length / rows.length : 0,
+        native_metric: native.key, native_label: native.label,
+        metric_sample: values.length, metric_coverage: list.length ? values.length / list.length : 0,
+        median: enough || values.length ? percentile(values, 0.5) : null,
+        p25: enough ? percentile(values, 0.25) : null,
+        p75: enough ? percentile(values, 0.75) : null,
+        p90: enough ? percentile(values, 0.9) : null,
+        max: values.length ? values[values.length - 1] : null,
+        low_fans_count: list.filter(isLowFans).length,
+      };
+    }).sort((a, b) => b.count - a.count);
+
+    // 关键词成效（含零产出已配词；一词多命中重复计数）
+    const hay = (r: any) => `${r.title ?? ''} ${r.digest ?? ''} ${r.author ?? ''} ${(parseJson(r.topics_json, []) as any[]).join(' ')}`.toLowerCase();
+    const by_keyword = rules.keywords.map((keyword: string) => {
+      const hit = enriched.filter(({ r }) => hay(r).includes(keyword.toLowerCase()));
+      const counts = new Map<string, number>();
+      for (const { r } of hit) counts.set(r.platform, (counts.get(r.platform) ?? 0) + 1);
+      const dominant = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+      const native = dominant ? nativeMetricOf(dominant, hit.map((h) => h.r)) : null;
+      const values = dominant && native
+        ? hit.filter(({ r }) => r.platform === dominant).map(({ r }) => metricValue(r, native.key)).filter((v): v is number => v != null)
+        : [];
+      return {
+        keyword, count: hit.length, low_fans_count: hit.filter((h) => h.low).length,
+        dominant_platform: dominant, native_label: native?.label ?? null,
+        median_native: values.length ? median(values) : null, median_sample: values.length,
+      };
+    }).sort((a: any, b: any) => b.count - a.count);
+
+    // 发布时间桶（published_at；缺失单列）
+    const buckets = new Map<string, Record<string, number>>();
+    const bucketKeys: string[] = [];
+    const nowDate = new Date();
+    if (days === 1) {
+      for (let i = 23; i >= 0; i--) { const d = new Date(nowDate.getTime() - i * 36e5); bucketKeys.push(`${String(d.getHours()).padStart(2, '0')}:00`); }
+    } else {
+      // 滚动窗边缘日是半天：桶键多带一天（days+1 个），否则边缘日素材进 KPI 不进图，图表与结论不同源
+      for (let i = days; i >= 0; i--) { const d = new Date(nowDate.getTime() - i * 864e5); bucketKeys.push(`${d.getMonth() + 1}/${d.getDate()}`); }
+    }
+    for (const k of bucketKeys) buckets.set(k, {});
+    let publishedMissing = 0;
+    for (const { r } of enriched) {
+      const p = ts(r.published_at);
+      if (p == null) { publishedMissing++; continue; }
+      const d = new Date(p);
+      const key = days === 1 ? `${String(d.getHours()).padStart(2, '0')}:00` : `${d.getMonth() + 1}/${d.getDate()}`;
+      const bucket = buckets.get(key); if (!bucket) continue;
+      bucket[r.platform] = (bucket[r.platform] ?? 0) + 1;
+    }
+    const publish_buckets = bucketKeys.map((bucket) => ({
+      bucket, by_platform: buckets.get(bucket) ?? {},
+      total: Object.values(buckets.get(bucket) ?? {}).reduce((n, v) => n + v, 0),
+    }));
+
+    // 低粉散点（粉丝/点赞都非 null 才画）
+    const lowPointsAll = enriched.filter(({ r }) => pos(r.fans) != null && num(r.likes) != null);
+    const low_fans_points = lowPointsAll.slice(0, 200).map(({ r, low }) => ({
+      id: r.id, platform: r.platform, label: platformLabel(r.platform as any),
+      fans: pos(r.fans), likes: num(r.likes), title: r.title ?? '', low_fans: low,
+    }));
+
+    // 完整度
+    const byLevel = { full: 0, summary: 0, stub: 0 } as Record<string, number>;
+    const missingRank = new Map<string, number>();
+    const compByPlatform = new Map<string, Record<string, number>>();
+    for (const { r, comp } of enriched) {
+      byLevel[comp.level] = (byLevel[comp.level] ?? 0) + 1;
+      for (const m of comp.missing) missingRank.set(m, (missingRank.get(m) ?? 0) + 1);
+      const rec = compByPlatform.get(r.platform) ?? { full: 0, summary: 0, stub: 0, total: 0 };
+      rec[comp.level]++; rec.total++; compByPlatform.set(r.platform, rec);
+    }
+    const completeness = {
+      by_level: byLevel,
+      missing_rank: [...missingRank.entries()].map(([field, count]) => ({ field, count })).sort((a, b) => b.count - a.count),
+      by_platform: [...compByPlatform.entries()].map(([platform, v]): any => ({ platform, label: platformLabel(platform as any), ...v })),
+    };
+
+    const latestPublished = Math.max(...rows.map((r) => ts(r.published_at) ?? -Infinity), -Infinity);
+    const lastCollected = Math.max(...all.map((r) => ts(r.created_at) ?? -Infinity), -Infinity);
+    const lowFansCount = enriched.filter((e) => e.low).length;
+    const kpis = {
+      total: rows.length, platform_count: by_platform.length,
+      latest_published_at: Number.isFinite(latestPublished) ? iso(latestPublished) : null,
+      last_collected_at: Number.isFinite(lastCollected) ? iso(lastCollected) : null,
+      low_fans_count: lowFansCount,
+      full_ratio: rows.length ? byLevel.full / rows.length : 0,
+      published_at_missing: publishedMissing,
+      fans_missing: enriched.filter(({ r }) => pos(r.fans) == null).length,
+    };
+
+    // 结论卡（规则生成，数字与图表同源）
+    const conclusions: any[] = [];
+    if (lowFansCount > 0) {
+      const top = [...by_platform].sort((a, b) => b.low_fans_count - a.low_fans_count)[0];
+      conclusions.push({
+        kind: 'opportunity',
+        text: `近 ${days === 1 ? '24 小时' : `${days} 天`}有 ${lowFansCount} 条低粉爆款${top?.low_fans_count ? `，${top.label}占大头` : ''}——小账号也能爆的题材在这里，先挑这类。`,
+        evidence: { value: lowFansCount, label: '低粉爆款' },
+        drill: { kinds: ['低粉爆款'], sort: 'ratio', days: days === 1 ? '近 24 小时' : `近 ${days} 天` },
+        drill_label: `去挑这 ${lowFansCount} 条`,
+      });
+    }
+    const bestKeyword = by_keyword.find((k: any) => k.count >= 3);
+    if (bestKeyword) conclusions.push({
+      kind: 'keyword',
+      text: `「${bestKeyword.keyword}」这批产出最好：入库 ${bestKeyword.count} 条${bestKeyword.median_native != null ? `，${bestKeyword.native_label}中位数 ${Math.round(bestKeyword.median_native)}` : ''}。`,
+      evidence: { value: bestKeyword.count, label: '入库条数' },
+      drill: { keyword: bestKeyword.keyword }, drill_label: '看这批素材',
+    });
+    const wechat = completeness.by_platform.find((p: any) => p.platform === 'wechat');
+    const staleDays = Number.isFinite(lastCollected) ? Math.floor((Date.now() - lastCollected) / 864e5) : null;
+    if (wechat && wechat.total && wechat.full / wechat.total < 0.5) conclusions.push({
+      kind: 'health',
+      text: `公众号这批 ${wechat.total} 条里只有 ${wechat.full} 条信息完整，多数缺正文——挑中后可能要打开原文手动粘贴补正文。`,
+      evidence: { value: wechat.total - wechat.full, label: '公众号待补' },
+      drill: { platforms: ['wechat'] }, drill_label: '看公众号素材',
+    });
+    else if (staleDays != null && staleDays >= 2) conclusions.push({
+      kind: 'health',
+      text: `最近一次采集是 ${staleDays} 天前，热点可能已凉——先按规则采一批再看。`,
+      evidence: { value: staleDays, label: '天未采集' }, drill: {}, drill_label: '去选题页采集',
+    });
+    else if (rows.length && kpis.full_ratio < 0.4) conclusions.push({
+      kind: 'health',
+      text: `这批只有 ${Math.round(kpis.full_ratio * 100)}% 能直接用，其余缺正文/图集/封面，卡片上可点「补采详情」。`,
+      evidence: { value: Math.round(kpis.full_ratio * 100), label: '% 可直接用' },
+      drill: {}, drill_label: '去选题页挑素材',
+    });
+
+    // Top 素材：分平台各取原生指标前 3，不跨平台混排
+    const top_items: any[] = [];
+    for (const p of by_platform) {
+      const list = enriched.filter(({ r }) => r.platform === p.platform)
+        .sort((a, b) => (metricValue(b.r, p.native_metric) ?? -1) - (metricValue(a.r, p.native_metric) ?? -1)
+          || (ts(b.r.published_at) ?? 0) - (ts(a.r.published_at) ?? 0))
+        .slice(0, 3);
+      for (const { r, low, comp } of list) top_items.push({
+        id: r.id, platform: r.platform, platform_label: p.label, form: r.form, kind: r.kind,
+        title: r.title, author: r.author, url: r.url, published_at: r.published_at, created_at: r.created_at,
+        cover: String(r.cover_url ?? '').startsWith('/api/images/') ? r.cover_url
+          : r.cover_url ? `/api/workspaces/${encodeURIComponent(workspaceId)}/sources/${encodeURIComponent(r.id)}/cover` : '',
+        cover_url: r.cover_url ?? '', likes: num(r.likes), fans: pos(r.fans), low_fans: low,
+        metrics: { likes: num(r.likes), collects: num(r.collects), comments: num(r.comments), shares: num(r.shares), plays: pos(r.plays), reads: num(r.reads), watch: num(r.watch) },
+        stats: { likes: num(r.likes), collects: num(r.collects), comments: num(r.comments), shares: num(r.shares), plays: pos(r.plays), reads: num(r.reads), watch: num(r.watch) },
+        completeness: comp, native_label: p.native_label, native_value: metricValue(r, p.native_metric),
+        content: {
+          id: r.id, platform: r.platform, form: r.form ?? 'card_note', kind: r.kind ?? 'work', source_id: r.id,
+          url: r.url ?? '', title: r.title ?? '', body: null, digest: r.digest ?? null, blocks: null,
+          topics: parseJson(r.topics_json, []),
+          cover: r.cover_url ? { url: r.cover_url, proxy_url: String(r.cover_url).startsWith('/api/images/') ? r.cover_url : `/api/workspaces/${encodeURIComponent(workspaceId)}/sources/${encodeURIComponent(r.id)}/cover`, width: null, height: null, ratio: null, expires_at: null, source: 'platform' } : null,
+          images: [], image_count: imageCounts.get(String(r.id)) ?? 0, video: null, duration_s: pos(r.duration),
+          author: { id: r.author_id ?? null, nickname: r.author ?? null, avatar_url: r.author_avatar_url ?? null, follower_count: pos(r.fans), verified: r.author_verified == null ? null : !!r.author_verified },
+          stats: { likes: num(r.likes), collects: num(r.collects), comments: num(r.comments), shares: num(r.shares), plays: pos(r.plays), reads: num(r.reads), watch: num(r.watch) },
+          published_at: r.published_at ?? null, fetched_at: r.created_at ?? null, completeness: comp, enrichable: comp.level !== 'full',
+        },
+      });
+      if (top_items.length >= 10) break;
+    }
+
+    return {
+      range: { days, platforms, generated_at: new Date().toISOString(), sample_total: rows.length, workspace_total: all.length },
+      conclusions: conclusions.slice(0, 3), kpis, by_platform, by_keyword, publish_buckets,
+      low_fans_points, low_fans_points_total: lowPointsAll.length,
+      completeness, rules_snapshot: rules, top_items: top_items.slice(0, 10),
+    };
+  }
+}

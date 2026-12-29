@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { SourcesService } from './sources.service';
+import { SourcesAnalysisService } from './sources-analysis.service';
 import { CollectRiskGuard } from '../risk/collect-risk.guard';
 import { RiskService } from '../risk/risk.service';
 
@@ -9,6 +10,7 @@ export class SourcesController {
   constructor(
     private readonly svc: SourcesService,
     private readonly risk: RiskService,
+    private readonly analysisSvc: SourcesAnalysisService,
   ) {}
 
   @Get()
@@ -19,6 +21,10 @@ export class SourcesController {
 
   @Get('rising')
   rising(@Param('id') id: string) { return this.svc.rising(id); }
+
+  /** 热点分析聚合（P0）：结论/KPI/分平台分位/关键词/发布时间/低粉散点/完整度/Top，一次返回 */
+  @Get('analysis')
+  hotspotAnalysis(@Param('id') id: string, @Query() q: any) { return this.analysisSvc.analysis(id, q ?? {}); }
 
   @Post()
   create(@Param('id') id: string, @Body() body: any) { return this.svc.create(id, body); }

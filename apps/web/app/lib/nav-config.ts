@@ -124,6 +124,14 @@ export const NAV_TREE: NavNode[] = [
     label: '工作室',
     children: [
       {
+        key: 'insights',
+        label: '热点分析',
+        path: '/insights',
+        icon: 'chart-no-axes-combined',
+        subtitle: '这一批热点怎么样、先看哪，点图下钻选题',
+        keywords: ['热点分析', '分析', '热点', '采集结果', 'insights', 'analysis'],
+      },
+      {
         key: 'tasks',
         label: '任务与成果',
         path: '/tasks',

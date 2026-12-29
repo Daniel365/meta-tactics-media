@@ -37,8 +37,9 @@
         </form>
       </div>
       <!-- 素材库入口只在下方 SOURCE 卡里保留一个：标题区不再重复放「打开素材库」 -->
-      <div v-if="searchQuery" class="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="ghost" @click="clearSearch">清除搜索</Button>
+      <div class="flex flex-wrap items-center gap-2">
+        <Button v-if="searchQuery" size="sm" variant="ghost" @click="clearSearch">清除搜索</Button>
+        <Button size="sm" variant="outline" @click="navigateTo('/insights')">热点分析 →</Button>
       </div>
     </div>
 
@@ -1224,6 +1225,15 @@ const resumeExtractJobs = async () => {
 watch(() => workspace.value?.id, () => { load(); loadVideoIntel(); void resumeExtractJobs(); });
 onMounted(() => {
   registerSourcesFilterBridge(copilotFilterBridge);
+  /* 热点分析下钻：platforms/keyword/kinds/days/sort 经 URL query 进同一套筛选 state */
+  const drillPatch = normalizeSourcesFilterPatch({
+    platforms: String(route.query.platforms ?? ''),
+    keyword: String(route.query.keyword ?? ''),
+    kinds: String(route.query.kinds ?? ''),
+    days: String(route.query.days ?? ''),
+    sort: String(route.query.sort ?? ''),
+  });
+  if (Object.keys(drillPatch).length) Object.assign(filters.value, drillPatch);
   /* 旧直达链接 ?view=topics：今日推荐已收进抽屉，进页面直接打开抽屉 */
   if (route.query.view === 'topics') topicDrawerOpen.value = true;
   load();
