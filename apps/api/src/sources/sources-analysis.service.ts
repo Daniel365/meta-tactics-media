@@ -52,7 +52,7 @@ export const FORM_META: Record<string, { label: string }> = {
 
 /**
  * 网关 HotWord → 分析页 hot_words[]（纯函数可单测）。
- * source 只认稿序两路：platform_fields.live=雷达热点、rising=趋势建议；
+ * source 只认上游两路：platform_fields.live=正在起量、rising=趋势建议；内部字段不进 UI 文案；
  * 原始 platform_fields 不下发（体积大且含上游原文），hot_value 缺失保持 null 不假零。
  */
 export function mapHotWords(words: any[], platform: string): any[] {
@@ -70,12 +70,186 @@ export function mapHotWords(words: any[], platform: string): any[] {
       platform,
       platform_label: platformLabel(platform as any),
       source: pf.rising ? 'gxai_rising' : 'gxai_radar',
-      source_label: pf.rising ? '稿序趋势建议' : '稿序雷达热点',
+      source_label: pf.rising ? '趋势建议' : '正在起量',
       fetched_at: w?.fetched_at ?? null,
       url: typeof w?.url === 'string' ? w.url : null,
     });
   }
   return out;
+}
+
+
+/**
+ * 双窗变化聚合（七点 P0-7，§7）：本期 vs 上期等长窗，主题=采集关键词。
+ * 诚实口径：只数已入库素材的发布时间，缺失时间不进双窗并报覆盖率；
+ * 涨跌只报条数差不用百分比（小样本百分比误导）；样本不足明示降级，
+ * 不估算基线、不合成环比/曲线（旧飙升合成数已下线）。
+ * 抽屉（精简）与 insights 变化区（全量）共用这一份，数字同源。
+ */
+export function computeTrend(
+  rows: any[],
+  rules: { keywords: string[]; low_fans_max: number; low_fans_min_likes: number },
+  windowDays: number,
+  nowMs: number = Date.now(),
+) {
+  const w = [1, 3, 7, 14].includes(windowDays) ? windowDays : 7;
+  const W = w * 864e5;
+  const curFrom = nowMs - W;
+  const prevFrom = nowMs - 2 * W;
+  const isLowFans = (r: any) => {
+    const fans = pos(r.fans); const likes = num(r.likes);
+    return fans != null && likes != null && fans <= rules.low_fans_max && likes >= rules.low_fans_min_likes && likes / fans >= 1;
+  };
+  const dated = rows.filter((r) => ts(r.published_at) != null);
+  const inWin = (r: any, from: number, to: number) => { const t = ts(r.published_at); return t != null && t >= from && t < to; };
+  const current = dated.filter((r) => inWin(r, curFrom, nowMs + 1));
+  const previous = dated.filter((r) => inWin(r, prevFrom, curFrom));
+  const fresh24 = dated.filter((r) => inWin(r, nowMs - 864e5, nowMs + 1));
+
+  // 平台列：双窗内出现过的平台，按双窗总量排序（抽屉小表与 insights 全量同列序）
+  const platTotals = new Map<string, { current: number; previous: number }>();
+  for (const r of current) { const e = platTotals.get(r.platform) ?? { current: 0, previous: 0 }; e.current++; platTotals.set(r.platform, e); }
+  for (const r of previous) { const e = platTotals.get(r.platform) ?? { current: 0, previous: 0 }; e.previous++; platTotals.set(r.platform, e); }
+  const platforms = [...platTotals.entries()]
+    .map(([platform, v]) => ({ platform, label: platformLabel(platform as any), current: v.current, previous: v.previous, diff: v.current - v.previous }))
+    .sort((a, b) => (b.current + b.previous) - (a.current + a.previous));
+
+  // 参考原作挑选：原生指标除以该平台本期中位数再比，公众号阅读不碾压抖音点赞
+  const nativeMedian = new Map<string, number>();
+  for (const p of platforms) {
+    const list = current.filter((r) => r.platform === p.platform);
+    const native = nativeMetricOf(p.platform, list);
+    const values = list.map((r) => metricValue(r, native.key)).filter((v): v is number => v != null);
+    nativeMedian.set(p.platform, Math.max(1, median(values) ?? 1));
+  }
+  const referenceOf = (hits: any[]) => {
+    if (!hits.length) return null;
+    const scored = hits.map((r) => {
+      const native = nativeMetricOf(r.platform, [r]);
+      const value = metricValue(r, native.key);
+      return { r, native, value, score: (isLowFans(r) ? 1000 : 0) + (value ?? 0) / (nativeMedian.get(r.platform) ?? 1) };
+    }).sort((a, b) => b.score - a.score || (ts(b.r.published_at) ?? 0) - (ts(a.r.published_at) ?? 0));
+    const { r, native, value } = scored[0];
+    return {
+      id: r.id, title: r.title ?? '', platform: r.platform, platform_label: platformLabel(r.platform as any),
+      author: r.author ?? null, url: r.url ?? null, published_at: r.published_at ?? null,
+      native_label: native.label, native_value: value, low_fans: isLowFans(r),
+    };
+  };
+
+  const hay = (r: any) => `${r.title ?? ''} ${r.digest ?? ''} ${r.author ?? ''} ${(parseJson(r.topics_json, []) as any[]).join(' ')}`.toLowerCase();
+  const themes = rules.keywords.map((keyword) => {
+    const kw = keyword.toLowerCase();
+    const curHits = current.filter((r) => hay(r).includes(kw));
+    const prevHits = previous.filter((r) => hay(r).includes(kw));
+    const by_platform = platforms.map((p) => {
+      const c = curHits.filter((r) => r.platform === p.platform).length;
+      const pv = prevHits.filter((r) => r.platform === p.platform).length;
+      return { platform: p.platform, label: p.label, current: c, previous: pv, diff: c - pv };
+    });
+    // 跨平台机会：同主题一平台本期已成量（≥3）、另一平台几乎没跟上（≤1）
+    const hot = [...by_platform].sort((a, b) => b.current - a.current)[0];
+    const cold = [...by_platform].sort((a, b) => a.current - b.current)[0];
+    const cross = hot && cold && hot.platform !== cold.platform && hot.current >= 3 && cold.current <= 1
+      ? { hot_platform: hot.platform, hot_label: hot.label, hot_current: hot.current, cold_platform: cold.platform, cold_label: cold.label, cold_current: cold.current }
+      : null;
+    const diff = curHits.length - prevHits.length;
+    const sufficient = curHits.length + prevHits.length >= 3;
+    const lowFans = curHits.filter(isLowFans).length;
+    let advice: string;
+    if (!sufficient) advice = '样本太少，先别下判断，采一批再看。';
+    else if (cross) advice = `${cross.hot_label}先热、${cross.cold_label}还没跟上，去${cross.cold_label}补位写这个方向。`;
+    else if (diff >= 3 || (diff > 0 && curHits.length >= 5)) advice = '正在变多，今天优先写，抢在同题材堆满之前。';
+    else if (diff <= -3) advice = '在变少，除非有新角度，先放一放。';
+    else if (curHits.length === 0 && prevHits.length > 0) advice = '这期没采到，可能凉了，也可能关键词没覆盖到。';
+    else if (curHits.length >= 5) advice = '量一直不小，找一个差异化切口再写。';
+    else advice = '基本持平，有好角度可以写，不用抢。';
+    return {
+      keyword, current: curHits.length, previous: prevHits.length, diff, sufficient,
+      low_fans_current: lowFans,
+      fresh_24h: curHits.filter((r) => inWin(r, nowMs - 864e5, nowMs + 1)).length,
+      by_platform, cross_platform: cross, advice,
+      reference: referenceOf(curHits),
+      drill: { keyword },
+    };
+  }).sort((a, b) => b.diff - a.diff || b.current - a.current);
+
+  const sampleSufficient = current.length + previous.length >= 10 && previous.length >= 3;
+  const topRising = themes.find((t) => t.sufficient && t.diff > 0);
+  const topCurrent = [...themes].sort((a, b) => b.current - a.current)[0];
+  let conclusion: string;
+  if (!rules.keywords.length) conclusion = '还没配采集关键词，先在选题页配好关键词采一批，这里才会按主题算变化。';
+  else if (!sampleSufficient) conclusion = `这${w}天和上个${w}天的样本还不够（本期 ${current.length} 条、上期 ${previous.length} 条），先按规则采一批，再看哪个主题在变多。`;
+  else if (topRising) {
+    const crossPart = topRising.cross_platform
+      ? `，${topRising.cross_platform.hot_label}先热、${topRising.cross_platform.cold_label}还没跟上`
+      : '';
+    conclusion = `这${w}天「${topRising.keyword}」明显变多（上期 ${topRising.previous} 条 → 本期 ${topRising.current} 条）${crossPart}，今天优先写这个方向。`;
+  } else if (topCurrent && topCurrent.current > 0) {
+    conclusion = `这${w}天没有哪个主题明显变多，「${topCurrent.keyword}」量最大（本期 ${topCurrent.current} 条），找差异化切口写，或者先采一批新的。`;
+  } else conclusion = `这${w}天按你的关键词没采到新素材，先采一批再看变化。`;
+
+  const crossTheme = themes.find((t) => t.cross_platform);
+  const cross = crossTheme?.cross_platform ?? null;
+  const lowFansCurrent = current.filter(isLowFans).length;
+  const change_cards = [
+    topRising
+      ? { kind: 'rising', title: '涨得最快的主题', text: `「${topRising.keyword}」上期 ${topRising.previous} 条 → 本期 ${topRising.current} 条（+${topRising.diff}）`, evidence_value: topRising.diff, evidence_label: '条增量', drill: { keyword: topRising.keyword } }
+      : { kind: 'rising', title: '涨得最快的主题', text: sampleSufficient ? '这期没有主题明显变多，先看量最大的主题或采一批新的。' : '样本不足，暂时算不出哪个主题在涨，先采一批。', evidence_value: null, evidence_label: null, drill: {} },
+    cross && crossTheme
+      ? { kind: 'cross_platform', title: '跨平台机会', text: `「${crossTheme.keyword}」${cross.hot_label}本期 ${cross.hot_current} 条，${cross.cold_label}只有 ${cross.cold_current} 条，去${cross.cold_label}补位。`, evidence_value: cross.hot_current, evidence_label: `${cross.hot_label}本期条数`, drill: { keyword: crossTheme.keyword, platforms: [cross.cold_platform] } }
+      : { kind: 'cross_platform', title: '跨平台机会', text: '这期没有明显的「一平台热、一平台冷」补位窗口。', evidence_value: null, evidence_label: null, drill: {} },
+    { kind: 'freshness', title: '新鲜度', text: `近 24 小时新增 ${fresh24.length} 条，本期低粉爆款 ${lowFansCurrent} 条——小账号也能爆的题材先挑。`, evidence_value: fresh24.length, evidence_label: '近24小时新增', drill: { kinds: ['低粉爆款'] } },
+  ];
+
+  const templates = [
+    (t: any) => t.cross_platform ? `「${t.keyword}」：${t.cross_platform.cold_label}上还没讲透的 3 个实操点` : `「${t.keyword}」正在变多：新手先跑通这一步`,
+    (t: any) => t.low_fans_current > 0 ? `小账号靠「${t.keyword}」起量，它做对了什么` : `「${t.keyword}」：一个今天就能照做的完整流程`,
+    (t: any) => `「${t.keyword}」别只看热闹：普通人能直接抄的打法`,
+  ];
+  const suggestions = themes
+    .filter((t) => t.current > 0)
+    .sort((a, b) => Number(b.sufficient) - Number(a.sufficient) || b.diff - a.diff || b.current - a.current)
+    .slice(0, 3)
+    .map((t, i) => ({
+      keyword: t.keyword,
+      title: templates[i % templates.length](t),
+      why: `上期 ${t.previous} 条 → 本期 ${t.current} 条${t.low_fans_current ? `，其中低粉爆款 ${t.low_fans_current} 条` : ''}。${t.advice}`,
+      reference: t.reference,
+      drill: { keyword: t.keyword },
+    }));
+
+  return {
+    window_days: w,
+    generated_at: new Date(nowMs).toISOString(),
+    range: {
+      current_from: iso(curFrom), current_to: iso(nowMs),
+      previous_from: iso(prevFrom), previous_to: iso(curFrom),
+    },
+    sample: {
+      workspace_total: rows.length,
+      dated_total: dated.length,
+      published_at_missing: rows.length - dated.length,
+      coverage: rows.length ? dated.length / rows.length : 0,
+      current_total: current.length,
+      previous_total: previous.length,
+      sufficient: sampleSufficient,
+      insufficient_reason: sampleSufficient ? null : '双窗样本太少，涨跌只报条数、不下趋势判断；多采几批后自动恢复。',
+    },
+    totals: { current: current.length, previous: previous.length, diff: current.length - previous.length, by_platform: platforms },
+    quality: {
+      fresh_24h: fresh24.length,
+      low_fans_current: lowFansCurrent,
+      likes_over_1000_current: current.filter((r) => (num(r.likes) ?? 0) >= 1000).length,
+      reads_over_1000_current: current.filter((r) => (num(r.reads) ?? 0) >= 1000).length,
+    },
+    conclusion,
+    change_cards,
+    themes,
+    suggestions,
+    platforms: platforms.map(({ platform, label }) => ({ platform, label })),
+    basis: `按已入库素材的发布时间算：近 ${w} 天 vs 前 ${w} 天；主题是你的采集关键词，一条素材可命中多个主题；发布时间缺失的 ${rows.length - dated.length} 条不进双窗。只报条数差，不用百分比。`,
+  };
 }
 
 @Injectable()
@@ -85,7 +259,7 @@ export class SourcesAnalysisService {
     @Optional() private readonly gateway?: GatewayProxyService,
   ) {}
 
-  /** 热词内存缓存：稿序雷达本身 5 分钟缓存，梦媒再挡一层防页面反复刷新打网关 */
+  /** 热词内存缓存：上游本身有缓存，梦媒再挡一层防页面反复刷新打网关 */
   private hotWordsCache = new Map<string, { at: number; value: any }>();
 
   private rules(workspaceId: string) {
@@ -378,8 +552,15 @@ export class SourcesAnalysisService {
     };
   }
 
+  /** 双窗变化聚合（P0-7）：抽屉与 insights 变化区共用，window 支持 3/7/14（默认 7） */
+  trend(workspaceId: string, q: { window?: string } = {}) {
+    const rules = this.rules(workspaceId);
+    const rows = this.db.all('SELECT * FROM sources WHERE workspace_id = ?', workspaceId) as any[];
+    return computeTrend(rows, rules, Number(q.window) || 7);
+  }
+
   /**
-   * 热词区（图8，单独接口异步加载）：稿序 live/rising 透传，标来源、非官方热榜。
+   * 热词区（图8，单独接口异步加载）：上游 live/rising 透传，对外只说赛道趋势词、非官方热榜。
    * 只走 gxai_topics（成本 0）；网关未配置/通道失败逐平台降级明示，不拖垮整页。
    * 平台范围：显式 platforms 优先，否则工作台采集规则平台；最多 3 个平台防慢接口堆叠。
    */
@@ -394,9 +575,9 @@ export class SourcesAnalysisService {
     if (!this.gateway?.configured) {
       return {
         hot_words: [], generated_at: generatedAt, degraded: true,
-        reason: '采集通道未配置，热词暂不可用；下方作品分析不受影响。',
-        source_note: '稿序赛道热词，非平台官方热榜',
-        per_platform: platforms.map((platform) => ({ platform, platform_label: platformLabel(platform as any), count: 0, error: 'gateway_not_configured' })),
+        reason: '趋势词本轮未取到，作品分析不受影响，可稍后重新取词。',
+        source_note: '按你的赛道整理的趋势词，不是平台官方热榜；热度值只在同平台内可比',
+        per_platform: platforms.map((platform) => ({ platform, platform_label: platformLabel(platform as any), count: 0, error: '该平台本轮未取到' })),
       };
     }
     const cacheKey = `${workspaceId}|${platforms.join(',')}`;
@@ -418,10 +599,12 @@ export class SourcesAnalysisService {
           notes: res.value.notes, error: null,
         });
       } else {
+        // 上游错误原文只进日志，不上屏（可能带上游字样/登录态等内部信息）
+        console.warn(`[hot-words] ${platform} 取词失败:`, String((res.reason as Error)?.message ?? res.reason ?? '热词通道失败').slice(0, 300));
         perPlatform.push({
           platform, platform_label: platformLabel(platform as any), count: 0,
           channel: null, cached: false, fetched_at: null, notes: [],
-          error: String((res.reason as Error)?.message ?? res.reason ?? '热词通道失败').slice(0, 300),
+          error: '该平台本轮未取到',
         });
       }
     });
@@ -431,9 +614,9 @@ export class SourcesAnalysisService {
       generated_at: generatedAt,
       degraded,
       reason: hotWords.length
-        ? (perPlatform.some((p) => p.error) ? '部分平台热词未取到，已明示在下方口径里。' : '')
-        : '稿序热词本轮未取到（通道可能冷却或登录态过期），作品分析不受影响。',
-      source_note: '稿序赛道热词（雷达热点/趋势建议），非平台官方热榜；热度值只在同平台内可比',
+        ? (perPlatform.some((p) => p.error) ? '部分平台本轮未取到，见下方各平台行。' : '')
+        : '趋势词本轮未取到，作品分析不受影响，可稍后重新取词。',
+      source_note: '按你的赛道整理的趋势词，不是平台官方热榜；热度值只在同平台内可比',
       per_platform: perPlatform,
     };
     if (hotWords.length) this.hotWordsCache.set(cacheKey, { at: Date.now(), value });

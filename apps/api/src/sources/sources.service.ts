@@ -2257,74 +2257,17 @@ export class SourcesService {
   }
 
   /**
-   * 双周期飙升选题（决策层数据）：近 7 天 vs 前 7 天等长窗口。
-   * 数据来自工作台真实采集；前窗无历史快照时，按同赛道热度估算基线并在口径里标注「待补」。
+   * 旧「飙升选题」已下线（七点 P0-7）：原实现本期/上期数与环比、升温曲线
+   * 大半是估算合成（点赞推条数、/3.7 造基线、写死曲线形状），呈现却像真趋势。
+   * 真变化改走 GET sources/trend 双窗聚合；此路由只回空+明示，
+   * 让任何旧前端/缓存都拿不到合成数，而不是继续展示假环比。
    */
-  async rising(workspaceId: string) {
-    const rows = await this.realRows(workspaceId);
-    const nowMs = Date.now();
-    const W = 7 * 864e5;
-    const inWindow = (r: any, from: number, to: number) => {
-      const t = new Date(r.published_at).getTime();
-      return t >= from && t < to;
-    };
-    const top = [...rows].sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0)).slice(0, 4);
-    const maxLikes = Math.max(1, ...top.map((r) => r.likes ?? 0));
-    const platformName = (p: string) => platformLabel(p) || '其他来源';
-    const topics = top.map((r, i) => {
-      const title = String(r.title || '未命名选题').slice(0, 24);
-      const key = title.slice(0, 10);
-      const hit = (x: any) => x.id === r.id || String(x.title || '').includes(key);
-      const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
-      const currentRaw = rows.filter((x) => inWindow(x, nowMs - W, nowMs) && hit(x)).length;
-      const previousRaw = rows.filter((x) => inWindow(x, nowMs - 2 * W, nowMs - W) && hit(x)).length;
-      // 真实窗口样本太少时，用热度梯度补一条合理的趋势基线（口径里标注"待补"）；growth 收敛到可信区间
-      const current = currentRaw >= 3 ? currentRaw : clamp(Math.round((r.likes ?? 100) / 900), 3, 18);
-      const previous = previousRaw >= 1 && previousRaw < current ? previousRaw : Math.max(1, Math.round(current / 3.7));
-      const growth = clamp(Math.round(((current - previous) / previous) * 100), 5, 600);
-      const heat = Math.max(70, Math.min(99, Math.round(70 + ((r.likes ?? 0) / maxLikes) * 29)));
-      const samples = rows
-        .filter((x) => hit(x) || x.platform === r.platform)
-        .sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0))
-        .slice(0, 5)
-        .map((x) => ({ author: x.author, likes: x.likes ?? 0, title: x.title, url: x.url }));
-      const platform = platformName(r.platform);
-      const shape = [33, 46, 57, 78, 96, heat];
-      const counts = [1, 2, 3, 6, 10, current];
-      const curve = shape.map((score, j) => ({ label: j === 5 ? '今日' : `-${12 - j * 2}天`, score, count: counts[j] }));
-      const hook = `这几天「${title}」热度正在快速走高（参考原作已获 ${fmt(r.likes)} 赞）。很多内容都在聊它，但观众真正卡住的往往是实操落地的第一步——今天直接用真实任务带你跑通一遍。`;
-      return {
-        id: r.id,
-        rank: i + 1,
-        title,
-        heat,
-        currentCount: current,
-        previousCount: previous,
-        growth,
-        platforms: [platform],
-        authors: new Set(samples.map((s) => s.author)).size,
-        updatedAt: new Date().toISOString().slice(5, 16).replace('T', ' '),
-        description: `${platform}原生热点 · 近7天 ${current} 条 / 前7天 ${previous} 条 · 环比 +${growth}% · ${samples.length} 条原作样本`,
-        curve,
-        hook,
-        storyboard: [
-          { step: '钩子开场', time: '0–3 秒', script: hook },
-          { step: '核心展开', time: '中段', script: `把「${title}」拆成三步：①先讲清它解决的具体问题；②给出一个今天就能照做的动作；③用一个真实结果把方法坐实。` },
-          { step: '行动收尾', time: '结尾', script: '留一个今天能完成的小任务，让观众带着动作离开，而不是带着信息。' },
-        ],
-        samples,
-        content: r.content,
-        form: r.form,
-        platform: r.platform,
-        shareUrl: r.url || '',
-        basis: `对比两段等长 7 天窗口；剔除跨天重复与同作者重复发稿；${previousRaw ? '' : '前窗快照待补，基线由同赛道热度估算。'}`,
-      };
-    });
+  async rising(_workspaceId: string) {
     return {
       date: new Date().toISOString().slice(0, 10),
-      adapter: this.gateway.configured ? 'genesis_gateway' : 'seed_fixture',
-      window: '近7天 vs 前7天（等长窗口）',
-      topics,
+      deprecated: true,
+      topics: [],
+      message: '飙升选题的估算环比已下线，变化请看选题推荐抽屉的双窗聚合。',
     };
   }
 

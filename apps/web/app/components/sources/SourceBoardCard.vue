@@ -20,6 +20,16 @@
         <span class="text-[11px] font-medium leading-none tabular-nums">{{ ratio.toFixed(2) }}</span>
         <span class="text-[10px] leading-none">赞粉比</span>
       </span>
+      <!-- 选题卡一键加入对标（§6）：作者旁入口，loading 改原按钮；同步不支持的平台后端明示 -->
+      <button
+        v-if="authorName"
+        type="button"
+        class="rounded-full border border-border px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
+        :disabled="benchmarking || benchmarked"
+        :title="benchmarked ? '已在对标监控里' : `把作者「${authorName}」加入对标监控`"
+        data-add-benchmark
+        @click.stop="addBenchmark"
+      >{{ benchmarked ? '✓ 已对标' : benchmarking ? '加入中…' : '＋对标' }}</button>
     </template>
     <template #actions-right>
       <IconButton aria-label="更多操作" title="更多操作" data-card-more @click="emit('action', { kind: 'angles', item })">
@@ -80,5 +90,31 @@ const manualEnrich = async () => {
   }
 };
 const ratio = computed(() => props.item?.data_analysis?.ratio ?? null);
+const authorName = computed(() => content.value.author.nickname ?? '');
+const benchmarking = ref(false);
+const benchmarked = ref(false);
+/** 一键加入对标：带 platform/author_id 落监控表；小红书 hex id 可真同步，其余明示暂不支持 */
+const addBenchmark = async () => {
+  const ws = useWorkspace().value?.id || '';
+  if (!ws || benchmarking.value || benchmarked.value) return;
+  benchmarking.value = true;
+  try {
+    const res: any = await api.post(`/workspaces/${encodeURIComponent(ws)}/benchmark/account-monitors/follow`, {
+      platform: content.value.platform,
+      author_id: content.value.author.id ?? '',
+      name: authorName.value,
+      followers: content.value.author.follower_count ?? 0,
+      note: `source_card:${content.value.platform}`,
+    });
+    benchmarked.value = true;
+    notify(res?.sync_supported
+      ? `已加入对标并开始同步：${authorName.value}`
+      : `已加入对标：${authorName.value}（${res?.sync_note ?? '暂不支持自动采集新作'}）`);
+  } catch (e: any) {
+    notify(e?.message ?? '加入对标失败');
+  } finally {
+    benchmarking.value = false;
+  }
+};
 const lowFans = computed(() => Boolean(props.item?.low_fans || props.item?.selection_eligibility?.low_fans));
 </script>

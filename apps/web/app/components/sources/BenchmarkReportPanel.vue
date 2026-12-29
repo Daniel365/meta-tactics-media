@@ -34,7 +34,7 @@
 
       <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div class="grid gap-0.5 rounded-md border border-border/70 px-2 py-1.5">
-          <span class="text-[10px] text-muted-foreground">本轮新出现</span>
+          <span class="text-[10px] text-muted-foreground">近 7 天采集到</span>
           <strong class="text-[13px] tabular-nums">{{ report.new_this_round }} 条</strong>
         </div>
         <div class="grid gap-0.5 rounded-md border border-border/70 px-2 py-1.5">
@@ -65,7 +65,7 @@
           </div>
         </div>
         <p v-else class="rounded-md border border-dashed border-border px-2.5 py-2 text-[10.5px] text-muted-foreground">
-          暂无可回查原作的样本，先同步一轮作品再来看打法。
+          暂无可回查原作的样本，等既有采集匹配到该账号作品后再来看打法（抖音暂不支持自动同步）。
         </p>
       </section>
 

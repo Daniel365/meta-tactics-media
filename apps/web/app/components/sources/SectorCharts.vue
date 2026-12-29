@@ -10,13 +10,16 @@
         <span class="text-[10.5px] text-muted-foreground">点击扇区或图例下钻</span>
       </header>
 
-      <div class="flex flex-wrap items-center gap-3">
+      <p v-if="!slices.length" class="grid min-h-[148px] place-items-center px-4 text-center text-[12px] leading-relaxed text-muted-foreground">
+        本周期赛道样本为 0 条，先跑一次采集后这里显示各赛道份额。
+      </p>
+      <div v-else class="flex flex-wrap items-center gap-3">
         <div class="relative h-[148px] w-[148px] shrink-0">
           <VChart
             :spec="pieSpec" :height="148" aria-label="主赛道份额环形图"
             @chart-click="onPieClick"
           />
-          <div class="pointer-events-none absolute inset-0 grid place-content-center text-center">
+          <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
             <strong class="text-[13px] font-semibold leading-none text-foreground">{{ centerMain }}</strong>
             <span class="mt-1 text-[8.5px] leading-none text-muted-foreground">{{ centerSub }}</span>
           </div>
@@ -43,7 +46,7 @@
       <header class="flex flex-wrap items-start justify-between gap-2">
         <div class="grid gap-0.5">
           <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">MULTI-LINE TREND · 双周期热度蹿升曲线</p>
-          <h3 class="text-[13.5px] font-semibold">📈 四大主赛道 · 同龄作品点赞中位数升温折线图</h3>
+          <h3 class="text-[13.5px] font-semibold">📈 四大主赛道 · 点赞中位数双周期（按采集观测时间分窗，非发布时间）</h3>
         </div>
         <span
           v-if="bestGroup"
@@ -89,7 +92,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ drill: [group: string, sub: string] }>();
 
-/** 配色：与 RisingTopicCard 同源（主色 + 五个语义色），由 VChart 主题工具解析令牌 */
+/** 配色：主色 + 五个语义色，由 VChart 主题工具解析令牌 */
 const palette = () => seriesColors();
 const colorOf = (macro: string) => {
   const i = props.groups.findIndex((g) => g.key === macro);
@@ -97,10 +100,11 @@ const colorOf = (macro: string) => {
   return list[(i < 0 ? 0 : i) % list.length];
 };
 
-const totalWorks = computed(() => props.groups.reduce((n, g) => n + g.work_count, 0) || 1);
+const totalWorksRaw = computed(() => props.groups.reduce((n, g) => n + g.work_count, 0));
+const totalWorks = computed(() => totalWorksRaw.value || 1);
 const activeGroup = computed(() => props.groups.find((g) => g.key === props.activeKey));
 const centerMain = computed(() => (activeGroup.value ? `${activeGroup.value.share_pct}%` : `${props.groups.length} 赛道`));
-const centerSub = computed(() => (activeGroup.value ? '内容占比' : `共 ${totalWorks.value} 条`));
+const centerSub = computed(() => (activeGroup.value ? '内容占比' : `共 ${totalWorksRaw.value} 条`));
 const fmt = fmtStat;
 
 /* ── ① 环形饼图 ───────────────────────────────────────────── */
@@ -183,7 +187,8 @@ const lineSpec = computed<Record<string, any> | null>(() => {
 const sampleNote = computed(() => {
   const s = props.groups[0]?.series?.[0];
   if (!s) return '';
-  return `近 7 天 ${s.observed.recent} 条 / 前 7 天 ${s.observed.previous} 条；前窗样本不足时基线只用于占位，等下一轮采集补上。`;
+  const base = `窗口按采集观测时间分（非发布时间）；首个赛道近 7 天 ${s.observed.recent} 条 / 前 7 天 ${s.observed.previous} 条。`;
+  return s.observed.previous > 0 ? base : `${base}前窗无样本时只画近 7 天真实点，不构造基线点。`;
 });
 
 /* ── ③ 二级细分横向柱状 ────────────────────────────────────── */

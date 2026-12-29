@@ -193,6 +193,24 @@ export class SectorMapService {
     return inWindow.length >= 20 ? inWindow : all;
   }
 
+  /** 低粉阈值与热点分析同源：读工作台采集规则，不再写死 1 万 / 1000（§5 黑马阈值统一） */
+  private lowFansRules(ws: string) {
+    const row = this.db.get('SELECT collect_rules FROM workspace_settings WHERE workspace_id=?', ws) as any;
+    let parsed: any = {};
+    try { parsed = JSON.parse(row?.collect_rules || '{}'); } catch { parsed = {}; }
+    const int = (v: any, d: number) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n) : d; };
+    return {
+      low_fans_max: int(parsed.low_fans_max, 10000),
+      low_fans_min_likes: int(parsed.low_fans_min_likes, 1000),
+      like_fan_ratio_min: 1,
+    };
+  }
+
+  private isLowFans(r: { author_followers: number; likes: number }, rules: ReturnType<SectorMapService['lowFansRules']>) {
+    return r.author_followers > 0 && r.author_followers <= rules.low_fans_max
+      && r.likes >= rules.low_fans_min_likes && r.likes / r.author_followers >= rules.like_fan_ratio_min;
+  }
+
   private keyOf(r: Row) {
     return String(r.author_sec_uid || r.author_unique_id || r.author_nickname || '').trim();
   }
@@ -205,6 +223,7 @@ export class SectorMapService {
   }
 
   private build(ws: string) {
+    const lowFans = this.lowFansRules(ws);
     const rows = this.rows(ws);
     const nowMs = Date.now();
     const W = 7 * 864e5;
@@ -243,7 +262,7 @@ export class SectorMapService {
         };
       }).sort((a, b) => b.work_count - a.work_count);
 
-      // 双周期：近 7 天 vs 前 7 天（用作品观测时间近似发布时间）
+      // 双周期：近 7 天 vs 前 7 天。video_intel 无发布时间字段，分窗用采集观测时间 fetched_at 并明示，不冒充发布时间
       const recent = groupRows.filter((r) => new Date(r.fetched_at).getTime() >= nowMs - W);
       const previous = groupRows.filter((r) => {
         const t = new Date(r.fetched_at).getTime();
@@ -251,7 +270,8 @@ export class SectorMapService {
       });
       const recentMedian = this.median(recent.map((r) => r.likes ?? 0));
       const previousMedian = this.median(previous.map((r) => r.likes ?? 0));
-      const change = previousMedian > 0 ? Math.round(((recentMedian - previousMedian) / previousMedian) * 1000) / 10 : 0;
+      const change = previous.length && recent.length && previousMedian > 0
+        ? Math.round(((recentMedian - previousMedian) / previousMedian) * 1000) / 10 : 0;
       const series = [{
         platform: 'douyin',
         windows: {
@@ -262,13 +282,14 @@ export class SectorMapService {
         accounts: creatorKeys.size,
         median: { previous: previousMedian, recent: recentMedian },
         change,
-        trend: previousMedian > 0
+        time_basis: 'fetched_at',
+        trend: previous.length && recent.length
           ? `${change >= 0 ? '稳中有升' : '热度回落'} ${change >= 0 ? '+' : ''}${change}%`
-          : `样本不足，暂以近 7 天中位 ${recentMedian} 为基线`,
+          : '前窗样本不足，基线待建（不构造基线点）',
+        // 只画真实窗口点：前窗无样本就不出前窗点，绝不用 median*0.8 之类构造点补曲线（§5）
         points: [
-          { label: '14天前', median_likes: Math.round(previousMedian * 0.8) },
-          { label: '7天前', median_likes: previousMedian },
-          { label: '今天', median_likes: recentMedian },
+          ...(previous.length ? [{ label: '前7天', median_likes: previousMedian }] : []),
+          ...(recent.length ? [{ label: '近7天', median_likes: recentMedian }] : []),
         ],
       }];
 
@@ -289,9 +310,9 @@ export class SectorMapService {
       };
     }).sort((a, b) => b.work_count - a.work_count);
 
-    // 黑马：低粉（≤1 万）且单条赞 ≥1000 且 赞/粉 ≥1
+    // 黑马：与热点分析同一低粉判定（工作台规则 low_fans_max / low_fans_min_likes + 赞粉比 ≥1）
     const darkHorses = matched
-      .filter(({ r }) => r.author_followers > 0 && r.author_followers <= 10000 && r.likes >= 1000 && r.likes / r.author_followers >= 1)
+      .filter(({ r }) => this.isLowFans(r, lowFans))
       .map(({ r, tag }) => ({
         name: r.author_nickname,
         followers: r.author_followers,
@@ -305,13 +326,18 @@ export class SectorMapService {
       }))
       .sort((a, b) => b.like_fan_ratio - a.like_fan_ratio);
 
-    const best = [...groups].sort((a, b) => (b.series[0]?.change ?? 0) - (a.series[0]?.change ?? 0))[0];
+    // 只有双窗都有样本的赛道才有资格报「升温最佳」，否则 best_group 为空、前端显基线待建
+    const best = groups
+      .filter((g) => g.series[0]?.observed.previous > 0 && g.series[0]?.observed.recent > 0)
+      .sort((a, b) => (b.series[0]?.change ?? 0) - (a.series[0]?.change ?? 0))[0];
     const tracked = this.db.get('SELECT COUNT(*) n FROM video_intel_accounts WHERE workspace_id=?', ws)?.n ?? 0;
 
     return {
       track: 'AI自媒体',
       as_of: new Date().toISOString(),
-      method: 'video-intel-local-cluster-v1',
+      method: '当前仅抖音样本 · 双周期按采集观测时间（非发布时间）分窗',
+      platform: 'douyin',
+      low_fans_rules: lowFans,
       window_days: this.WINDOW_DAYS,
       groups,
       scanned_works: rows.length,
@@ -320,6 +346,7 @@ export class SectorMapService {
       total_verified_creators: totalCreators,
       tracked_accounts: tracked,
       dark_horse_radar: {
+        threshold: lowFans,
         dark_horse_count: darkHorses.length,
         recent_dark_horses: darkHorses.slice(0, 8),
         rising_keywords: [...new Set(darkHorses.slice(0, 12).map((d) => d.sub_track).filter(Boolean))],
@@ -352,6 +379,7 @@ export class SectorMapService {
 
   /** 单个主赛道（可下钻到二级细分）的博主分页 */
   creators(ws: string, groupKey: string, q: { sub?: string; sort?: string; offset?: number; limit?: number }) {
+    const lowFans = this.lowFansRules(ws);
     const rows = this.rows(ws);
     const offset = Math.max(0, Number(q.offset ?? 0));
     const limit = Math.min(24, Math.max(1, Number(q.limit ?? 12)));
@@ -393,7 +421,7 @@ export class SectorMapService {
         macro: tag.macro,
         sub_track: tag.sub || sub,
         tier_label: tier,
-        low_fan_hit: followers > 0 && followers <= 10000 && best.likes / followers >= 1,
+        low_fan_hit: this.isLowFans({ author_followers: followers, likes: best.likes ?? 0 }, lowFans), 
         work_count: list.length,
         recent_7d: recent7d,
         median_likes: medianLikes,

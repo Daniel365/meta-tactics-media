@@ -1,6 +1,6 @@
 <template>
   <div class="grid gap-3">
-    <!-- 对标账号视图切换：01 赛道地图 / 02 已监控账号 -->
+    <!-- 对标账号视图切换：01 发现对标博主（找人）/ 02 已监控账号（盯人+拆解）；赛道三图只在 /insights -->
     <div class="flex flex-wrap items-center gap-1.5">
       <button
         v-for="v in views"
@@ -17,7 +17,7 @@
       </button>
     </div>
 
-    <SectorMapView v-if="tab === 'sector'" :bm="bm" @open-monitors="openMonitors" />
+    <SectorMapView v-if="tab === 'sector'" :bm="bm" :initial-sector="initialSector" :initial-sub="initialSub" @open-monitors="openMonitors" />
     <AccountMonitorView
       v-else
       :bm="bm"
@@ -38,7 +38,7 @@
         </div>
         <template v-else>
           <p v-if="transcriptText" class="whitespace-pre-wrap text-[13px] leading-7">{{ transcriptText }}</p>
-          <Empty v-else mark="文" title="还没有文案" description="该作品还没有采集到口播全文，先点「同步」拉一批作品再试。" />
+          <Empty v-else mark="文" title="还没有文案" description="该作品还没有采集到口播全文；抖音暂不支持自动同步新作，等既有采集匹配到该作品后再试。" />
         </template>
       </div>
       <template #footer><Button size="sm" @click="transcriptOpen = false">关闭</Button></template>
@@ -60,9 +60,13 @@ const tab = ref<'sector' | 'monitors'>((props.initialView ?? (String(route.query
 const focusId = ref('');
 
 const views = computed(() => [
-  { key: 'sector' as const, label: '01 · 赛道地图与对标博主发现' },
+  { key: 'sector' as const, label: '01 · 发现对标博主' },
   { key: 'monitors' as const, label: '02 · 已监控账号作品与深度拆解' },
 ]);
+
+/** insights 赛道下钻带上下文：?sector=<主赛道>&sub=<细分>，发现页自动展开该赛道博主 */
+const initialSector = computed(() => String(route.query.sector ?? ''));
+const initialSub = computed(() => String(route.query.sub ?? ''));
 
 const switchTab = (key: 'sector' | 'monitors') => {
   tab.value = key;

@@ -73,7 +73,7 @@
     </div>
 
     <!-- ③ 非雷达视图给一个返回入口；雷达内不再放胶囊 tab——
-         今日选题推荐已收进筛选旁「选题推荐」右侧抽屉（与飙升选题同抽屉） -->
+         选题推荐已收进筛选旁「选题推荐」右侧抽屉（双窗变化简报） -->
     <div v-if="tab !== 'radar'" class="flex flex-wrap items-center gap-2 text-[12.5px]">
       <button
         type="button"
@@ -86,7 +86,7 @@
     </div>
 
     <!-- ④ 热点与采集结果（选题雷达视图）：看板直接呈现，
-         飙升选题 + 今日推荐收进筛选旁「选题推荐」右侧抽屉，不再压在看板上方 -->
+         选题推荐收进筛选旁「选题推荐」右侧抽屉，不再压在看板上方 -->
     <template v-if="tab === 'radar'">
 
       <!--
@@ -387,74 +387,25 @@
     />
 
     <!--
-      选题推荐右侧抽屉：入口在筛选按钮旁（SourceFilterBar「选题推荐」）。
-      飙升选题 + 今日选题推荐原组件/原数据/原出口全部复用，只是从
-      看板上方内联大面板 + 胶囊 tab 收进抽屉，看板不再被压下去。
+      选题推荐右侧抽屉（七点 P0-7 五层行动简报）：入口在筛选按钮旁。
+      数据走 sources/trend 双窗聚合，旧飙升合成环比/曲线已下线。
     -->
     <SideDrawer
       v-model="topicDrawerOpen"
       title="选题推荐"
-      description="飙升选题风向标 + 今日推荐，挑一条直接写稿。"
+      description="先看这期变了什么，再挑一条直接写稿。"
       size="xl"
       storage-key="sources-topics"
       data-testid="topic-drawer"
     >
-      <div class="grid gap-4" data-topic-drawer-body>
-        <!-- 飙升选题：数据没回来前只显示骨架，不渲染占位假选题 -->
-        <div
-          v-if="risingLoading || !rising"
-          class="grid gap-2.5 rounded-xl border border-border bg-card p-3.5"
-          aria-busy="true"
-          role="status"
-          aria-label="正在加载飙升选题"
-          data-rising-skeleton
-        >
-          <div class="h-4 w-36 animate-pulse rounded bg-secondary/70" aria-hidden="true" />
-          <div class="grid grid-cols-2 gap-2.5" aria-hidden="true">
-            <div v-for="i in 4" :key="i" class="grid gap-2 rounded-lg border border-border p-3">
-              <div class="aspect-video w-full animate-pulse rounded bg-secondary/70" />
-              <div class="h-3.5 w-4/5 animate-pulse rounded bg-secondary/70" />
-              <div class="h-3 w-3/5 animate-pulse rounded bg-secondary/50" />
-            </div>
-          </div>
-        </div>
-        <RisingTopicCard
-          v-else
-          :data="{ ...rising, topics: topicsForCard }"
-          :loading="risingLoading"
-          @refresh="loadRising"
-          @action="onRisingAction"
-        />
-
-        <!-- 今日选题推荐：每天早 7 点按赛道与运营档案推荐 -->
-        <section class="grid gap-2.5" aria-label="今日选题推荐">
-          <div class="grid gap-0.5">
-            <h3 class="text-[14px] font-semibold leading-snug">今日选题推荐</h3>
-            <p class="text-[11.5px] leading-relaxed text-muted-foreground">每天早 7 点更新，按本工作台的赛道与运营档案推荐，挑一条就能直接写稿。</p>
-          </div>
-          <div v-if="(topicBusy || showTopicsSkeleton || !topicsLoaded) && !topics.length" aria-busy="true" role="status" aria-label="正在加载今日选题推荐">
-            <SkeletonRows :count="5" />
-          </div>
-          <template v-else>
-            <ol v-if="topics.length" class="grid gap-2.5">
-              <li v-for="(t, i) in topics" :key="t.id">
-                <ContentCard :item="t" layout="horizontal" @open="navigateTo(toWriting(`topic=${encodeURIComponent(t.title)}`))">
-                  <template #badges>
-                    <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">推荐 {{ i + 1 }}</span>
-                  </template>
-                  <template #actions>
-                    <Button size="sm" @click.stop="navigateTo(toWriting(`topic=${encodeURIComponent(t.title)}`))">按此选题写稿</Button>
-                  </template>
-                  <template #footer>
-                    <p class="text-[11.5px] leading-relaxed text-muted">{{ t.reason }}</p>
-                  </template>
-                </ContentCard>
-              </li>
-            </ol>
-            <Empty v-else mark="荐" title="今天还没有推荐选题" description="每天早 7 点自动更新，先补齐运营档案以获得更贴合的推荐。" />
-          </template>
-        </section>
-      </div>
+      <TopicTrendDrawer
+        :workspace-id="workspace?.id ?? ''"
+        :open="topicDrawerOpen"
+        :topics="topics"
+        :topics-loading="topicBusy || showTopicsSkeleton || !topicsLoaded"
+        @write="(title) => navigateTo(toWriting(`topic=${encodeURIComponent(title)}`))"
+        @drill="onTrendDrill"
+      />
     </SideDrawer>
   </div>
 </template>
@@ -471,6 +422,7 @@ import SourceActionDrawer from '~/components/sources/SourceActionDrawer.vue';
 import ContentCard from '~/components/platform-content/ContentCard.vue';
 import { fmtStat } from '~/components/platform-content/types';
 import BenchmarkPanel from '~/components/sources/BenchmarkPanel.vue';
+import TopicTrendDrawer from '~/components/sources/TopicTrendDrawer.vue';
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -517,7 +469,7 @@ const topicQuote = ref<any>(null);
 const importOpen = ref(false);
 /** 右侧筛选抽屉开合（纯 UI 状态，关闭不清空筛选） */
 const filterDrawerOpen = ref(false);
-/** 选题推荐右侧抽屉开合（入口在筛选按钮旁，含飙升选题 + 今日推荐） */
+/** 选题推荐右侧抽屉开合（入口在筛选按钮旁，五层行动简报） */
 const topicDrawerOpen = ref(false);
 
 /** 从 /today「新建流水线」进来时带的空线 id：整页写稿出口都要把它带上，复用同一条线 */
@@ -584,45 +536,16 @@ const clearSearch = () => {
   else load();
 };
 
-/** 决策层：双周期飙升选题信号 */
-const rising = ref<any>(null);
-const risingLoading = ref(false);
-const loadRising = async () => {
-  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
-  // 没工作台时也要结束骨架态（工作台就绪后 load() 会再拉一次），不能无限转圈
-  if (!id) { rising.value = { topics: [] }; return; }
-  risingLoading.value = true;
-  try {
-    rising.value = await api.get(`/workspaces/${id}/sources/rising`);
-  } catch {
-    rising.value = { topics: [] };
-  } finally {
-    risingLoading.value = false;
-  }
-};
-
-/** 加载期间页面层先渲染骨架（见模板），数据回来后才把 topics 交给 RisingTopicCard。 */
-const topicsForCard = computed(() => rising.value?.topics ?? []);
-
-/** 三个出口：把当前选题的开场白/分镜/参考原作预填到下游步骤 */
-const onRisingAction = ({ type, topic }: { type: string; topic: any }) => {
-  const payload = encodeURIComponent(JSON.stringify({
-    title: topic.title,
-    hook: topic.hook,
-    storyboard: topic.storyboard,
-    samples: topic.samples,
-    heat: topic.heat,
-    growth: topic.growth,
-  }));
-  if (type === 'angles') {
-    navigateTo(toWriting(`mode=angle&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`));
-  } else if (type === 'rewrite') {
-    navigateTo(toWriting(`mode=rewrite&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`));
-  } else {
-    // 直达 01 赛道地图：对标账号模块的第一屏就是赛道地图，不再是空壳
-    tab.value = 'accounts';
-    navigateTo({ path: route.path, query: { ...route.query, tab: 'accounts', view: '01' } });
-  }
+/** 选题抽屉下钻：变化卡/主题表点开后关抽屉，按关键词/平台筛选题列表（与 insights 下钻同协议） */
+const onTrendDrill = (d: any = {}) => {
+  topicDrawerOpen.value = false;
+  // 同页下钻直接写筛选 state（query 只在 onMounted 应用一次，同页改 query 不会生效）
+  const patch = normalizeSourcesFilterPatch({
+    ...(d.keyword ? { keyword: String(d.keyword) } : {}),
+    platforms: (d.platforms ?? []).join(','),
+    kinds: (d.kinds ?? []).join(','),
+  });
+  if (Object.keys(patch).length) Object.assign(filters.value, patch);
 };
 
 /**
@@ -632,7 +555,7 @@ const onRisingAction = ({ type, topic }: { type: string; topic: any }) => {
 /** #6/#7 四入口一句话用途说明：来源卡、当前确认行与雷达内胶囊 tab 共用同一份文案，避免漂移 */
 const ENTRY_DESC = {
   radar: '发现热点与采集结果，挑一条素材进入成稿。',
-  topics: '每天早 7 点按你的赛道与运营档案推荐选题，挑一条直接写稿。',
+  topics: '按你的赛道看这期变化，挑一条直接写稿。',
   accounts: '看同类账号的爆款作品，学他们怎么选题。',
   import: '贴链接、解析文章、粘文案或上传文件，把自己的素材收进库。',
   library: '按账号整理已入库素材，复用全文与知识。',
@@ -869,7 +792,6 @@ const load = async () => {
         filters.value.keyword = q;
         // 后端 keyword 仅覆盖 title/author/fulltext；历史关键词由本地筛选兜底
       }
-      void loadRising();
     } finally {
       listLoading.value = false;
     }

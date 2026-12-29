@@ -27,7 +27,7 @@
         <strong class="text-[12.5px] font-semibold tabular-nums">{{ group.creator_count }} 位<span class="ml-1 text-[10.5px] font-normal text-muted-foreground">（{{ group.creator_share_pct }}%）</span></strong>
       </div>
       <div class="grid gap-0.5">
-        <span class="text-[10px] text-muted-foreground">同龄点赞中位变化</span>
+        <span class="text-[10px] text-muted-foreground">双周期点赞中位变化</span>
         <strong class="text-[12.5px] font-semibold tabular-nums">
           {{ fmt(s.median.previous) }} → <span :class="change >= 0 ? 'text-primary' : 'text-muted-foreground'">{{ fmt(s.median.recent) }}</span>
         </strong>

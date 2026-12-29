@@ -44,7 +44,10 @@ export interface SectorSummary {
   unclassified_works: number;
   total_verified_creators: number;
   tracked_accounts: number;
+  platform?: string;
+  low_fans_rules?: { low_fans_max: number; low_fans_min_likes: number; like_fan_ratio_min: number };
   dark_horse_radar: {
+    threshold?: { low_fans_max: number; low_fans_min_likes: number; like_fan_ratio_min: number };
     dark_horse_count: number;
     recent_dark_horses: Array<{
       name: string; followers: number; best_likes: number; like_fan_ratio: number;
@@ -67,12 +70,13 @@ export interface SectorCreator {
 export interface MonitorAccount {
   id: string; name: string; url: string; platform: string; external_uid: string; note: string;
   followers: number; avatar_url: string; synced_count: number; last_sync_at: string | null;
+  last_fetched_at?: string | null; sync_supported?: boolean; sync_note?: string;
   source_label: string; identity_verified: boolean;
 }
 
 export interface MonitorWork {
   id: string; row_id: string; title: string; hashtags: string[]; url: string; cover_url: string;
-  likes: number; comments: number; published_at: string; published_label: string;
+  likes: number; comments: number; published_at: string | null; fetched_at: string; fetched_label: string;
 }
 
 export interface MonitorReport {
@@ -88,8 +92,8 @@ export interface MonitorReport {
 }
 
 export const WORK_MODES = [
-  { key: 'latest3', label: '最新 3 条', mode: 'latest', limit: 3 },
-  { key: 'latest10', label: '近 10 条', mode: 'latest', limit: 10 },
+  { key: 'latest3', label: '最近采集 3 条', mode: 'latest', limit: 3 },
+  { key: 'latest10', label: '最近采集 10 条', mode: 'latest', limit: 10 },
   { key: 'likes10', label: '高赞 Top 10', mode: 'likes', limit: 10 },
   { key: 'likes15', label: '高赞 Top 15', mode: 'likes', limit: 15 },
   { key: 'likes20', label: '高赞 Top 20', mode: 'likes', limit: 20 },
@@ -144,7 +148,7 @@ export function useBenchmark() {
       if (!id) return;
       summary.value = await api.get(`/workspaces/${id}/benchmark/sector-map/summary`);
     } catch (e: any) {
-      summaryError.value = e?.message ?? '赛道地图加载失败';
+      summaryError.value = e?.message ?? '发现对标博主加载失败'; 
     } finally {
       summaryLoading.value = false;
     }
@@ -250,7 +254,7 @@ export function useBenchmark() {
     notify('已移除监控账号');
   };
 
-  /** 01 博主卡：加入对标并采集（后端会顺手起一个采集任务） */
+  /** 01 博主卡：加入对标（仅真支持同步的平台后端才起采集任务，抖音明示暂不支持） */
   const followCreator = async (c: SectorCreator, macro: string) => {
     const id = await wsId();
     if (!id) return;
@@ -258,21 +262,23 @@ export function useBenchmark() {
       ? `https://www.douyin.com/user/${c.sec_uid}`
       : c.best_url;
     try {
-      await api.post(`/workspaces/${id}/benchmark/account-monitors/follow`, {
+      const res: any = await api.post(`/workspaces/${id}/benchmark/account-monitors/follow`, {
         url, name: c.name, followers: c.followers, note: `sector:${macro}`,
+        platform: 'douyin', author_id: c.sec_uid || c.unique_id || '',
       });
-      notify(`已加入对标并采集：${c.name}`);
+      notify(res?.sync_supported ? `已加入对标并开始同步：${c.name}` : `已加入对标：${c.name}（${res?.sync_note ?? '暂不支持自动采集新作'}）`); 
       await loadAccounts();
     } catch (e: any) {
       notify(e?.message ?? '加入对标失败');
     }
   };
 
-  /** 单账号同步：后端返回 job_id，轮询到 done/error 后刷新账号壳 */
+  /** 单账号同步：不支持的平台后端明示 supported=false，不轮询、不报完成 */
   const syncAccount = async (mid: string) => {
     const id = await wsId();
     if (!id) return;
-    const job = await api.post<{ job_id?: string }>(`/workspaces/${id}/benchmark/account-monitors/${mid}/sync`, {});
+    const job = await api.post<{ job_id?: string; supported?: boolean; reason?: string }>(`/workspaces/${id}/benchmark/account-monitors/${mid}/sync`, {});
+    if (job?.supported === false) { notify(job.reason ?? '该平台暂不支持自动同步'); return; } 
     const jid = job?.job_id;
     if (jid) {
       for (let i = 0; i < 60; i++) {

@@ -5,7 +5,7 @@
 
     <template v-else>
       <div v-if="bm.summaryError.value && !bm.summary.value" class="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-[11.5px] text-destructive">
-        赛道地图加载失败：{{ bm.summaryError.value }} ·
+        发现对标博主加载失败：{{ bm.summaryError.value }} ·
         <button type="button" class="underline" @click="bm.loadSummary()">重试</button>
       </div>
 
@@ -13,12 +13,16 @@
         <!-- 总览：4 张数字卡 + 搜索 + 两个动作 -->
         <section class="grid gap-2.5 rounded-xl border border-border bg-card p-3.5">
           <div class="grid gap-1">
-            <h2 class="text-[15px] font-semibold leading-snug sm:text-[16px]">🔥 赛道地图 · 对标博主聚类与细分趋势可视化</h2>
+            <h2 class="text-[15px] font-semibold leading-snug sm:text-[16px]">发现对标博主</h2>
             <p class="text-[11.5px] leading-relaxed text-muted-foreground">
-              基于本工作台真实采集的对标博主与作品聚类，用环形饼图、双周期升温折线与二级细分横向柱状，
-              直观呈现 {{ summary.groups.length }} 大一级主赛道与
-              {{ summary.groups.reduce((n, g) => n + g.sub_tracks.length, 0) }} 个二级细分赛道的比例、增速与搞钱路径
-              · 采集口径 {{ summary.method }} · 截至 {{ asOf }}。
+              按赛道找值得对标的博主并加入监控（{{ summary.groups.length }} 大主赛道 ·
+              {{ summary.groups.reduce((n, g) => n + g.sub_tracks.length, 0) }} 个细分）
+              · {{ summary.method }} · 截至 {{ asOf }}。
+            </p>
+            <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
+              <span v-if="summary.best_group">🔥 {{ summary.best_group.label }} 近 7 天点赞中位数 {{ summary.best_group.change >= 0 ? '+' : '' }}{{ summary.best_group.change }}%（按采集观测时间分窗）</span>
+              <span v-else>赛道升温基线待建（前窗样本不足，不构造基线）</span>
+              <NuxtLink to="/insights#sector-heating" class="font-medium text-primary hover:underline">看赛道分析 →</NuxtLink>
             </p>
           </div>
 
@@ -49,25 +53,18 @@
                   {{ summary.best_group.change ? `${summary.best_group.change >= 0 ? '+' : ''}${summary.best_group.change}%` : '基线待建' }}
                 </span>
               </strong>
-              <span class="text-[10.5px] leading-snug text-muted-foreground">按同账号近 7 天 vs 前 7 天点赞中位数实测对比</span>
+              <span class="text-[10.5px] leading-snug text-muted-foreground">近 7 天 vs 前 7 天点赞中位数，按采集观测时间分窗（非发布时间）</span>
             </div>
           </div>
 
           <form class="flex flex-wrap items-center gap-2" @submit.prevent="applyFilter">
             <Input v-model="keyword" class="h-8 min-w-[260px] flex-1 text-[12px]" placeholder="例如：搞钱、工作流、Agent、AI 编程、短剧、资讯（留空展示全部主赛道 × 细分）" />
-            <Button size="sm" type="submit">🔄 更新地图</Button>
-            <Button size="sm" variant="ghost" :disabled="refreshing" @click="refresh">＋ 采集最新赛道博主</Button>
+            <Button size="sm" type="submit">筛选赛道</Button>
+            <Button size="sm" variant="ghost" :disabled="refreshing" @click="refresh">{{ refreshing ? '刷新中…' : '刷新博主样本' }}</Button>
           </form>
         </section>
 
-        <!-- 图表：饼图 / 折线 / 二级柱状 -->
-        <SectorCharts
-          v-if="visibleGroups.length"
-          :groups="visibleGroups"
-          :active-key="bm.drill.value?.group"
-          :best-group="summary.best_group"
-          @drill="onDrill"
-        />
+        <!-- 赛道三图（份额/升温/细分）只在 /insights 渲染一处（§5），本页只找人 -->
 
         <!-- 主赛道卡 -->
         <div v-if="visibleGroups.length" class="grid gap-2.5 lg:grid-cols-2">
@@ -122,7 +119,7 @@
           <header class="flex flex-wrap items-center justify-between gap-2">
             <div class="grid gap-0.5">
               <h3 class="text-[13.5px] font-semibold">🐎 低粉高赞黑马雷达 · {{ summary.dark_horse_radar.dark_horse_count }} 位</h3>
-              <p class="text-[11px] text-muted-foreground">粉丝 ≤ 1 万且单条点赞 ≥ 1000、赞/粉 ≥ 1：起号可复制性最高的一批对标对象</p>
+              <p class="text-[11px] text-muted-foreground">与热点分析同一低粉判定（工作台规则）：粉丝 ≤ {{ fmt(summary.dark_horse_radar.threshold?.low_fans_max ?? 10000) }} 且单条点赞 ≥ {{ fmt(summary.dark_horse_radar.threshold?.low_fans_min_likes ?? 1000) }}、赞/粉 ≥ {{ summary.dark_horse_radar.threshold?.like_fan_ratio_min ?? 1 }}，起号可复制性最高的一批对标对象</p>
             </div>
             <span v-if="summary.dark_horse_radar.rising_keywords.length" class="text-[10.5px] text-muted-foreground">
               关联细分：{{ summary.dark_horse_radar.rising_keywords.join(' · ') }}
@@ -154,7 +151,7 @@
 import type { SectorCreator, SectorGroup } from '~/composables/useBenchmark';
 import { fmtStat } from '~/components/platform-content/types';
 
-const props = defineProps<{ bm: ReturnType<typeof useBenchmark> }>();
+const props = defineProps<{ bm: ReturnType<typeof useBenchmark>; initialSector?: string; initialSub?: string }>();
 const emit = defineEmits<{ openMonitors: [SectorCreator] }>();
 
 const summary = computed(() => props.bm.summary.value);
@@ -192,7 +189,7 @@ const refresh = async () => {
   refreshing.value = true;
   try {
     await props.bm.loadSummary();
-    notify('赛道地图已更新');
+    notify('博主样本已刷新'); 
   } finally {
     refreshing.value = false;
   }
@@ -215,4 +212,19 @@ const onFollow = async (c: SectorCreator) => {
 };
 
 const fmt = fmtStat;
+
+/** insights 下钻带赛道参数进来：自动展开该赛道博主，不用自己再找 */
+let autoDrilled = '';
+watch(
+  () => [props.initialSector, props.initialSub, summary.value] as const,
+  ([sector, sub, s]) => {
+    if (!sector || !s) return;
+    const key = `${sector}|${sub ?? ''}`;
+    if (autoDrilled === key) return;
+    if (!s.groups.some((g) => g.key === sector)) return;
+    autoDrilled = key;
+    void props.bm.loadCreators(sector, sub ?? '');
+  },
+  { immediate: true },
+); 
 </script>

@@ -5,10 +5,10 @@
         <div class="grid gap-0.5">
           <h2 class="text-[15px] font-semibold leading-snug sm:text-[16px]">已监控对标账号 · 作品采集与对标报告（{{ accounts.length }} 个）</h2>
           <p class="text-[11.5px] leading-relaxed text-muted-foreground">
-            来自「赛道地图」加入或手动添加的核心对标账号。作品时间轴、互动增量与口播文稿采集后可查看对标报告或一键提取文稿拆解。
+            来自「发现对标博主」、选题卡加入或手动添加。同步能力按平台明示：小红书可同步新作；抖音、公众号暂不支持自动采集新作，作品来自既有采集的同 ID/同名匹配，不假装同步。作品时间是采集观测时间，不是发布时间。
           </p>
         </div>
-        <Button size="sm" variant="ghost" @click="emit('back')">← 返回赛道地图继续找对标</Button>
+        <Button size="sm" variant="ghost" @click="emit('back')">← 返回发现对标博主</Button>
       </header>
 
       <button
@@ -43,7 +43,7 @@
       v-else-if="!accounts.length"
       mark="标"
       title="还没有监控账号"
-      description="去 01 赛道地图挑几位博主点「加入对标并采集」，或在上方手动添加账号。"
+      description="去 01 发现对标博主挑几位点「加入对标」，或在选题卡作者旁点「＋对标」，也可以在上方手动添加。"
     />
 
     <div v-else class="grid gap-2.5">
@@ -63,14 +63,14 @@
               <a v-if="a.url" :href="a.url" target="_blank" class="truncate text-[13px] font-semibold hover:underline">{{ a.name }}</a>
               <strong v-else class="truncate text-[13px] font-semibold">{{ a.name }}</strong>
               <p class="text-[10.5px] text-muted-foreground">
-                抖音 · 最近同步 {{ syncLabel(a.last_sync_at) }}<template v-if="a.followers"> · {{ fmt(a.followers) }} 粉</template>
+                {{ platformLabel(a.platform) }} · 最近采集到作品 {{ syncLabel(a.last_fetched_at ?? a.last_sync_at) }}<template v-if="a.followers"> · {{ fmt(a.followers) }} 粉</template><template v-if="a.sync_note"> · {{ a.sync_note }}</template>
               </p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="rounded-full bg-secondary px-2 py-0.5 text-[10.5px] text-muted-foreground">{{ a.source_label }}</span>
-            <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" :disabled="syncing.has(a.id)" @click="sync(a)">
-              {{ syncing.has(a.id) ? '同步中…' : '同步' }}
+            <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" :disabled="syncing.has(a.id) || a.sync_supported === false" :title="a.sync_note ?? ''" @click="sync(a)">
+              {{ a.sync_supported === false ? '暂不支持同步' : syncing.has(a.id) ? '同步中…' : '同步新作' }}
             </Button>
             <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px] text-muted-foreground" @click="bm.removeAccount(a.id)">移除</Button>
           </div>
@@ -104,7 +104,7 @@
           <ul class="grid gap-1.5">
             <li v-for="w in worksById[a.id]" :key="w.id" class="grid gap-1 rounded-lg border border-border/70 p-2.5 transition-colors hover:border-ring/50">
               <div class="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                <span>抖音 · {{ w.published_label }}</span>
+                <span>{{ platformLabel(a.platform) }} · 采集于 {{ w.fetched_label }}</span>
                 <span class="font-mono tabular-nums">赞 {{ fmt(w.likes) }}</span>
               </div>
               <a :href="w.url || '#'" target="_blank" class="line-clamp-2 text-[12px] font-medium leading-snug hover:underline">{{ w.title }}</a>
@@ -119,7 +119,7 @@
             </li>
           </ul>
           <p v-if="!worksById[a.id]?.length" class="rounded-md border border-dashed border-border px-2.5 py-2 text-[10.5px] text-muted-foreground">
-            该账号还没有采集到作品，点「同步」拉一批。
+            该账号还没有匹配到已采集作品。{{ a.sync_supported === false ? '该平台暂不支持自动同步，等既有采集采到该作者作品后会自动匹配进来。' : '点「同步新作」拉一批。' }}
           </p>
         </template>
 
@@ -129,7 +129,7 @@
           class="inline-flex w-fit items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:border-primary hover:text-primary"
           @click="bm.toggleWorks(a.id)"
         >
-          {{ a.synced_count ? `查看作品（已同步 ${a.synced_count} 条）` : '查看作品（暂无采集）' }} →
+          {{ a.synced_count ? `查看作品（已匹配 ${a.synced_count} 条已采集）` : '查看作品（暂无已采集匹配）' }} →
         </button>
 
         <button
@@ -142,7 +142,7 @@
         <BenchmarkReportPanel v-if="reportById[a.id] || reportLoading[a.id]" :report="reportById[a.id] ?? null" :loading="!!reportLoading[a.id]" />
 
         <p class="text-[10.5px] text-muted-foreground">
-          已同步 {{ a.synced_count }} 条作品 · 可直接提取口播或查看对标报告
+          已匹配 {{ a.synced_count }} 条已采集作品 · 可直接提取口播或查看对标报告
         </p>
       </section>
     </div>
@@ -192,8 +192,9 @@ const sync = async (a: MonitorAccount) => {
 };
 
 const fmt = fmtStat;
+const platformLabel = (p: string) => ({ douyin: '抖音', xiaohongshu: '小红书', wechat: '公众号' } as Record<string, string>)[p] ?? p;
 const syncLabel = (raw: string | null) => {
-  if (!raw) return '尚未同步';
+  if (!raw) return '暂无'; 
   const t = new Date(raw);
   if (Number.isNaN(t.getTime())) return String(raw);
   const diff = Date.now() - t.getTime();

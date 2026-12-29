@@ -49,27 +49,52 @@ export class AccountMonitorService {
           ws, key, key, key,
         ) as any)
         : null;
+      const sync = this.syncCapability(a);
       return {
         id: a.id,
         name: a.name,
         url: a.url,
-        platform: 'douyin',
+        platform: this.platformOf(a),
         external_uid: a.external_uid,
         note: a.note,
         followers: stat?.fans || a.followers || 0,
         avatar_url: stat?.avatar || '',
         synced_count: stat?.n ?? 0,
+        // 这是「最近采集到该作者作品的时间」，不是同步成功时间；抖音无自动同步，不冒充 last_sync
+        last_fetched_at: stat?.last || a.last_fetched_at || null,
         last_sync_at: stat?.last || a.last_fetched_at || null,
-        source_label: a.note?.startsWith('sector:') ? '赛道地图加入'
-          : a.note === '手动添加' ? '手动添加'
-            : a.note === '解析管理采集' ? '解析管理采集'
-              : '工作台账号',
-        identity_verified: !!key && (a.url ?? '').includes('/user/'),
+        sync_supported: sync.supported,
+        sync_note: sync.note,
+        source_label: a.note?.startsWith('sector:') ? '发现页加入'
+          : a.note?.startsWith('source_card:') ? '选题卡加入'
+            : a.note === '手动添加' ? '手动添加'
+              : a.note === '解析管理采集' ? '解析管理采集'
+                : '工作台账号',
+        identity_verified: !!key && ((a.url ?? '').includes('/user/') || /^[0-9a-f]{24,64}$/i.test(key)),
       };
     });
 
     this.cache.set(ws, { at: Date.now(), data: items });
     return { items, cached: false };
+  }
+
+  /** 平台记在 note 前缀里（表无 platform 列，P1 再扩表）：source_card:<platform>，其余为抖音存量 */
+  private platformOf(a: any): string {
+    const m = String(a.note ?? '').match(/^source_card:([a-z_]+)/);
+    return m ? m[1] : 'douyin';
+  }
+
+  /**
+   * 同步能力去假（§6）：网关 works 只有小红书（64 位 hex userId）。
+   * 抖音 sec_uid / 抖音号传过去会被通道直接跳过、job 却报 done——那是假同步。
+   * 这里先判能力：不支持就明示，不起 job、不报完成。
+   */
+  private syncCapability(a: any): { supported: boolean; note: string } {
+    const key = this.matchKey(a);
+    if (/^[0-9a-f]{24,64}$/i.test(key)) return { supported: true, note: '小红书账号可同步新作' };
+    const platform = this.platformOf(a);
+    if (platform === 'wechat') return { supported: false, note: '公众号暂不支持自动监控，作品靠既有采集匹配' };
+    return { supported: false, note: '抖音暂不支持自动采集新作，作品来自既有采集的同 ID/同名匹配' };
   }
 
   private matchKey(a: any): string {
@@ -102,8 +127,10 @@ export class AccountMonitorService {
       cover_url: r.cover_url,
       likes: r.likes ?? 0,
       comments: r.comments ?? 0,
-      published_at: r.fetched_at,
-      published_label: String(r.fetched_at ?? '').slice(5, 16).replace('T', ' '),
+      // video_intel 无发布时间字段：只有采集观测时间，不再冒充 published_at（§6）
+      published_at: null,
+      fetched_at: r.fetched_at,
+      fetched_label: String(r.fetched_at ?? '').slice(5, 16).replace('T', ' '), 
     }));
   }
 
@@ -116,7 +143,7 @@ export class AccountMonitorService {
     const all = this.rowsOf(ws, a);
     const sorted = mode === 'likes'
       ? [...all].sort((x, y) => y.likes - x.likes)
-      : [...all].sort((x, y) => String(y.published_at).localeCompare(String(x.published_at)));
+      : [...all].sort((x, y) => String(y.fetched_at).localeCompare(String(x.fetched_at))); 
     return {
       monitor_id: a.id,
       name: a.name,
@@ -137,9 +164,9 @@ export class AccountMonitorService {
     const all = this.rowsOf(ws, a);
     const nowMs = Date.now();
     const W = 7 * 864e5;
-    const recent = all.filter((r) => nowMs - new Date(r.published_at).getTime() <= W);
+    const recent = all.filter((r) => nowMs - new Date(r.fetched_at).getTime() <= W);
     const previous = all.filter((r) => {
-      const t = nowMs - new Date(r.published_at).getTime();
+      const t = nowMs - new Date(r.fetched_at).getTime(); 
       return t > W && t <= 2 * W;
     });
     const median = (arr: any[]) => {
@@ -163,9 +190,10 @@ export class AccountMonitorService {
       depth: { quick: { works: Math.min(3, all.length) }, standard: { works: Math.min(10, all.length) }, full: { works: all.length } },
       windows: { recent: { count: recent.length, median_likes: recentMedian }, previous: { count: previous.length, median_likes: previousMedian } },
       change_pct: change,
+      time_basis: 'fetched_at',
       baseline_note: previous.length
-        ? '两段等长 7 天窗口，仅比较两次都出现且同口径的点赞中位数。'
-        : '前窗样本待补：本轮只建立了基线，下轮同步后才会出现变化幅度。',
+        ? '两段等长 7 天窗口按采集观测时间分窗（非发布时间），仅比较同口径点赞中位数。'
+        : '前窗样本待补：本轮只建立了基线，采集到前窗样本后才会出现变化幅度。窗口按采集观测时间分（非发布时间）。', 
       new_this_round: recent.length,
       high_likes_threshold: threshold,
       playbook: best ? [{
@@ -173,25 +201,36 @@ export class AccountMonitorService {
         formula: `开场直接抛结果（原作 ${best.likes} 赞）→ 拆三步可照做的动作 → 用真实数据收尾`,
         reusable_angle: `把「${String(best.title ?? '').slice(0, 18)}」改写成你所在赛道的版本`,
       }] : [],
-      samples: all.slice(0, 5).map((r) => ({ title: r.title, url: r.url, likes: r.likes, at: r.published_label })),
+      samples: all.slice(0, 5).map((r) => ({ title: r.title, url: r.url, likes: r.likes, at: r.fetched_label })), 
     };
   }
 
   add(ws: string, body: any) {
-    const raw = String(body?.url ?? body?.name ?? '').trim();
-    if (!raw) throw new Error('账号主页或 ID 不能为空');
+    const platform = String(body?.platform ?? '').trim().toLowerCase();
+    const authorId = String(body?.author_id ?? '').trim();
+    const profileUrl = String(body?.profile_url ?? '').trim();
+    const raw = String(body?.url ?? profileUrl ?? authorId ?? body?.name ?? '').trim();
+    if (!raw && !authorId) throw new Error('账号主页或 ID 不能为空');
     const fromUrl = raw.match(/\/user\/([^/?#]+)/)?.[1] ?? '';
-    const url = /^https?:\/\//.test(raw) ? raw : `https://www.douyin.com/user/${encodeURIComponent(raw)}`;
+    // 选题卡加入：author_id 可能是抖音 unique_id 而非 sec_uid，不能拼成 /user/<unique_id> 假主页；
+    // 只有 sec_uid 形态才拼主页链接，其余 url 留空、靠 external_uid/昵称匹配已采集作品
+    const isSecUid = /^MS4wLjABAAAA/.test(authorId || fromUrl);
+    const url = profileUrl || (/^https?:\/\//.test(raw) ? raw
+      : platform && platform !== 'douyin' ? ''
+        : authorId && !isSecUid ? ''
+          : `https://www.douyin.com/user/${encodeURIComponent(authorId || raw)}`);
     const name = String(body?.name ?? '').trim() || (fromUrl ? `抖音号 ${fromUrl.slice(-6)}` : raw);
+    const externalUid = authorId || fromUrl || raw;
     const exists = this.db.get(
-      'SELECT id FROM video_intel_accounts WHERE workspace_id=? AND (url=? OR name=?)', ws, url, name,
+      'SELECT id FROM video_intel_accounts WHERE workspace_id=? AND ((url<>\'\' AND url=?) OR name=? OR (external_uid<>\'\' AND external_uid=?))',
+      ws, url, name, externalUid,
     );
     if (exists) return this.db.get('SELECT * FROM video_intel_accounts WHERE id=?', exists.id);
 
     const id = uid();
     this.db.run(
       'INSERT INTO video_intel_accounts (id,workspace_id,name,url,external_uid,followers,note,last_fetched_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-      id, ws, name, url, fromUrl || raw, Number(body?.followers ?? 0), body?.note ?? '手动添加', null, now(),
+      id, ws, name, url, externalUid, Number(body?.followers ?? 0), body?.note ?? '手动添加', null, now(),
     );
     this.invalidate(ws);
     this.sector.invalidate(ws);
@@ -207,27 +246,25 @@ export class AccountMonitorService {
   }
 
   /**
-   * 单账号同步：复用视频情报的 fetchAccounts（走 Apify / 上游 / 种子三级通道），
-   * 返回 job_id 交给前端轮询，不同步阻塞 HTTP。
+   * 单账号同步去假（§6）：只有小红书 hex userId 能走网关 works 真同步；
+   * 抖音/公众号明示暂不支持，不起 job、不报「同步完成」。支持时返回 job_id 轮询。
    */
   sync(ws: string, mid: string) {
     const a = this.account(ws, mid);
     this.invalidate(ws);
     this.sector.invalidate(ws);
-    /**
-     * 传 sec_uid，不是账号表主键。
-     * Apify actor 的 mode=user 要的是 secUserIds，塞一个本地 uid 进去只会抓到空结果，
-     * 老代码传 a.id 就是这个症状：同步永远返回 0 条，作品面板一直是空的。
-     * matchKey 会先取 external_uid，再取 URL 里的 /user/<sec_uid>，都没有才回落 a.id。
-     */
-    const key = this.matchKey(a) || a.id;
-    return this.vi.fetchAccounts(ws, { account_ids: [key], max_items: 20 });
+    const cap = this.syncCapability(a);
+    if (!cap.supported) return { supported: false, job_id: null, reason: cap.note };
+    const key = this.matchKey(a);
+    const job = this.vi.fetchAccounts(ws, { account_ids: [key], max_items: 20, platform: 'xiaohongshu' });
+    return { supported: true, ...job };
   }
 
-  /** 01 的博主卡上「加入对标并采集」 */
+  /** 01 博主卡 / 选题卡「加入对标」：落表后仅在真支持同步时才起采集 job */
   follow(ws: string, body: any) {
     const created = this.add(ws, { ...body, note: body?.note ?? 'sector:加入' });
-    const job = this.sync(ws, created.id);
-    return { account: created, job };
+    const cap = this.syncCapability(created);
+    const job = cap.supported ? this.sync(ws, created.id) : null;
+    return { account: created, job, sync_supported: cap.supported, sync_note: cap.note };
   }
 }

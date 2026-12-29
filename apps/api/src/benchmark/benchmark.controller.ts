@@ -15,7 +15,7 @@ export class BenchmarkController {
     private readonly monitors: AccountMonitorService,
   ) {}
 
-  /** A · 01 首屏：只回聚合数字（饼图 / 折线 / 柱状 + 总览四宫格） */
+  /** A · 赛道聚合（insights 三图 + 01 发现页总览/黑马共用同一份，不重算） */
   @Get('sector-map/summary')
   summary(@Param('id') id: string) { return this.sector.summary(id); }
 
@@ -40,7 +40,7 @@ export class BenchmarkController {
   @Delete('account-monitors/:mid')
   remove(@Param('id') id: string, @Param('mid') mid: string) { return this.monitors.remove(id, mid); }
 
-  /** 单账号同步（返回 job_id，前端轮询） */
+  /** 单账号同步（仅小红书真同步返回 job_id；抖音/公众号明示 supported=false） */
   @Post('account-monitors/:mid/sync')
   sync(@Param('id') id: string, @Param('mid') mid: string) { return this.monitors.sync(id, mid); }
 

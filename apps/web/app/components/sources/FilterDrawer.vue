@@ -62,7 +62,7 @@
             采集平台（工作台设置）：{{ platformText || '未配置' }}。门槛分平台算：抖音看点赞、小红书看点赞、公众号看阅读；每平台最多入库下方条数，按热度从高到低取。
           </p>
           <p v-if="!platformKeys.includes('douyin')" class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-700">
-            当前采集平台里没有抖音，稿序池子大头是抖音——在工作台规则里把抖音加上，才能采到那部分数据。
+            当前采集平台里没有抖音，热点数据里抖音占大头——在工作台规则里把抖音加上，才能采到那部分数据。
           </p>
           <label class="grid gap-1 text-[11px] font-medium text-muted-foreground">
             采集关键词（用逗号或换行分隔，{{ keywordCount }} 个）

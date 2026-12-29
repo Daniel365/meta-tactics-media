@@ -17,25 +17,25 @@
         type="button"
         class="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary"
         @click="emit('open')"
-      >✓ 已加对标 · 已采集</button>
+      >✓ 已加对标</button>
       <button
         v-else
         type="button"
         class="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10.5px] transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
         :disabled="following"
         @click="emit('follow', creator)"
-      >{{ following ? '采集中…' : '＋ 加入对标并采集' }}</button>
+      >{{ following ? '加入中…' : '＋ 加入对标' }}</button>
     </header>
 
     <div class="flex flex-wrap gap-1">
       <span v-if="creator.tier_label" class="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">{{ creator.tier_label }}</span>
-      <span v-if="creator.low_fan_hit" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">🔥 赛道头部大V候选 · 低粉高赞</span>
+      <span v-if="creator.low_fan_hit" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">🔥 低粉爆款作者</span>
       <span v-if="!creator.identity_verified" class="rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-600">昵称匹配 · 待核对</span>
     </div>
 
     <div class="grid grid-cols-4 gap-1 rounded-lg border border-border/70 px-2 py-1.5 text-center">
       <div class="grid gap-0.5">
-        <span class="text-[9.5px] text-muted-foreground">近30天作品</span>
+        <span class="text-[9.5px] text-muted-foreground">样本作品</span>
         <strong class="text-[11.5px] tabular-nums">{{ creator.work_count }} 条</strong>
       </div>
       <div class="grid gap-0.5">
@@ -47,8 +47,8 @@
         <strong class="text-[11.5px] tabular-nums">{{ fmt(creator.median_likes) }}</strong>
       </div>
       <div class="grid gap-0.5">
-        <span class="text-[9.5px] text-muted-foreground">近 7 天新作</span>
-        <strong class="text-[11.5px] tabular-nums">{{ creator.recent_7d }} 条新作</strong>
+        <span class="text-[9.5px] text-muted-foreground">近 7 天采集到</span>
+        <strong class="text-[11.5px] tabular-nums">{{ creator.recent_7d }} 条</strong>
       </div>
     </div>
 

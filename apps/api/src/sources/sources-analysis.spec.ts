@@ -2,7 +2,7 @@
  * 热点分析聚合单测。运行：cd apps/api && npx tsx src/sources/sources-analysis.spec.ts
  */
 import assert from 'node:assert';
-import { SourcesAnalysisService, percentile, nativeMetricOf, mapHotWords } from './sources-analysis.service';
+import { SourcesAnalysisService, percentile, nativeMetricOf, mapHotWords, computeTrend } from './sources-analysis.service';
 
 assert.equal(percentile([1, 2, 3, 4], 0.5), 2.5);
 assert.equal(percentile([], 0.5), null);
@@ -73,4 +73,50 @@ const edgeDb: any = { get: fakeDb.get, all: (sql: string) => (sql.includes('sour
 const edgeOut: any = new SourcesAnalysisService(edgeDb).analysis('ws1', { days: '7' });
 assert.equal(edgeOut.kpis.total, 1);
 assert.equal(edgeOut.publish_buckets.reduce((n: number, b: any) => n + b.total, 0) + edgeOut.kpis.published_at_missing, 1);
+// P0-7 双窗 trend：手算对账。now 固定，近7天 vs 前7天
+{
+  const t0 = new Date('2026-12-29T12:00:00+08:00').getTime();
+  const day = 864e5;
+  const mk = (id: string, platform: string, title: string, daysAgo: number | null, extra: any = {}) => ({
+    id, platform, title, digest: '', author: 'a', topics_json: '[]',
+    published_at: daysAgo == null ? null : new Date(t0 - daysAgo * day).toISOString(),
+    likes: 100, fans: 50000, reads: null, ...extra,
+  });
+  const tRows = [
+    // AI写作：本期抖音4+小红书0，上期抖音1 -> 跨平台机会(抖音热/小红书冷)需小红书列存在
+    mk('a1','douyin','AI写作教程',1,{likes:5000,fans:1000}),
+    mk('a2','douyin','AI写作实操',2), mk('a3','douyin','AI写作避坑',3), mk('a4','douyin','AI写作复盘',6),
+    mk('a5','douyin','AI写作旧文',10),
+    // 数字人：本期小红书2，上期小红书2 -> 持平
+    mk('b1','xiaohongshu','数字人带货',1), mk('b2','xiaohongshu','数字人口播',4),
+    mk('b3','xiaohongshu','数字人旧1',8), mk('b4','xiaohongshu','数字人旧2',12),
+    // 零产出词无行；缺失时间行不进双窗
+    mk('c1','douyin','AI写作无时间',null),
+    mk('d1','wechat','AI写作长文',2,{likes:10,reads:20000}),
+  ];
+  const trend = computeTrend(tRows, { keywords: ['AI写作','数字人','零产出词'], low_fans_max: 10000, low_fans_min_likes: 1000 }, 7, t0);
+  const ai = trend.themes.find((t: any) => t.keyword === 'AI写作');
+  assert.equal(ai.current, 5); // 抖音4+公众号1，无时间行不算
+  assert.equal(ai.previous, 1);
+  assert.equal(ai.diff, 4);
+  assert.equal(ai.by_platform.find((x: any) => x.platform === 'douyin').current, 4);
+  assert.equal(ai.by_platform.find((x: any) => x.platform === 'xiaohongshu').current, 0);
+  assert.ok(ai.cross_platform); // 抖音4 vs 小红书0
+  assert.equal(ai.low_fans_current, 1);
+  assert.equal(ai.reference.id, 'a1'); // 低粉爆款优先作参考原作
+  const dh = trend.themes.find((t: any) => t.keyword === '数字人');
+  assert.equal(dh.current, 2); assert.equal(dh.previous, 2); assert.equal(dh.diff, 0);
+  assert.equal(trend.themes.find((t: any) => t.keyword === '零产出词').current, 0);
+  assert.equal(trend.sample.published_at_missing, 1);
+  assert.equal(trend.sample.current_total, 7);
+  assert.equal(trend.sample.previous_total, 3);
+  assert.ok(trend.conclusion.includes('AI写作'));
+  assert.ok(!JSON.stringify(trend).includes('%')); // 不用百分比造势
+  assert.ok(trend.suggestions.length >= 1 && trend.suggestions[0].reference);
+  // 样本不足降级：只有本期1条
+  const thin = computeTrend([mk('x1','douyin','AI写作',1)], { keywords: ['AI写作'], low_fans_max: 10000, low_fans_min_likes: 1000 }, 7, t0);
+  assert.equal(thin.sample.sufficient, false);
+  assert.ok(thin.conclusion.includes('样本还不够'));
+  assert.equal(thin.themes[0].sufficient, false);
+}
 console.log('sources-analysis.spec ok');

@@ -19,8 +19,13 @@ export class SourcesController {
   @Get('stats')
   stats(@Param('id') id: string) { return this.svc.stats(id); }
 
+  /** 旧飙升接口已下线合成数：保留路由返回空+明示，防旧前端缓存继续展示估算环比/曲线 */
   @Get('rising')
   rising(@Param('id') id: string) { return this.svc.rising(id); }
+
+  /** 双窗变化聚合（P0-7）：选题抽屉五层 + insights 变化区共用，?window=3|7|14 */
+  @Get('trend')
+  trend(@Param('id') id: string, @Query() q: any) { return this.analysisSvc.trend(id, q ?? {}); }
 
   /** 热点分析聚合（P0）：结论/KPI/分平台分位/关键词/发布时间/低粉散点/完整度/Top，一次返回 */
   @Get('analysis')
