@@ -21,11 +21,11 @@
     <p v-else-if="!bm.candidates.value.length" class="rounded-md border border-dashed border-border px-2.5 py-2 text-[11px] text-muted-foreground">
       暂时没有达到推荐门槛的作者。先多采一批选题，或去下方赛道博主里挑、自己粘贴添加。
     </p>
-    <Table v-else class="rounded-lg border border-border/70" table-class="min-w-[1130px] table-fixed">
+    <Table v-else class="rounded-lg border border-border/70" table-class="min-w-[1210px] table-fixed">
       <TableCaption class="sr-only">系统推荐对标候选，可按粉丝数、中位点赞、最高点赞、已采作品、低粉爆款排序</TableCaption>
       <colgroup>
         <col class="w-[190px]" /><col class="w-[320px]" /><col class="w-[80px]" /><col class="w-[115px]" />
-        <col class="w-[105px]" /><col class="w-[95px]" /><col class="w-[85px]" /><col class="w-[140px]" />
+        <col class="w-[105px]" /><col class="w-[95px]" /><col class="w-[85px]" /><col class="w-[220px]" />
       </colgroup>
       <TableHeader>
         <TableRow class="bg-secondary/40 hover:bg-secondary/40">
@@ -62,7 +62,8 @@
                 <template v-else>{{ c.name.slice(0, 1) }}</template>
               </span>
               <div class="grid min-w-0 gap-0.5">
-                <strong class="max-w-[180px] truncate text-[13px] font-semibold" :title="c.name">{{ c.name }}</strong>
+                <a v-if="c.profile_url" :href="c.profile_url" target="_blank" rel="noopener noreferrer" class="max-w-[180px] truncate text-[13px] font-semibold hover:underline" :title="`${c.name} · 查看主页`">{{ c.name }}</a>
+                <strong v-else class="max-w-[180px] truncate text-[13px] font-semibold" :title="c.name">{{ c.name }}</strong>
                 <span class="text-[10.5px] text-muted-foreground">{{ platformLabel(c.platform) }}</span>
                 <span class="text-[10px] leading-snug text-muted-foreground">{{ syncNote(c.platform) }}</span>
               </div>
@@ -96,10 +97,24 @@
           </TableCell>
           <TableCell>
             <div class="flex flex-nowrap items-center gap-1.5">
-              <Button size="sm" class="h-7 px-2.5 text-[11px]" :disabled="busy.has(c.id)" @click="accept(c)">
+              <a
+                v-if="c.profile_url"
+                :href="c.profile_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex h-7 shrink-0 items-center rounded-md border border-border px-2.5 text-[11px] font-medium transition-colors hover:border-primary hover:text-primary"
+                :aria-label="`查看 ${c.name} 的主页（新标签打开）`"
+              >查看主页 ↗</a>
+              <span
+                v-else
+                class="inline-flex h-7 shrink-0 cursor-not-allowed items-center rounded-md border border-border/60 px-2.5 text-[11px] text-muted-foreground/60"
+                :title="profileNote(c.platform)"
+                aria-disabled="true"
+              >查看主页</span>
+              <Button size="sm" class="h-7 shrink-0 px-2.5 text-[11px]" :disabled="busy.has(c.id)" @click="accept(c)">
                 {{ busy.has(c.id) ? '加入中…' : '加入监控' }}
               </Button>
-              <Button size="sm" variant="ghost" class="h-7 px-2.5 text-[11px] text-muted-foreground" :disabled="busy.has(c.id)" @click="ignore(c)">忽略</Button>
+              <Button size="sm" variant="ghost" class="h-7 shrink-0 px-2.5 text-[11px] text-muted-foreground" :disabled="busy.has(c.id)" @click="ignore(c)">忽略</Button>
             </div>
           </TableCell>
         </TableRow>
@@ -124,6 +139,9 @@ const props = defineProps<{ bm: ReturnType<typeof useBenchmark> }>();
 const busy = reactive(new Set<string>());
 const fmt = fmtStat;
 const platformLabel = (p: string) => ({ douyin: '抖音', xiaohongshu: '小红书', wechat: '公众号' } as Record<string, string>)[p] ?? p;
+/** 无主页链接时的置灰说明：不拿代表作冒充主页 */
+const profileNote = (p: string) =>
+  p === 'wechat' ? '公众号没有公开主页链接，可点代表作看原文' : '未取到主页标识（只有抖音号/昵称），暂时打不开主页';
 const syncNote = (p: string) =>
   p === 'wechat' ? '公众号只手动添加，不自动监控' : p === 'douyin' ? '抖音暂不支持自动同步新作' : '小红书每天自动同步 1 次';
 

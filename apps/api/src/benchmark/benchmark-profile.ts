@@ -8,6 +8,19 @@ export interface ParsedProfile {
 }
 
 /**
+ * 由平台 + 作者标识拼主页链接（发现博主「查看主页」用）。
+ * 只认能确定是主页标识的形态：抖音 sec_uid（MS4wLjABAAAA…）、小红书 hex userId。
+ * 抖音号/昵称/公众号标识拼不出公开主页，返回空串，前端置灰说明、不拿代表作冒充主页。
+ */
+export function profileUrlOf(platform: string, authorId: string): string {
+  const id = String(authorId ?? '').trim();
+  if (!id) return '';
+  if (platform === 'douyin' && /^MS4wLjABAAAA/.test(id)) return `https://www.douyin.com/user/${encodeURIComponent(id)}`;
+  if (platform === 'xiaohongshu' && /^[0-9a-f]{24,64}$/i.test(id)) return `https://www.xiaohongshu.com/user/profile/${encodeURIComponent(id)}`;
+  return '';
+}
+
+/**
  * 自己添加：粘贴主页链接 / 抖音号 / 小红书 userId / 公众号名，平台自动识别。
  * 短链（v.douyin / xhslink）无法在不抓取的情况下识别账号，明示报错不假装。
  * 公众号文章链接不是账号主页：只提取 __biz（有则）并明示。

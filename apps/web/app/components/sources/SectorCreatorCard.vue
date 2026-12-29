@@ -64,6 +64,7 @@
 
     <div class="flex flex-wrap gap-1.5">
       <Button size="sm" variant="dark" class="h-6 px-2 text-[10.5px]" @click="emit('open')">查看作品与报告 →</Button>
+      <a v-if="creator.sec_uid" :href="`https://www.douyin.com/user/${creator.sec_uid}`" target="_blank" rel="noopener noreferrer" class="inline-flex items-center rounded-md border border-border px-2 py-1 text-[10.5px] hover:border-accent" :aria-label="`查看 ${creator.name} 的主页（新标签打开）`">查看主页 ↗</a>
       <a v-if="creator.best_url" :href="creator.best_url" target="_blank" class="inline-flex items-center rounded-md border border-border px-2 py-1 text-[10.5px] hover:border-accent">原作品 ↗</a>
     </div>
   </article>

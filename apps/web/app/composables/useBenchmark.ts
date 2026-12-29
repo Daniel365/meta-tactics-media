@@ -96,7 +96,7 @@ export interface BenchmarkCandidate {
   median_performance?: number | null; best_performance?: number | null;
   outlier_count?: number; max_multiplier?: number | null;
   baseline_sample?: number; baseline_ready?: boolean;
-  sample_title: string; sample_url: string; last_published_at: string | null; status: string;
+  sample_title: string; sample_url: string; profile_url?: string; last_published_at: string | null; status: string;
 }
 
 export interface SyncSettings {

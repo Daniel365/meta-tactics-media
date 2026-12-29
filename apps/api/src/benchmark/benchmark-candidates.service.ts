@@ -4,6 +4,7 @@ import { StorageService } from '../storage/storage.service';
 import { SectorMapService } from './sector-map.service';
 import { AccountMonitorService } from './account-monitor.service';
 export { parseProfileInput, type ParsedProfile } from './benchmark-profile';
+import { profileUrlOf } from './benchmark-profile';
 import { aggregateAccount, metricLabelOf, metricNameOf, type WorkRow } from './benchmark-aggregate';
 
 const now = () => new Date().toISOString();
@@ -48,6 +49,8 @@ export interface Candidate {
   low_fans_hits: number;
   sample_title: string;
   sample_url: string;
+  /** 主页链接：拼不出（抖音号/公众号/标识缺失）为空串，前端置灰说明 */
+  profile_url: string;
   last_published_at: string | null;
   status: string;
 }
@@ -193,6 +196,7 @@ export function aggregateCandidates(
       low_fans_hits: lowFansHits,
       sample_title: best?.title ?? '',
       sample_url: best?.url ?? '',
+      profile_url: profileUrlOf(first.platform, String(first.author_id ?? '')),
       last_published_at: ats.length ? ats[ats.length - 1] : null,
       status: 'pending',
     });
@@ -318,6 +322,7 @@ export class BenchmarkCandidatesService {
         outlier_count: 0, max_multiplier: null, baseline_sample: r.work_count,
         baseline_ready: r.work_count > 8,
         sample_title: r.sample_title, sample_url: r.sample_url,
+        profile_url: profileUrlOf(r.platform, r.author_id ?? ''),
         last_published_at: r.last_published_at, status: r.status, generated_at: r.generated_at,
       })),
       generated_at: rows[0]?.generated_at ?? null,

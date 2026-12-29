@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert';
 import { aggregateCandidates, type AuthorWork } from './benchmark-candidates.service';
-import { parseProfileInput } from './benchmark-profile';
+import { parseProfileInput, profileUrlOf } from './benchmark-profile';
 
 const nowMs = Date.now();
 const recent = new Date(nowMs - 2 * 864e5).toISOString();
@@ -58,5 +58,13 @@ assert.equal(parseProfileInput('https://mp.weixin.qq.com/s?__biz=Mz123&mid=1').a
 assert.throws(() => parseProfileInput('https://v.douyin.com/abc/'), /识别不到账号/);
 assert.throws(() => parseProfileInput('https://www.xiaohongshu.com/explore/123'), /识别不到账号/);
 assert.throws(() => parseProfileInput('随便一段话'), /识别不了/);
+
+// 查看主页：只认 sec_uid / hex userId，抖音号与公众号不拼假链接
+assert.equal(profileUrlOf('douyin', 'MS4wLjABAAAAxyz'), 'https://www.douyin.com/user/MS4wLjABAAAAxyz');
+assert.equal(profileUrlOf('xiaohongshu', 'a'.repeat(24)), `https://www.xiaohongshu.com/user/profile/${'a'.repeat(24)}`);
+assert.equal(profileUrlOf('douyin', 'douyin_id_123'), '');
+assert.equal(profileUrlOf('wechat', 'Mz123'), '');
+assert.equal(profileUrlOf('douyin', ''), '');
+assert.equal(douyin.profile_url, '', 'author_id 非 sec_uid 时不拼主页');
 
 console.log('benchmark-candidates.spec: all assertions passed');
