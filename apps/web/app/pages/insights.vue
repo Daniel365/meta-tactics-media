@@ -338,10 +338,14 @@
           class="flex snap-x gap-2.5 overflow-x-auto scroll-smooth pb-1"
           :class="topRailCanNext ? '[mask-image:linear-gradient(to_right,black_calc(100%-40px),transparent)]' : ''"
           @scroll="syncTopRail">
-          <div v-for="item in topRailItems" :key="item.id" class="w-[min(420px,85vw)] shrink-0 snap-start">
-            <ContentCard :item="item" layout="horizontal" class="h-full" @open="navigateTo(`/writing?source=${item.id}`)">
+          <div v-for="(item, idx) in topRailItems" :key="item.id" class="w-[85%] shrink-0 snap-start sm:w-[calc((100%-0.625rem)/2)] xl:w-[calc((100%-1.25rem)/3)]">
+            <!-- 整卡点击弹详情（MediaPreview）；写稿走显式按钮，不占卡片点击 -->
+            <ContentCard :item="item" layout="horizontal" class="h-full" @open="openTopPreview(idx)">
               <template #badges>
-                <span class="truncate rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-[14px] text-white backdrop-blur-sm">{{ item.rail_label }}</span>
+                <span class="truncate rounded-full bg-secondary px-1.5 py-0.5 text-[10px] font-medium leading-[14px] text-foreground/80">{{ item.rail_label }}</span>
+              </template>
+              <template #actions>
+                <Button size="sm" variant="ghost" class="h-6 px-2 text-[11.5px]" @click.stop="navigateTo(`/writing?source=${item.id}`)">写这条</Button>
               </template>
             </ContentCard>
           </div>
@@ -349,6 +353,14 @@
         <p v-else class="rounded-xl border border-border bg-card px-4 py-8 text-center text-[12px] text-muted-foreground">这个范围还没有可挑的素材，先采一批。</p>
       </section>
     </template>
+
+    <!-- 先挑这几条详情：与选题页同一套 MediaPreview，整轨可上下切换 -->
+    <MediaPreview
+      v-model:open="topPreviewOpen"
+      v-model:index="topPreviewIndex"
+      :items="topPreviewItems"
+      :workspace-id="workspace?.id"
+    />
   </div>
 </template>
 
@@ -538,7 +550,10 @@ const syncTopRail = () => {
   topRailCanNext.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
 };
 const scrollTopRail = (dir: number) => {
-  topRailRef.value?.scrollBy({ left: dir * 440, behavior: 'smooth' });
+  const el = topRailRef.value;
+  if (!el) return;
+  // 一次翻一整排：宽屏 3 张、中屏 2 张，与响应式卡宽一致
+  el.scrollBy({ left: dir * el.clientWidth, behavior: 'smooth' });
 };
 watch(topRailItems, async () => { await nextTick(); syncTopRail(); });
 
