@@ -6,17 +6,22 @@ import { normalizePlatform } from '~/constants/catalog';
  * 没配的平台继续走中性占位（细平台色条 + 首字 / 「封面未取到」）。
  *
  * 新增平台底图只在这里加一行，页面与卡片不用改。
- * fallback_url 用自有存储的相对路径（/api/images/...），
- * 不要写死 localhost 全 URL，换域名/端口不失效。
+ * 底图文件放前端静态目录 apps/web/public/cover-fallbacks/ 并提交进 git，
+ * 跟代码一起部署；不要放运行时图片目录（/api/images/...），换机器会丢。
+ * fallback_url 用相对路径，不要写死 localhost 全 URL，换域名/端口不失效。
  */
 export interface PlatformCoverFallback {
   fallback_url: string;
 }
 
 export const PLATFORM_COVER_FALLBACKS: Partial<Record<string, PlatformCoverFallback>> = {
-  // 小红书无图底图（600×315 红底 logo，自有存储）
+  // 小红书无图底图（600×315 红底 logo，前端静态目录）
   xiaohongshu: {
-    fallback_url: '/api/images/c48b23733ef36f5eadfb6b026f70b92b48a00c61062c2169cf72f1f2ded79bbd.png',
+    fallback_url: '/cover-fallbacks/xiaohongshu.png',
+  },
+  // 微信公众号无图底图（600×315 绿底气泡，前端静态目录）
+  wechat: {
+    fallback_url: '/cover-fallbacks/wechat.png',
   },
 };
 
