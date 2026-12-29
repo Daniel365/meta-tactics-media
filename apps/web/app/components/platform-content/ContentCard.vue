@@ -1,8 +1,10 @@
 <template>
   <!--
     平台内容卡片：形态决定展现，平台差异只进角标文案。
-    竖卡封面统一 3:4 等高（横图在框内完整居中，见 CoverImage），
-    横版 16:9；card_note 图数徽标、short_video 时长 + 播放、
+    竖卡封面统一 3:4 等高（横图在框内完整居中，见 CoverImage）。
+    横版卡封面按封面朝向分框：竖封面（短视频/图卡）用 3:4 竖缩略图，
+    横封面（长文等）用 16:9——竖图塞横框只会缩小居中、两侧大片模糊垫底；
+    card_note 图数徽标、short_video 时长 + 播放、
     rich_article 阅读量、hotspot 热度（点赞）只进角标与指标行。
     页面只组合插槽（badges/actions/footer），不再猜字段。
   -->
@@ -17,7 +19,8 @@
     :data-content-id="content.id"
   >
     <div
-      :class="cn('relative shrink-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', horizontal ? 'w-[128px] sm:w-[160px]' : 'w-full')"
+      :class="cn('relative shrink-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', !horizontal ? 'w-full' : portraitCover ? 'w-[76px] sm:w-[88px]' : 'w-[128px] sm:w-[160px]')"
+      :data-cover-orientation="horizontal ? (portraitCover ? 'portrait' : 'landscape') : undefined" 
       role="button"
       tabindex="0"
       :aria-label="`预览 ${content.title}`"
@@ -29,7 +32,7 @@
         :asset="content.cover"
         :title="content.title"
         :platform="content.platform"
-        :ratio="horizontal ? '16:9' : '3:4'"
+        :ratio="horizontal && !portraitCover ? '16:9' : '3:4'"
         class="w-full"
       >
         <div class="absolute left-2 top-2 flex max-w-[78%] flex-wrap items-center gap-1">
@@ -158,6 +161,12 @@ const emit = defineEmits<{
 
 const content = computed<PlatformContent>(() => normalizeContent(props.item));
 const horizontal = computed(() => props.layout === 'horizontal');
+/** 横版卡封面朝向：封面有尺寸按尺寸判；无尺寸按形态默认（短视频/图卡竖、长文/热点横） */
+const portraitCover = computed(() => {
+  const { width, height } = content.value.cover ?? {};
+  if (width && height) return width < height;
+  return content.value.form === 'short_video' || content.value.form === 'card_note';
+});
 const durLabel = computed(() => (content.value.form === 'short_video' ? fmtDuration(content.value.duration_s) : ''));
 const timeLabel = computed(() => {
   const raw = content.value.published_at ?? content.value.fetched_at;
