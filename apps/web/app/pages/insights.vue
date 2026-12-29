@@ -542,6 +542,15 @@ const topRailItems = computed<any[]>(() => {
   }
   return out;
 });
+/** 先挑卡片点击弹详情：top_items 是 sources 行，打标走 source 详情解析 */
+const topPreviewOpen = ref(false);
+const topPreviewIndex = ref(0);
+const topPreviewItems = ref<any[]>([]);
+const openTopPreview = (idx: number) => {
+  topPreviewItems.value = topRailItems.value.map((it) => ({ ...it, __preview_kind: 'source' }));
+  topPreviewIndex.value = Math.min(Math.max(idx, 0), Math.max(topPreviewItems.value.length - 1, 0));
+  topPreviewOpen.value = true;
+};
 const syncTopRail = () => {
   const el = topRailRef.value;
   if (!el) { topRailOverflow.value = false; topRailCanPrev.value = false; topRailCanNext.value = false; return; }

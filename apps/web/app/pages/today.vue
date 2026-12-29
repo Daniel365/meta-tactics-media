@@ -25,14 +25,19 @@
           <span class="font-mono text-[10.5px] uppercase tracking-wider text-accent">素材推荐</span>
           <Button variant="ghost" size="sm" :disabled="!pick" aria-label="换一个选题" @click="rotatePick">换一条 ↻</Button>
         </div>
-        <ContentCard v-if="pick" :item="pick" layout="horizontal" @open="navigateTo(`/writing?source=${pick.id}`)" />
+        <!-- 整卡点击弹详情；写稿走卡内显式按钮 -->
+        <ContentCard v-if="pick" :item="pick" layout="horizontal" @open="openPickPreview">
+          <template #actions>
+            <Button size="sm" variant="ghost" class="h-6 px-2 text-[11.5px]" @click.stop="navigateTo(`/writing?source=${pick.id}`)">写这条</Button>
+          </template>
+        </ContentCard>
         <div v-else class="rounded-[12px] border border-border bg-paper px-4 py-3.5 font-serif text-[15px] font-semibold leading-relaxed">
           从收集第一份素材开始
         </div>
         <p v-if="!pick" class="text-[11.5px] text-muted">导入作品链接，或去选题雷达发现新内容。</p>
         <div class="mt-auto flex items-center justify-between gap-2 border-t border-border pt-3">
           <span class="font-mono text-[10.5px] uppercase tracking-wider text-muted">创作起点</span>
-          <Button variant="link" @click="navigateTo(pick ? `/writing?source=${pick.id}` : '/sources')">去发现选题 →</Button>
+          <Button variant="link" @click="navigateTo(pick ? `/writing?source=${pick.id}` : '/sources')">{{ pick ? '用这条写稿 →' : '去发现选题 →' }}</Button>
         </div>
       </Card>
     </div>
@@ -85,6 +90,14 @@
         <Button v-else variant="primary" @click="finishOnboarding('done')">完成，开始用</Button>
       </template>
     </Dialog>
+
+    <!-- 推荐素材详情：与选题页同一套 MediaPreview，可上下切换素材池 -->
+    <MediaPreview
+      v-model:open="pickPreviewOpen"
+      v-model:index="pickPreviewIndex"
+      :items="pickPreviewItems"
+      :workspace-id="wsId"
+    />
   </div>
 </template>
 
@@ -117,6 +130,17 @@ const threadCount = computed(() => pipelineData.value?.active?.length ?? 0);
 const pick = computed(() => (sources.value.length ? sources.value[pickIndex.value % sources.value.length] : null));
 
 const rotatePick = () => { if (sources.value.length) pickIndex.value += 1; };
+
+/** 推荐卡点击弹详情：sources 行打标走 source 详情解析 */
+const pickPreviewOpen = ref(false);
+const pickPreviewIndex = ref(0);
+const pickPreviewItems = ref<any[]>([]);
+const openPickPreview = () => {
+  if (!sources.value.length) return;
+  pickPreviewItems.value = sources.value.map((it) => ({ ...it, __preview_kind: 'source' }));
+  pickPreviewIndex.value = pickIndex.value % sources.value.length;
+  pickPreviewOpen.value = true;
+};
 const doSearch = () => { if (keyword.value.trim()) navigateTo(`/sources?q=${encodeURIComponent(keyword.value.trim())}`); };
 
 /** 新建流水线：建一条停在「选题」段的空线并设为主推，跳选题页从第一步开始 */

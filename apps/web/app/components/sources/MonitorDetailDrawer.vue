@@ -103,12 +103,12 @@
           <span class="ml-auto text-[11px] tabular-nums text-muted-foreground">共 {{ worksTotal }} 条</span>
         </div>
         <div v-if="worksLoading" class="grid gap-2" aria-busy="true">
-          <div v-for="n in 3" :key="n" class="h-[120px] animate-pulse rounded-xl bg-secondary/60" />
+          <div v-for="n in 3" :key="n" class="h-[164px] animate-pulse rounded-xl bg-secondary/60" />
         </div>
         <p v-else-if="!works.length" class="rounded-md border border-dashed border-border px-3 py-2 text-[12px] text-muted-foreground">
           {{ emptyWorksNote }}
         </p>
-        <!-- 横向形态：单列横卡行（左 16:9 封面右标题指标），与爆款拆解同用 ContentCard horizontal 变体 -->
+        <!-- 横向形态：单列横卡行（左 112px 通高统一封面、右标题指标），与爆款拆解同用 ContentCard horizontal 变体；整卡点击弹详情 -->
         <div v-else class="grid gap-2">
           <article v-for="(w, i) in works" :key="w.work_key" class="grid content-start gap-1">
             <ContentCard :item="{ ...w, author: account.name, author_avatar_url: account.avatar_url }" layout="horizontal" @open="openWorkPreview(works, i, account.name, account.avatar_url)" />

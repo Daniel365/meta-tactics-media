@@ -95,9 +95,10 @@
           </div>
           <ol v-else-if="topics.length" class="grid gap-2.5">
             <li v-for="(t, i) in topics" :key="t.id">
-              <ContentCard :item="t" layout="horizontal" @open="emit('write', t.title)">
+              <!-- 整卡点击弹详情；写稿走显式按钮（stop 不误触详情） -->
+              <ContentCard :item="t" layout="horizontal" @open="openTopicPreview(i)">
                 <template #badges>
-                  <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">推荐 {{ i + 1 }}</span>
+                  <span class="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] font-medium leading-[14px] text-foreground/80">推荐 {{ i + 1 }}</span>
                 </template>
                 <template #actions>
                   <Button size="sm" @click.stop="emit('write', t.title)">按此选题写稿</Button>
@@ -123,6 +124,14 @@
         </p>
       </footer>
     </template>
+
+    <!-- 参考原作详情：盖在抽屉之上，关闭只关详情、抽屉状态保留 -->
+    <MediaPreview
+      v-model:open="topicPreviewOpen"
+      v-model:index="topicPreviewIndex"
+      :items="topicPreviewItems"
+      :workspace-id="workspaceId"
+    />
   </div>
 </template>
 
@@ -141,6 +150,16 @@ const emit = defineEmits<{
   (e: 'write', title: string): void;
   (e: 'drill', payload: any): void;
 }>();
+
+/** 参考原作点击弹详情：topics 是 sources 行，打标走 source 详情解析 */
+const topicPreviewOpen = ref(false);
+const topicPreviewIndex = ref(0);
+const topicPreviewItems = ref<any[]>([]);
+const openTopicPreview = (idx: number) => {
+  topicPreviewItems.value = props.topics.map((it) => ({ ...it, __preview_kind: 'source' }));
+  topicPreviewIndex.value = Math.min(Math.max(idx, 0), Math.max(topicPreviewItems.value.length - 1, 0));
+  topicPreviewOpen.value = true;
+};
 
 const api = useApi();
 const WINDOW_OPTIONS = [

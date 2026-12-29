@@ -12,7 +12,7 @@
     @open="emit('open', item)"
   >
     <template #badges>
-      <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">{{ sourceLabel(item.source) }}</span>
+      <span class="rounded-full bg-background/85 px-1.5 py-0.5 text-[10px] font-medium leading-[14px] text-foreground/80 ring-1 ring-border/60 backdrop-blur-sm">{{ sourceLabel(item.source) }}</span>
     </template>
     <template #actions>
       <button

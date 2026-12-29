@@ -6,6 +6,8 @@
     前景 object-contain 完整居中。无图底图按平台配置（cover-fallback.ts，
     默认小红书红底 logo），同样 contain 完整居中 + 同图模糊垫底，不裁字；
     没配底图的平台走中性占位：中性面随亮暗主题 + 细平台色条 + 小号首字。
+    compact（横版卡小缩略图）：无图底图不整片铺满，只以小 logo 居中于
+    中性底；真实横图模糊垫底弱化，竖图轻裁时焦点偏上不切头。
     失败文案「封面未取到」，不冒充原作失效。
   -->
   <div :class="cn('@container relative overflow-hidden bg-secondary', ratioClass, props.class)" data-cover-image>
@@ -15,7 +17,7 @@
         :src="src"
         alt=""
         aria-hidden="true"
-        class="absolute inset-0 h-full w-full scale-110 object-cover object-center opacity-70 blur-xl saturate-150"
+        :class="cn('absolute inset-0 h-full w-full scale-110 object-cover object-center blur-xl', compact ? 'opacity-40 saturate-100' : 'opacity-70 saturate-150')" 
         loading="lazy"
         decoding="async"
         referrerpolicy="no-referrer"
@@ -24,8 +26,8 @@
         :src="src"
         :alt="alt"
         :class="cn(
-          'absolute inset-0 h-full w-full object-center',
-          needsContain ? 'object-contain' : 'object-cover',
+          'absolute inset-0 h-full w-full',
+          needsContain ? 'object-contain object-center' : compact ? 'object-cover object-[center_22%]' : 'object-cover object-center',
         )"
         :data-cover-fit="needsContain ? 'contain' : 'cover'"
         loading="lazy"
@@ -35,7 +37,20 @@
         @error="onError"
       />
     </template>
-    <!-- 平台无图底图：完整居中不裁主体，同图模糊垫底补齐竖框 -->
+    <!-- 平台无图底图 compact：中性底 + 细平台色条 + 小 logo 居中，不整片饱和色块 -->
+    <div v-else-if="compact && fallbackUrl && !fallbackFailed" class="absolute inset-0 grid place-items-center bg-subtle" aria-hidden="true" data-cover-fallback-compact>
+      <span class="absolute inset-x-0 top-0 h-[3px]" :style="{ background: platformColor }" />
+      <img
+        :src="fallbackUrl"
+        alt=""
+        class="w-14 rounded-md object-contain shadow-sm ring-1 ring-black/10"
+        loading="lazy"
+        decoding="async"
+        data-cover-fallback
+        @error="fallbackFailed = true"
+      />
+    </div>
+    <!-- 平台无图底图（大卡）：完整居中不裁主体，同图模糊垫底补齐竖框 -->
     <template v-else-if="fallbackUrl && !fallbackFailed">
       <img
         :src="fallbackUrl"
@@ -87,8 +102,10 @@ const props = withDefaults(defineProps<{
   title?: string;
   platform?: string;
   ratio?: '3:4' | '4:5' | '16:9' | '2.35:1' | 'none';
+  /** 横版卡小缩略图：fallback 小 logo 中性底、垫底弱化、轻裁焦点偏上 */
+  compact?: boolean;
   class?: string;
-}>(), { ratio: '3:4' });
+}>(), { ratio: '3:4', compact: false });
 
 const alt = computed(() => props.title ?? '');
 const proxy = computed(() => String(props.asset?.proxy_url ?? props.proxyUrl ?? '').trim());
