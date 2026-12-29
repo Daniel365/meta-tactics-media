@@ -110,8 +110,8 @@
         </p>
         <!-- 横向形态：单列横卡行（左 16:9 封面右标题指标），与爆款拆解同用 ContentCard horizontal 变体 -->
         <div v-else class="grid gap-2">
-          <article v-for="w in works" :key="w.work_key" class="grid content-start gap-1">
-            <ContentCard :item="{ ...w, author: account.name, author_avatar_url: account.avatar_url }" layout="horizontal" />
+          <article v-for="(w, i) in works" :key="w.work_key" class="grid content-start gap-1">
+            <ContentCard :item="{ ...w, author: account.name, author_avatar_url: account.avatar_url }" layout="horizontal" @open="openWorkPreview(works, i, account.name, account.avatar_url)" />
             <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1 pl-0.5">
               <span v-if="w.multiplier !== null" class="rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-semibold text-primary" :title="w.multiplier_note">
                 {{ w.multiplier }}x{{ levelLabel(w.outlier_level) }}
@@ -150,8 +150,8 @@
             <p v-if="!report.breakout.outliers.length" class="rounded-md border border-dashed border-border px-2.5 py-2 text-[11.5px] text-muted-foreground">
               {{ account.baseline_ready ? '暂无 ≥3x 爆款。' : `基线积累中（${account.baseline_sample}/8），满 8 条同形态作品开始算倍数。` }}
             </p>
-            <article v-for="w in report.breakout.outliers" :key="w.work_key" class="grid gap-1">
-              <ContentCard :item="{ ...w, author: account.name }" layout="horizontal" />
+            <article v-for="(w, i) in report.breakout.outliers" :key="w.work_key" class="grid gap-1">
+              <ContentCard :item="{ ...w, author: account.name, author_avatar_url: account.avatar_url }" layout="horizontal" @open="openWorkPreview(report.breakout.outliers, i, account.name, account.avatar_url)" />
               <p class="text-[10.5px] text-muted-foreground">{{ w.multiplier }}x · {{ w.multiplier_note }}</p>
               <div class="flex flex-wrap gap-1.5">
                 <Button size="sm" variant="ghost" class="h-6 px-2 text-[10.5px]" @click="emit('extract', account, w)">拆解这条</Button>
@@ -164,8 +164,8 @@
             <p v-if="!report.breakout.lows.length" class="rounded-md border border-dashed border-border px-2.5 py-2 text-[11.5px] text-muted-foreground">
               暂无 ≤0.5x 对照样本（基线不足或表现都很接近中位）。
             </p>
-            <article v-for="w in report.breakout.lows" :key="w.work_key" class="grid gap-1">
-              <ContentCard :item="{ ...w, author: account.name }" layout="horizontal" />
+            <article v-for="(w, i) in report.breakout.lows" :key="w.work_key" class="grid gap-1">
+              <ContentCard :item="{ ...w, author: account.name, author_avatar_url: account.avatar_url }" layout="horizontal" @open="openWorkPreview(report.breakout.lows, i, account.name, account.avatar_url)" />
               <p class="text-[10.5px] text-muted-foreground">{{ w.multiplier }}x · {{ w.metric_label }} {{ fmt(w.metric_value) }}</p>
             </article>
           </section>
@@ -313,6 +313,15 @@
       </template>
     </div>
   </SideDrawer>
+
+  <!-- 作品详情：与选题页同一套 MediaPreview 全屏层（z 高于抽屉，后开盖先开）；
+       关闭只关详情，抽屉页签/分页/滚动原样保留 -->
+  <MediaPreview
+    v-model:open="previewOpen"
+    v-model:index="previewIndex"
+    :items="previewItems"
+    :workspace-id="workspace?.id"
+  />
 </template>
 
 <script setup lang="ts">
@@ -345,6 +354,9 @@ const WORK_SORTS = [
 ];
 const BUCKETS = ['凌晨 0-6', '上午 6-12', '下午 12-18', '晚上 18-24'];
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+/* 作品卡点击/键盘 Enter·Space → 详情预览（封面区与文字区都 emit open，卡内按钮已 stop） */
+const { workspace, previewOpen, previewIndex, previewItems, openWorkPreview } = useMonitorWorkPreview();
 
 const section = ref(props.initialSection || 'overview');
 watch(() => props.initialSection, (v) => { if (v) section.value = v; });

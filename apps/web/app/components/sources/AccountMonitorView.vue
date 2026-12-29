@@ -77,8 +77,8 @@
           <template v-else>近 {{ periodDays }} 天还没有达到 1.5x 的作品。基线不足（同形态满 8 条才算倍数）的账号不会出现在这里，先积累作品。</template>
         </p>
         <div v-else class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-          <article v-for="w in feedWorks" :key="`${w.account_id}-${w.work_key}`" class="grid content-start gap-1.5">
-            <ContentCard :item="{ ...w, author: w.account_name }" />
+          <article v-for="(w, i) in feedWorks" :key="`${w.account_id}-${w.work_key}`" class="grid content-start gap-1.5">
+            <ContentCard :item="{ ...w, author: w.account_name, author_avatar_url: w.account_avatar_url }" @open="openWorkPreview(feedWorks, i)" />
             <div class="flex flex-wrap items-center gap-1 text-[10.5px] text-muted-foreground">
               <button type="button" class="font-medium text-foreground hover:underline" @click="openDetailById(w.account_id, 'overview')">{{ w.account_name }}</button>
               <span>· {{ platformLabel(w.platform) }} · {{ w.time_basis === 'published_at' ? '发布' : '采集' }} {{ (w.effective_at ?? '').slice(0, 10) }}</span>
@@ -334,6 +334,14 @@
       </template>
     </Dialog>
 
+    <!-- 最新作品/爆款动态卡详情：与选题页同一套 MediaPreview，关闭回列表原位置 -->
+    <MediaPreview
+      v-model:open="previewOpen"
+      v-model:index="previewIndex"
+      :items="previewItems"
+      :workspace-id="workspace?.id"
+    />
+
     <MonitorDetailDrawer
       v-model="detailOpen"
       :bm="bm"
@@ -360,6 +368,8 @@ const props = defineProps<{ bm: ReturnType<typeof useBenchmark>; focusId?: strin
 const emit = defineEmits<{ back: []; extract: [MonitorAccount, MonitorWork]; derive: [MonitorWork] }>();
 
 const { accounts, accountsError, accountsLoading, showAccountsSkeleton } = props.bm;
+/* 动态卡点击/键盘 Enter·Space → 详情预览（卡外按钮不进卡片，不误触） */
+const { workspace, previewOpen, previewIndex, previewItems, openWorkPreview } = useMonitorWorkPreview();
 const route = useRoute();
 const router = useRouter();
 

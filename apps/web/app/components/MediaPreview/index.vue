@@ -48,6 +48,7 @@ import { ChevronDown, ChevronUp, X } from 'lucide-vue-next';
 import VideoPreview from './VideoPreview.vue';
 import ContentDetail from '~/components/platform-content/ContentDetail.vue';
 import { FORM_LABEL, normalizeContent } from '~/components/platform-content/types';
+import { isTopOverlay, pushOverlay, removeOverlay } from '~/composables/useOverlayStack';
 
 const props = defineProps<{ open: boolean; items: any[]; index: number; workspaceId?: string }>();
 const emit = defineEmits<{ 'update:open': [boolean]; 'update:index': [number] }>();
@@ -73,9 +74,17 @@ const move = (delta: number) => {
   if (next >= 0 && next < props.items.length) emit('update:index', next);
 };
 
+/* 注册进全局 ESC 栈：详情盖在抽屉/Dialog 上时，一次 Esc 只关详情、不连底下一起关 */
+const overlayId = `media-preview:${useId()}`;
 const onKey = (e: KeyboardEvent) => {
   if (!props.open) return;
-  if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+  if (e.key === 'Escape') {
+    if (!isTopOverlay(overlayId)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+    return;
+  }
   if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); return; }
   if (e.key === 'ArrowDown') { e.preventDefault(); move(1); return; }
   if (content.value?.form === 'card_note' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -89,15 +98,21 @@ const onKey = (e: KeyboardEvent) => {
 let savedOverflow = '';
 watch(() => props.open, (v) => {
   if (v) {
+    pushOverlay(overlayId);
     savedOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
   } else {
+    removeOverlay(overlayId);
     document.body.style.overflow = savedOverflow;
   }
 });
-onMounted(() => window.addEventListener('keydown', onKey));
+onMounted(() => {
+  window.addEventListener('keydown', onKey);
+  if (props.open) pushOverlay(overlayId);
+});
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
+  removeOverlay(overlayId);
   document.body.style.overflow = savedOverflow;
 });
 </script>
