@@ -103,6 +103,17 @@
       <StatsLine :content="content" />
       <div class="mt-auto flex min-h-[22px] flex-wrap items-center gap-1" @click.stop>
         <slot name="actions" />
+        <a
+          v-if="content.url"
+          :href="content.url"
+          target="_blank"
+          rel="noopener"
+          class="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
+          aria-label="打开原文"
+          title="打开原文"
+          data-open-original
+          @click.stop
+        ><ExternalLink class="h-3.5 w-3.5" /></a>
       </div>
       <div v-if="$slots.footer" @click.stop>
         <slot name="footer" />
@@ -112,7 +123,7 @@
 </template>
 
 <script setup lang="ts">
-import { Check, Images, Play, Star } from 'lucide-vue-next';
+import { Check, ExternalLink, Images, Play, Star } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import CoverImage from './CoverImage.vue';
 import AuthorLine from './AuthorLine.vue';

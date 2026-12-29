@@ -40,9 +40,17 @@
           </div>
           <p v-else-if="content.body" class="mt-5 whitespace-pre-wrap break-words text-[14px] leading-[1.9] text-white/85">{{ content.body }}</p>
           <!-- 冷却/降级原因只在右侧信息栏 CompletenessHint 出现一处，主区不重复 -->
-          <p v-else class="mt-5 rounded-lg border border-white/10 px-3 py-2.5 text-[12.5px] leading-relaxed text-white/50">
-            这条素材还没有正文。自动补采取不到时不会稍后自动补齐，请打开原文复制后，在右侧「粘贴正文回填」。
-          </p>
+          <div v-else class="mt-5 rounded-lg border border-white/10 px-3 py-2.5 text-[12.5px] leading-relaxed text-white/50">
+            <p>这条素材还没有正文。自动补采取不到时不会稍后自动补齐，请打开原文复制后，在右侧「粘贴正文回填」。</p>
+            <a
+              v-if="content.url"
+              :href="content.url"
+              target="_blank"
+              rel="noopener"
+              class="mt-2 inline-flex items-center gap-1 text-[12.5px] font-medium text-white/85 underline decoration-white/30 underline-offset-4 hover:text-white"
+              data-open-original
+            ><ExternalLink class="h-3.5 w-3.5" />打开原文</a>
+          </div>
         </article>
       </div>
       <div v-else-if="content.form === 'short_video'" class="relative flex min-h-0 flex-1 items-center justify-center bg-black p-3">
@@ -57,6 +65,14 @@
         <div v-else class="grid w-[min(420px,86vw)] gap-3 text-center">
           <CoverImage :asset="content.cover" :title="content.title" :platform="content.platform" ratio="16:9" class="rounded-lg" />
           <p class="text-[12px] leading-relaxed text-white/55">视频直链未取到（搜索结果不回传播放地址）。补采详情或打开原作可看播放。</p>
+          <a
+            v-if="content.url"
+            :href="content.url"
+            target="_blank"
+            rel="noopener"
+            class="mx-auto inline-flex w-fit items-center gap-1 text-[12.5px] font-medium text-white/85 underline decoration-white/30 underline-offset-4 hover:text-white"
+            data-open-original
+          ><ExternalLink class="h-3.5 w-3.5" />打开原作</a>
         </div>
       </div>
       <div v-else class="min-h-0 flex-1 overflow-y-auto bg-[#111114] p-5">
@@ -74,7 +90,17 @@
     <!-- 信息栏 -->
     <aside class="min-h-0 overflow-y-auto border-t border-white/10 bg-[#111114] p-4 text-[14px] lg:border-l lg:border-t-0" data-detail-info>
       <div class="grid gap-1">
-        <span class="text-[11px] text-white/50">{{ platformTextOf(content.platform) }} · {{ FORM_LABEL[content.form] }}</span>
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <span class="text-[11px] text-white/50">{{ platformTextOf(content.platform) }} · {{ FORM_LABEL[content.form] }}</span>
+          <a
+            v-if="content.url"
+            :href="content.url"
+            target="_blank"
+            rel="noopener"
+            class="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-white/80 hover:text-white"
+            data-open-original
+          ><ExternalLink class="h-3.5 w-3.5" />在原站打开</a>
+        </div>
         <AuthorLine :author="content.author" show-fans dark class="text-[13px]" />
       </div>
       <h2 v-if="content.form !== 'rich_article'" class="mt-3 text-[14px] font-semibold leading-snug text-white">{{ content.title || '未命名素材' }}</h2>
@@ -89,7 +115,17 @@
           @click="pasteOpen = !pasteOpen"
         >{{ content.body ? '重新粘贴正文' : '粘贴正文回填' }}</button>
         <div v-if="pasteOpen" class="grid gap-2 rounded-lg border border-white/10 bg-white/5 p-3">
-          <p class="text-[11.5px] leading-relaxed text-white/55">打开原文复制正文后粘贴到这里，段落与图片链接会保留；先预览、确认保存时图片转存到自有存储（预览不转存，失败保留原链接）。</p>
+          <p class="text-[11.5px] leading-relaxed text-white/55">
+            <a
+              v-if="content.url"
+              :href="content.url"
+              target="_blank"
+              rel="noopener"
+              class="mr-1 inline-flex items-center gap-1 font-medium text-white/85 underline decoration-white/30 underline-offset-4 hover:text-white"
+              data-open-original
+            ><ExternalLink class="h-3.5 w-3.5" />打开原文</a>
+            复制正文后粘贴到这里，段落与图片链接会保留；先预览、确认保存时图片转存到自有存储（预览不转存，失败保留原链接）。
+          </p>
           <div @paste="onPaste">
             <Textarea
               v-model="pasteText"
@@ -132,13 +168,6 @@
         <span v-for="t in content.topics" :key="t" class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/70">#{{ t }}</span>
       </div>
       <p v-if="content.published_at" class="mt-3 text-[11.5px] text-white/45">发布 {{ dateLabel }}</p>
-      <a
-        v-if="content.url"
-        :href="content.url"
-        target="_blank"
-        rel="noopener"
-        class="mt-4 inline-flex items-center gap-1 text-[12px] text-white/70 hover:text-white"
-      ><ExternalLink class="h-3.5 w-3.5" />在原站打开</a>
       <p v-if="loading" class="mt-3 text-[11.5px] text-white/45" role="status">加载详情…</p>
     </aside>
   </div>
