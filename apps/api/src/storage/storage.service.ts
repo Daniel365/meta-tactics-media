@@ -1384,7 +1384,9 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         author_verified: 'INTEGER', reads: 'INTEGER', watch: 'INTEGER', video_url: 'TEXT',
         topics_json: 'TEXT', blocks_json: 'TEXT', completeness_json: 'TEXT',
         body_source: 'TEXT', manual_paste_at: 'TEXT', cover_original_url: 'TEXT',
-        // 图片转存：cover_url 转成 /api/images/ 自有地址时，原外链存 cover_original_url
+        author_avatar_original_url: 'TEXT',
+        // 图片转存：cover_url/author_avatar_url 转成 /api/images/ 自有地址时，
+        // 原外链存 cover_original_url/author_avatar_original_url 反查
         detail_status: 'TEXT', detail_reason: 'TEXT', detail_attempts: 'INTEGER',
         detail_last_attempt_at: 'TEXT', detail_next_retry_at: 'TEXT',
       };
@@ -1402,6 +1404,17 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
       if (imgCols.length && !imgCols.includes('original_url')) {
         this.db.exec('ALTER TABLE source_images ADD COLUMN original_url TEXT');
+      }
+      // 存量外链回填转存（scripts/backfill-stored-images.mjs）：采集/解析表的
+      // 封面与头像转 /api/images/ 时原外链落 *_original_url，不丢来源
+      for (const [table, col] of [
+        ['video_intel', 'cover_original_url'], ['video_intel', 'author_avatar_original_url'],
+        ['resource_resolves', 'cover_original_url'], ['resource_downloads', 'cover_original_url'],
+      ] as const) {
+        const tCols = cols(table).map((c) => c.name);
+        if (tCols.length && !tCols.includes(col)) {
+          this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT`);
+        }
       }
       const rows = this.db.prepare(
         `SELECT s.id, s.platform, s.kind, s.form, s.cover_url, s.fulltext, s.digest, s.duration, s.aweme_id,
