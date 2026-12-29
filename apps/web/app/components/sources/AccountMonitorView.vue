@@ -299,7 +299,8 @@
       <Button size="sm" :disabled="compareIds.size < 2" @click="compareOpen = true">横向对比</Button>
       <Button size="sm" variant="ghost" @click="compareIds.clear()">清空</Button>
     </div>
-    <Dialog v-model="compareOpen" title="多账号横向对比" description="跨平台只比相对倍数与趋势；中位/最高为各平台原生口径，不直接比大小。">
+    <!-- 对比矩阵约占屏宽 60%，窄窗以 calc(100vw-3rem) 封顶防溢出（移动端保持全宽底部抽屉） -->
+    <Dialog v-model="compareOpen" title="多账号横向对比" description="跨平台只比相对倍数与趋势；中位/最高为各平台原生口径，不直接比大小。" class="sm:w-[60vw] sm:max-w-[calc(100vw-3rem)]">
       <div class="overflow-x-auto">
         <table class="w-full min-w-[560px] text-[12px]">
           <thead>
