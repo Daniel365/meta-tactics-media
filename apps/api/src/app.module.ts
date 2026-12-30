@@ -46,6 +46,7 @@ import { PaymentModule } from './payment/payment.module';
 import { RiskModule } from './risk/risk.module';
 import { UserAssetsModule } from './user-assets/user-assets.module';
 import { KnowledgeModule } from './knowledge/knowledge.module';
+import { AnalysisModule } from './analysis/analysis.module';
 
 @Module({
   imports: [
@@ -96,6 +97,8 @@ import { KnowledgeModule } from './knowledge/knowledge.module';
     UserAssetsModule,
     // 知识库对接 P0（Obsidian/飞书/ima）：用户端连接中心后端，owner 隔离，管理端不可见
     KnowledgeModule,
+    // 用户授权分析工作流：独立授权+范围树+五步+画像简报，管理端只看聚合数
+    AnalysisModule,
     AgenticModule,
     AssistantModule,
     AssistantP2Module,

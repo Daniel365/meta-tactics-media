@@ -132,6 +132,14 @@ export const NAV_TREE: NavNode[] = [
         keywords: ['热点分析', '分析', '热点', '采集结果', 'insights', 'analysis'],
       },
       {
+        key: 'profile',
+        label: '我的画像',
+        path: '/profile',
+        icon: 'brain',
+        subtitle: '授权分析：画像、行动简报与定时周报',
+        keywords: ['我的画像', '画像', '授权分析', '行动简报', 'profile', 'analysis'],
+      },
+      {
         key: 'tasks',
         label: '任务与成果',
         path: '/tasks',

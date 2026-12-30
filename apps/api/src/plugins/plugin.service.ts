@@ -312,6 +312,7 @@ export const SYSTEM_CAPABILITIES: SystemCapability[] = [
   { key: 'image.generate', label: '生成图片', description: '调用生图模型（消耗积分，调用前确认）', permission_key: 'credits.spend', executable: false },
   { key: 'publish.prepare', label: '准备发布', description: '生成发布草稿，不代提交', permission_key: 'data.write', executable: false },
   { key: 'notify.send', label: '发送通知', description: '给自己发站内通知', permission_key: 'data.write', executable: false },
+  { key: 'profile.read', label: '只读消费画像', description: '只读用户授权分析的画像结论（逐插件授权+审计，不读原始数据）', permission_key: 'data.read', executable: true },
 ];
 
 export type PluginOwnerType = 'user' | 'admin';

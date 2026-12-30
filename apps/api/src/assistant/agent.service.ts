@@ -14,6 +14,7 @@ import {
 } from './agent-policy';
 import { toolRegistry } from './assistant-policy';
 import { runtimeConfigString } from '../config-center/runtime-config';
+import { AnalysisService } from '../analysis/analysis.service';
 
 const now = () => new Date().toISOString();
 const uid = () => randomUUID().replace(/-/g, '');
@@ -35,6 +36,7 @@ export class PersonalAgentService implements OnModuleInit {
     private readonly assistant: AssistantService,
     private readonly planner: AgentPlanner,
     @Optional() private readonly realtime?: RealtimeService,
+    @Optional() private readonly analysis?: AnalysisService,
   ) {}
 
   onModuleInit() {
@@ -133,6 +135,26 @@ export class PersonalAgentService implements OnModuleInit {
         : '现在没在跑的活，交代一句我就开做。';
       this.appendMessage(principal.id, 'assistant', answer, { workspace_id: workspaceId });
       return { kind: 'answer', answer, plan_source: 'chat_status', intent: 'status', run: null, quote: null };
+    }
+
+    // 用户授权分析一句话触发：先出确认卡（范围+报价+预算护栏），确认才跑，
+    // 产物回同一对话；授权未开明示去画像页亲手开，助手不替用户开授权。
+    if (this.analysis && /(分析一下|帮我分析|该写什么|我的画像|行动简报|选题简报)/.test(message)
+      && !/(分析这篇|分析这个链接|拆解)/.test(message)) {
+      const deep = /深度|蒸馏/.test(message);
+      const budget = typeof body?.budget_credits === 'number' ? body.budget_credits : 20;
+      const result = this.analysis.assistantTrigger(principal.id, {
+        mode: deep ? 'deep' : 'basic', workspace_id: workspaceId, budget_credits: budget,
+      });
+      this.appendMessage(principal.id, 'assistant', result.answer, {
+        workspace_id: workspaceId,
+        payload: { kind: result.kind, confirmation: result.confirmation },
+      });
+      return {
+        kind: 'answer', answer: result.answer, plan_source: 'analysis_workflow',
+        intent: 'analysis', run: null, quote: result.confirmation?.quote ?? null,
+        confirmation: result.confirmation,
+      };
     }
 
     // 定时活靠说话：建/停/开/列，不进即时委托
