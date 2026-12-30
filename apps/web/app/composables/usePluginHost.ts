@@ -61,11 +61,10 @@ export const usePluginHost = () => {
     const list = [...byId.values()].map(({ plugin, market }) =>
       toPluginView(plugin, market, signalFor(plugin, market)),
     );
-    const rank = (v: PluginView) =>
-      v.state === 'ready' ? 0 : v.state === 'not_ready' ? 1 : v.state === 'not_enabled' ? 2 : 3;
+    // 稳定顺序（分类→名称）：旧版按状态排序，探测/刷新回来状态一变整列重排，
+    // 表现为列表闪烁跳动；想按状态看用表头排序。
     return list.filter((v) => v.type !== 'skill').sort(
       (a, b) =>
-        rank(a) - rank(b) ||
         a.categoryLabel.localeCompare(b.categoryLabel, 'zh') ||
         a.name.localeCompare(b.name, 'zh'),
     );
@@ -91,15 +90,22 @@ export const usePluginHost = () => {
     }
   };
 
-  const refreshAll = async () => {
-    await center.refresh(true);
-    await center.loadMarket(true);
-    // 本地桥类插件补探测、扩展类补检测（按 runtime，不按 id）
+  /**
+   * 列表/详情挂载走缓存优先：新鲜期内不发请求、不重探测，返回列表不闪白。
+   * force=true 只给「重新检测」按钮。冷启动时 plugins 与 market 并行拉，
+   * 不再先后到达导致行数一截一截长出来。
+   */
+  const refreshAll = async (force = false) => {
+    if (!force && center.isFresh()) return;
+    await Promise.all([center.refresh(force), center.loadMarket(force)]);
     for (const row of rows.value) {
-      if (row.runtime === 'local' && row.plugin && !center.probes.value[row.id]) void detect(row);
-      if (row.runtime === 'browser_extension') void mp.detect();
+      if (row.runtime === 'local' && row.plugin && (force || !center.probes.value[row.id])) void detect(row);
+      if (row.runtime === 'browser_extension' && (force || mp.status.value === 'unknown')) void mp.detect();
     }
   };
+
+  /** 行悬停/聚焦预取详情定价，点进去门禁横幅不后弹出。 */
+  const prefetchDetail = (id: string) => { void center.loadPricingContext(id); };
 
   const askTrust = async () => {
     if (trusting.value) return;
@@ -146,6 +152,7 @@ export const usePluginHost = () => {
     guideOpen,
     detect,
     refreshAll,
+    prefetchDetail,
     askTrust,
     uninstall,
   };

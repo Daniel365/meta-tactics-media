@@ -25,6 +25,11 @@ import type {
 
 const encodeId = (id: string) => encodeURIComponent(id);
 
+/** 缓存新鲜度：列表↔详情来回切时不全量 refetch 闪白，手动「重新检测」才强制。 */
+export const PLUGIN_CACHE_TTL_MS = 60_000;
+let refreshInflight: Promise<PluginItem[]> | null = null;
+let marketInflight: Promise<PluginMarketItem[]> | null = null;
+
 export interface PluginSettingsSaveResult {
   ok: boolean;
   plugin: PluginItem | null;
@@ -46,6 +51,13 @@ export const usePluginCenter = () => {
   const loading = useState<boolean>('plugin-center-loading', () => false);
   const error = useState<string>('plugin-center-error', () => '');
   const loaded = useState<boolean>('plugin-center-loaded', () => false);
+  const loadedAt = useState<number>('plugin-center-loaded-at', () => 0);
+  const marketLoadedAt = useState<number>('plugin-center-market-loaded-at', () => 0);
+  const auditCache = useState<Record<string, { items: PluginAuditItem[]; stats?: PluginAuthorStats[]; message: string; at: number }>>(
+    'plugin-center-audit-cache', () => ({}));
+  const pricingCache = useState<Record<string, PluginPricingContext | null>>('plugin-center-pricing-cache', () => ({}));
+  const isFresh = () =>
+    loaded.value && marketLoaded.value && Date.now() - Math.min(loadedAt.value, marketLoadedAt.value) < PLUGIN_CACHE_TTL_MS;
 
   /** manifest uiSlots 不再生成顶级菜单，只作为插件中心内的分组语义；新增插件不会撑爆侧栏。 */
   const slots = usePluginSlots();
@@ -73,18 +85,25 @@ export const usePluginCenter = () => {
 
   const refresh = async (force = false): Promise<PluginItem[]> => {
     if (!force && loaded.value) return plugins.value;
-    loading.value = true;
-    error.value = '';
-    try {
-      const data = await api.get<{ plugins: PluginItem[] }>('/plugins?include_skills=0'); // 技能与插件分开：插件中心只管插件
-      plugins.value = data?.plugins ?? [];
-      loaded.value = true;
-    } catch (e: any) {
-      fail(e, '插件列表加载失败');
-    } finally {
-      loading.value = false;
-    }
-    return plugins.value;
+    if (refreshInflight) return refreshInflight; // 并发去重：列表与详情同时挂载只发一次
+    refreshInflight = (async () => {
+      // 有旧数据时后台刷新不置 loading，避免骨架/空态闪现盖掉现列表
+      if (!plugins.value.length) loading.value = true;
+      error.value = '';
+      try {
+        const data = await api.get<{ plugins: PluginItem[] }>('/plugins?include_skills=0'); // 技能与插件分开：插件中心只管插件
+        plugins.value = data?.plugins ?? [];
+        loaded.value = true;
+        loadedAt.value = Date.now();
+      } catch (e: any) {
+        fail(e, '插件列表加载失败'); // 失败保留旧数据，不闪空
+      } finally {
+        loading.value = false;
+        refreshInflight = null;
+      }
+      return plugins.value;
+    })();
+    return refreshInflight;
   };
 
   /** 单插件详情（GET /plugins/:id），用于详情页冷启动与外部直达 */
@@ -167,6 +186,8 @@ export const usePluginCenter = () => {
   /** P0 真市场：拉 registry 目录（本地 registry.json / 远端 PLUGIN_REGISTRY_URL）。 */
   const loadMarket = async (force = false, q = '', tag = ''): Promise<PluginMarketItem[]> => {
     if (!force && marketLoaded.value) return market.value;
+    if (!q && !tag && marketInflight) return marketInflight;
+    const run = (async (): Promise<PluginMarketItem[]> => {
     marketLoading.value = true;
     marketError.value = '';
     try {
@@ -184,13 +205,18 @@ export const usePluginCenter = () => {
       marketSource.value = data?.source ?? 'local';
       marketError.value = data?.error ?? '';
       marketLoaded.value = true;
+      marketLoadedAt.value = Date.now();
     } catch (e: any) {
       fail(e, '插件市场加载失败');
-      market.value = [];
+      // 失败保留旧目录：清空会让市场插件行整排消失再回来（闪烁根源之一）
     } finally {
       marketLoading.value = false;
+      if (!q && !tag) marketInflight = null;
     }
     return market.value;
+    })();
+    if (!q && !tag) marketInflight = run;
+    return run;
   };
 
   /** 原样保存整份 config（桥接 host/port 等非 schema 字段也走这里） */
@@ -317,18 +343,22 @@ export const usePluginCenter = () => {
   };
   const loadPricingContext = async (id?: string): Promise<PluginPricingContext | null> => {
     if (!id) return null;
+    if (id in pricingCache.value) return pricingCache.value[id]; // 缓存命中：详情门禁横幅不再后弹出
     try {
       const data = await api.get<{ member_gate?: any }>(`/plugins/${encodeId(id)}/member-gate`);
       const g = data?.member_gate;
       if (!g) return null;
-      return {
+      const ctx = {
         paid_enabled: !!g.paid_enabled,
         member_tier: g.current_tier,
         member_active: g.current_tier && g.current_tier !== 'none',
         member_gate: g,
       } as PluginPricingContext;
+      pricingCache.value = { ...pricingCache.value, [id]: ctx };
+      return ctx;
     } catch { return null; }
   };
+  const cachedPricingContext = (id: string) => pricingCache.value[id] ?? null;
   const purchasePlugin = async (_id: string) => {
     // 后端无购买端点（付费开关关、P2b 才开）：明示不假装可买
     const message = '积分付费通道尚未开通，暂不能买断（已买断授权不受影响）。';
@@ -360,24 +390,38 @@ export const usePluginCenter = () => {
     }
     return [...by.values()];
   };
-  const loadAuditMine = async (): Promise<{ items: PluginAuditItem[]; message: string }> => {
+  /** 审计缓存：返回列表/详情先渲染上次结果，后台再更新，不闪骨架与空态。 */
+  const cachedAudit = (key: string) => auditCache.value[key] ?? null;
+  const loadAuditMine = async (force = false): Promise<{ items: PluginAuditItem[]; message: string }> => {
+    const hit = cachedAudit('mine');
+    if (!force && hit && Date.now() - hit.at < PLUGIN_CACHE_TTL_MS) return hit;
     try {
       const data = await api.get<{ logs: any[] }>('/plugins/audit-logs?view=user');
-      return { items: mapAudit(data?.logs), message: '' };
-    } catch (e: any) { return { items: [], message: p1Fail(e, '授权记录读取失败').message }; }
+      const r = { items: mapAudit(data?.logs), message: '', at: Date.now() };
+      auditCache.value = { ...auditCache.value, mine: r };
+      return r;
+    } catch (e: any) { return hit ?? { items: [], message: p1Fail(e, '授权记录读取失败').message }; }
   };
-  const loadAuditAuthor = async (): Promise<{ items: PluginAuditItem[]; stats: PluginAuthorStats[]; message: string }> => {
+  const loadAuditAuthor = async (force = false): Promise<{ items: PluginAuditItem[]; stats: PluginAuthorStats[]; message: string }> => {
+    const hit = cachedAudit('author');
+    if (!force && hit && Date.now() - hit.at < PLUGIN_CACHE_TTL_MS) return { items: hit.items, stats: hit.stats ?? [], message: hit.message };
     try {
       const data = await api.get<{ logs: any[] }>('/plugins/audit-logs?view=author');
       const items = mapAudit(data?.logs);
-      return { items, stats: authorStats(items), message: '' };
-    } catch (e: any) { return { items: [], stats: [], message: p1Fail(e, '作者统计读取失败').message }; }
+      const r = { items, stats: authorStats(items), message: '', at: Date.now() };
+      auditCache.value = { ...auditCache.value, author: r };
+      return r;
+    } catch (e: any) { return hit ? { items: hit.items, stats: hit.stats ?? [], message: hit.message } : { items: [], stats: [], message: p1Fail(e, '作者统计读取失败').message }; }
   };
-  const loadPluginAudit = async (id: string): Promise<{ items: PluginAuditItem[]; message: string }> => {
+  const loadPluginAudit = async (id: string, force = false): Promise<{ items: PluginAuditItem[]; message: string }> => {
+    const hit = cachedAudit(`plugin:${id}`);
+    if (!force && hit && Date.now() - hit.at < PLUGIN_CACHE_TTL_MS) return hit;
     try {
       const data = await api.get<{ logs: any[] }>(`/plugins/audit-logs?view=user&plugin_id=${encodeURIComponent(id)}`);
-      return { items: mapAudit(data?.logs), message: '' };
-    } catch (e: any) { return { items: [], message: p1Fail(e, '插件记录读取失败').message }; }
+      const r = { items: mapAudit(data?.logs), message: '', at: Date.now() };
+      auditCache.value = { ...auditCache.value, [`plugin:${id}`]: r };
+      return r;
+    } catch (e: any) { return hit ?? { items: [], message: p1Fail(e, '插件记录读取失败').message }; }
   };
 
   const importShare = async (shareCode: string) => {
@@ -401,6 +445,10 @@ export const usePluginCenter = () => {
     marketSource,
     marketError,
     marketLoading,
+    marketLoaded,
+    isFresh,
+    cachedAudit,
+    cachedPricingContext,
     refresh,
     loadMarket,
     fetchDetail,

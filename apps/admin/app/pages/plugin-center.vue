@@ -38,23 +38,32 @@ import {
  */
 const api = useAdminApi()
 const toast = useToast()
-const loading = ref(true)
+/** 缓存优先（useState 跨页保留）：返回本页先渲染旧数据，后台刷新不闪白/不顶起列表。 */
+const cache = useState('admin-plugin-center-cache', () => ({
+  plugins: [] as any[], engines: [] as any[], can_write: false, loaded_at: 0,
+}))
+const loading = ref(!cache.value.plugins.length)
 const error = ref('')
-const canWrite = ref(false)
-const plugins = ref<any[]>([])
-const engines = ref<any[]>([])
-const probes = ref<Record<string, AdminPluginProbe>>({})
-const events = ref<Record<string, any[]>>({})
-const expanded = ref<Record<string, boolean>>({ 'local-agent-bridge': true })
+const canWrite = ref(cache.value.can_write)
+const plugins = ref<any[]>(cache.value.plugins)
+const engines = ref<any[]>(cache.value.engines)
+const probes = useState<Record<string, AdminPluginProbe>>('admin-plugin-center-probes', () => ({}))
+const events = useState<Record<string, any[]>>('admin-plugin-center-events', () => ({}))
+const expanded = useState<Record<string, boolean>>('admin-plugin-center-expanded', () => ({ 'local-agent-bridge': true }))
 const engineExpanded = ref<Record<string, boolean>>({})
 const busy = ref('')
 const permBusyKey = ref('')
 const savingConfig = ref<Record<string, boolean>>({})
 
-const query = ref('')
-const category = ref('all')
-const stateFilter = ref<'all' | PluginState>('all')
-const priceFilter = ref<'all' | PluginPriceType>('all')
+/** 筛选与排序跨页保留（字段全下划线） */
+const ui = useState('admin-plugin-list-ui', () => ({
+  query: '', category: 'all', state: 'all' as 'all' | PluginState,
+  price: 'all' as 'all' | PluginPriceType, sort_key: '' as '' | 'name' | 'state', sort_dir: 1 as 1 | -1,
+}))
+const query = computed({ get: () => ui.value.query, set: (v) => (ui.value.query = v) })
+const category = computed({ get: () => ui.value.category, set: (v) => (ui.value.category = v) })
+const stateFilter = computed({ get: () => ui.value.state, set: (v) => (ui.value.state = v) })
+const priceFilter = computed({ get: () => ui.value.price, set: (v) => (ui.value.price = v) })
 
 const rows = computed<AdminPluginView[]>(() =>
   plugins.value.filter((p) => p.type !== 'skill').map((p) => toAdminPluginView(p, probes.value[p.id])), // 技能与插件分开
@@ -108,26 +117,32 @@ const typeIcon: Record<string, any> = {
 const rowIcon = (row: AdminPluginView) => typeIcon[row.type] ?? Puzzle
 
 async function load() {
-  loading.value = true
+  // 有旧数据时后台刷新不置 loading：旧版每次 act 后「加载中…」顶起整列（闪烁）
+  if (!plugins.value.length) loading.value = true
   error.value = ''
   try {
     const data = await api.get('/plugin-center', { silent: true })
     canWrite.value = !!data?.can_write
     plugins.value = data?.plugins ?? []
     engines.value = data?.engines ?? []
+    cache.value = { plugins: plugins.value, engines: engines.value, can_write: canWrite.value, loaded_at: Date.now() }
   } catch (e: any) {
-    error.value = e?.status === 403 ? '无权限查看我的插件（缺 my-plugins:read）' : (e?.message ?? '读取失败')
+    if (!plugins.value.length)
+      error.value = e?.status === 403 ? '无权限查看我的插件（缺 my-plugins:read）' : (e?.message ?? '读取失败')
   } finally {
     loading.value = false
   }
 }
 
+const eventsLoaded = useState<Record<string, boolean>>('admin-plugin-center-events-loaded', () => ({}))
 async function loadEvents(id: string) {
   try {
     const data = await api.get(`/plugin-center/plugins/${encodeURIComponent(id)}/events`, { silent: true })
     events.value = { ...events.value, [id]: data?.events ?? [] }
   } catch {
-    events.value = { ...events.value, [id]: [] }
+    if (!eventsLoaded.value[id]) events.value = { ...events.value, [id]: [] }
+  } finally {
+    eventsLoaded.value = { ...eventsLoaded.value, [id]: true }
   }
 }
 
@@ -305,71 +320,44 @@ const probeTime = (row: AdminPluginView) =>
           @clear="clearFilters"
         />
 
-        <p v-if="loading" class="py-8 text-center text-[13px] text-muted-foreground">加载中…</p>
+        <!-- 冷启动骨架与表格同形；有缓存时后台刷新不显示加载占位 -->
+        <div v-if="loading && !rows.length" class="grid min-h-[220px] content-start gap-2" aria-busy="true">
+          <Skeleton v-for="i in 5" :key="i" class="h-11 w-full" />
+        </div>
         <p v-else-if="!filteredRows.length && !error" class="py-8 text-center text-[13px] text-muted-foreground">
           {{ rows.length ? '没有符合条件的插件，换个筛选试试。' : '暂无插件目录。' }}
         </p>
 
-        <div
-          v-for="row in filteredRows"
-          :key="row.id"
-          :data-plugin-row="row.id"
-          class="overflow-hidden rounded-[10px] border border-border"
-          :class="expanded[row.id] && 'bg-muted/30'"
+        <PluginTable
+          v-if="filteredRows.length"
+          :rows="filteredRows"
+          v-model:sort-key="ui.sort_key"
+          v-model:sort-dir="ui.sort_dir"
+          :expanded="expanded"
+          @row-click="toggleExpanded"
         >
-          <div class="flex flex-wrap items-center gap-2.5 px-3 py-2.5">
-            <button
-              type="button"
-              class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-              :aria-expanded="!!expanded[row.id]"
-              :aria-label="`查看 ${row.name} 详情`"
-              @click="toggleExpanded(row)"
-            >
-              <span
-                class="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-background text-muted-foreground"
-                :class="row.state === 'not_enabled' && 'opacity-45 grayscale'"
-              >
-                <component :is="rowIcon(row)" class="size-4" />
-              </span>
-              <span class="grid min-w-0 gap-0.5">
-                <span class="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span class="truncate text-[13px] font-medium leading-tight text-foreground">{{ row.name }}</span>
-                  <PluginStatusBadge :state="row.state" />
-                  <PluginPriceBadges :price-types="row.priceTypes" :pricing="row.pricing" />
-                </span>
-                <span class="truncate text-[11.5px] leading-tight text-muted-foreground">
-                  {{ row.statusMessage || row.description }}
-                </span>
-              </span>
-            </button>
-
+          <template #icon="{ row }">
+            <component :is="rowIcon(row)" class="size-4" />
+          </template>
+          <template #actions="{ row }">
             <Button
               v-if="row.state === 'not_installed'"
               size="sm"
-              class="shrink-0"
               :disabled="!canWrite || busy === `plugin-${row.id}`"
               @click="togglePlugin(row, true)"
-            >
-              安装
-            </Button>
+            >安装</Button>
             <Button
               v-else-if="row.state === 'not_enabled'"
               size="sm"
-              class="shrink-0"
               :disabled="!canWrite || busy === `plugin-${row.id}`"
               @click="togglePlugin(row, true)"
-            >
-              启用
-            </Button>
+            >启用</Button>
             <Button
               v-else-if="row.state === 'not_ready'"
               size="sm"
-              class="shrink-0"
               :disabled="busy === `probe-${row.id}`"
               @click="onNextAction(row)"
-            >
-              {{ busy === `probe-${row.id}` ? '检测中…' : row.nextActionLabel || '去配置' }}
-            </Button>
+            >{{ busy === `probe-${row.id}` ? '检测中…' : row.nextActionLabel || '去配置' }}</Button>
             <Switch
               v-if="row.installed"
               :model-value="row.enabled"
@@ -385,9 +373,8 @@ const probeTime = (row: AdminPluginView) =>
             >
               <ChevronDown class="size-4 transition-transform" :class="expanded[row.id] && 'rotate-180'" />
             </button>
-          </div>
-
-          <div v-if="expanded[row.id]" class="border-t border-border px-3 py-3">
+          </template>
+          <template #detail="{ row }">
             <PluginDetailLayers
               :name="row.name"
               :state="row.state"
@@ -574,6 +561,7 @@ const probeTime = (row: AdminPluginView) =>
                       <span v-if="e.detail" class="min-w-0 break-words">{{ e.detail }}</span>
                     </li>
                   </ul>
+                  <div v-else-if="!eventsLoaded[row.id]" class="min-h-[36px]" aria-busy="true"><Skeleton class="h-4 w-2/3" /></div>
                   <p v-else class="text-[12.5px] text-muted-foreground">
                     暂无记录。检测、启停、授权与保存配置后会在这里留下你本人的真实记录（服务重启后清空）。
                   </p>
@@ -587,8 +575,8 @@ const probeTime = (row: AdminPluginView) =>
                 </p>
               </template>
             </PluginDetailLayers>
-          </div>
-        </div>
+          </template>
+        </PluginTable>
 
         <details class="group">
           <summary class="cursor-pointer text-[12px] text-muted-foreground transition-colors hover:text-foreground">

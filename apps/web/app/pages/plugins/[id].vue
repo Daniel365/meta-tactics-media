@@ -2,16 +2,19 @@
   <div class="page-stack">
     <PageHeader eyebrow="插件中心" :title="view?.name ?? '插件详情'" :description="view?.description">
       <template #actions>
-        <Button size="sm" @click="navigateTo('/plugins')">← 插件中心</Button>
-        <Button v-if="view" size="sm" :disabled="loading || host.probing.value[view.id]" @click="reload">
+        <Button size="sm" @click="goBack">← 插件中心</Button>
+        <Button v-if="view" size="sm" :disabled="loading || host.probing.value[view.id]" @click="() => reload(true)"> 
           {{ host.probing.value[view.id] ? '检测中…' : '重新检测' }}
         </Button>
       </template>
     </PageHeader>
 
-    <SkeletonRows v-if="loading && !view" :count="3" />
+    <!-- 冷启动直达才出骨架（固定高度不跳）；从列表进来 view 已知，直接渲染详情 -->
+    <Panel v-if="loading && !view" title="插件详情" description="正在读取…">
+      <div class="min-h-[320px]"><SkeletonRows :count="4" /></div>
+    </Panel>
     <Panel v-else-if="!view" title="未找到该插件" description="插件目录里没有这个插件，或它尚未接入。">
-      <Button size="sm" variant="primary" @click="navigateTo('/plugins')">回插件中心看全部插件</Button>
+      <Button size="sm" variant="primary" @click="goBack">回插件中心看全部插件</Button>
     </Panel>
 
     <!-- 知识连接器：五层由知识积木拼装（授权/范围/索引/回写都在详情单入口） -->
@@ -20,7 +23,7 @@
       :provider="knowledgeProvider"
       :plugin-id="view.id"
       :view="view"
-      @changed="reload(false)"
+      @changed="reload(true)" 
     />
 
     <!-- 其他插件同构五层：本地桥 / 浏览器扩展 / 通用 -->
@@ -150,7 +153,10 @@
       </template>
 
       <template #records>
-        <p v-if="auditMessage" class="mb-2 text-[12px] text-amber-700 dark:text-amber-400">{{ auditMessage }}</p>
+        <div v-if="recordsLoading && !auditItems.length && !events.length" class="min-h-[72px]" aria-busy="true">
+          <SkeletonRows :count="2" />
+        </div>
+        <p v-if="auditMessage"  class="mb-2 text-[12px] text-amber-700 dark:text-amber-400">{{ auditMessage }}</p>
         <ul v-if="auditItems.length" class="mb-2 grid gap-1.5" data-plugin-audit>
           <li v-for="(it, i) in auditItems" :key="it.id ?? i" class="flex flex-wrap gap-x-2 text-[12px] text-muted-foreground">
             <span>{{ formatTime(it.created_at) }}</span><span>{{ it.action_label || it.action }}</span>
@@ -164,7 +170,7 @@
             <span v-if="e.detail" class="min-w-0 break-words">{{ e.detail }}</span>
           </li>
         </ul>
-        <p v-else-if="!auditItems.length" class="text-[12.5px] text-muted-foreground">暂无记录。检测、启停、授权与调用后会在这里留下真实记录（不含凭证）。</p>
+        <p v-else-if="!auditItems.length && !recordsLoading" class="text-[12.5px] text-muted-foreground">暂无记录。检测、启停、授权与调用后会在这里留下真实记录（不含凭证）。</p>
       </template>
 
       <template #footer>
@@ -183,7 +189,7 @@
       @keep="confirmUninstall(false)"
       @purge="confirmUninstall(true)"
     />
-    <PluginMemberGateDialog v-model="gateOpen" :view="view" :ctx="pricingCtx" @done="reload(false)" />
+    <PluginMemberGateDialog v-model="gateOpen" :view="view" :ctx="pricingCtx" @done="reload(true)"  />
     <PublishExtensionGuideDialog v-model="host.guideOpen.value" />
   </div>
 </template>
@@ -199,9 +205,14 @@ import { needsMemberGate } from '~/components/plugin-core/model';
 definePageMeta({ title: '插件详情' });
 
 const route = useRoute();
+const router = useRouter();
 const host = usePluginHost();
 const center = host.center;
-const loading = ref(true);
+const listVisited = useState('plugin-list-visited', () => false);
+/** 从列表进来走后退：筛选与滚动位置原样恢复；直达链接才跳列表。 */
+const goBack = () => (listVisited.value ? router.back() : navigateTo('/plugins'));
+const loading = ref(!host.viewOf(String(route.params.id ?? '')));
+const recordsLoading = ref(true);
 const uninstallOpen = ref(false);
 const uninstalling = ref(false);
 const savingConfig = ref(false);
@@ -214,7 +225,9 @@ const shareUrl = ref('');
 const sharing = ref(false);
 const auditItems = ref<PluginAuditItem[]>([]);
 const auditMessage = ref('');
-const gateNeeded = computed(() => !!view.value && (view.value.memberGate ? !view.value.memberGate.allowed : needsMemberGate(view.value, pricingCtx.value)));
+/** 定价未确认前不渲染门禁横幅，避免先无后有地弹出来（闪烁）。 */
+const pricingKnown = ref(false);
+const gateNeeded = computed(() => pricingKnown.value && !!view.value && (view.value.memberGate ? !view.value.memberGate.allowed : needsMemberGate(view.value, pricingCtx.value)));
 
 const pluginId = computed(() => String(route.params.id ?? ''));
 const view = computed(() => host.viewOf(pluginId.value));
@@ -252,24 +265,48 @@ const syncConfigDraft = () => {
   configDraft.value = next;
 };
 
-const reload = async (detect = true) => {
-  loading.value = true;
+// 首帧种子：已知 view 的配置草稿/审计/定价同步渲染，不等异步回来再闪一遍
+syncConfigDraft();
+{
+  const hit = center.cachedAudit(`plugin:${pluginId.value}`);
+  if (hit) { auditItems.value = hit.items; auditMessage.value = hit.message; recordsLoading.value = false; }
+  const cachedCtx = center.cachedPricingContext(pluginId.value);
+  if (cachedCtx || view.value?.memberGate) { pricingCtx.value = cachedCtx; pricingKnown.value = true; }
+}
+
+/**
+ * 缓存优先：从列表进来且数据新鲜时不发全量请求、不重探测，详情不闪。
+ * force=true 只给「重新检测」/配置变更后。异步区（记录/定价）并行补齐，
+ * 各自固定高度骨架，不逐段弹出。
+ */
+const reload = async (force = false) => {
+  if (!view.value) loading.value = true;
   try {
-    await center.refresh(true);
-    await center.loadMarket(true);
-    if (!view.value) await center.fetchDetail(pluginId.value);
-    syncConfigDraft();
-    if (detect && view.value) await host.detect(view.value);
-    await center.loadEvents(pluginId.value);
-    const audit = await center.loadPluginAudit(pluginId.value);
-    auditItems.value = audit.items;
-    auditMessage.value = audit.message;
-    pricingCtx.value = view.value?.memberGate
-      ? { paid_enabled: !!view.value.memberGate.paid_enabled, member_tier: view.value.memberGate.current_tier, member_active: view.value.memberGate.current_tier !== 'none', member_gate: view.value.memberGate }
-      : await center.loadPricingContext(pluginId.value);
-    syncConfigDraft();
+    if (force || !center.isFresh()) {
+      await Promise.all([center.refresh(force), center.loadMarket(force)]);
+      if (!view.value) await center.fetchDetail(pluginId.value);
+      syncConfigDraft();
+    }
+    const jobs: Promise<any>[] = [];
+    if (view.value && (force || (view.value.runtime === 'local' && !center.probes.value[view.value.id])))
+      jobs.push(host.detect(view.value));
+    jobs.push((async () => {
+      const [, audit] = await Promise.all([center.loadEvents(pluginId.value), center.loadPluginAudit(pluginId.value, force)]);
+      auditItems.value = audit.items;
+      auditMessage.value = audit.message;
+      recordsLoading.value = false;
+    })());
+    jobs.push((async () => {
+      pricingCtx.value = view.value?.memberGate
+        ? { paid_enabled: !!view.value.memberGate.paid_enabled, member_tier: view.value.memberGate.current_tier, member_active: view.value.memberGate.current_tier !== 'none', member_gate: view.value.memberGate }
+        : await center.loadPricingContext(pluginId.value);
+      pricingKnown.value = true;
+    })());
+    await Promise.all(jobs);
+    if (force) syncConfigDraft();
   } finally {
     loading.value = false;
+    recordsLoading.value = false;
   }
 };
 

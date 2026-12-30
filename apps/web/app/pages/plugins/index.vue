@@ -7,7 +7,7 @@
     >
       <template #actions>
         <Button size="sm" variant="primary" @click="createOpen = true">自制插件</Button>
-        <Button size="sm" :disabled="center.loading.value" @click="host.refreshAll">重新检测</Button>
+        <Button size="sm" :disabled="center.loading.value" @click="() => host.refreshAll(true)">重新检测</Button>
       </template>
     </PageHeader>
 
@@ -16,9 +16,12 @@
       class="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-3 text-[13px] text-destructive"
     >
       {{ center.error.value }}
-      <button class="ml-2 underline" @click="host.refreshAll">重试</button>
+      <button class="ml-2 underline" @click="() => host.refreshAll(true)">重试</button>
     </div>
-    <SkeletonRows v-else-if="center.loading.value && !rows.length" :count="3" />
+    <!-- 冷启动骨架与表格同形同高；有缓存数据时永不进这里（返回列表不闪白） -->
+    <Panel v-else-if="!center.loaded.value && !rows.length" title="全部插件" description="正在读取插件目录…">
+      <div class="min-h-[280px]"><SkeletonTable :rows="5" :cols="5" /></div>
+    </Panel>
 
     <Panel
       v-else
@@ -34,10 +37,10 @@
 
       <PluginFilterBar
         class="mb-3"
-        v-model:query="query"
-        v-model:category="category"
-        v-model:state="stateFilter"
-        v-model:price="priceFilter"
+        v-model:query="ui.query"
+        v-model:category="ui.category"
+        v-model:state="ui.state"
+        v-model:price="ui.price"
         :categories="categories"
         :states="stateFilters"
         :prices="priceFilters"
@@ -50,75 +53,56 @@
         {{ rows.length ? '没有符合条件的插件，换个筛选试试。' : '暂无插件。' }}
       </div>
 
-      <ul v-else class="grid gap-1.5">
-        <li
-          v-for="row in filteredRows"
-          :key="row.id"
-          :data-plugin-row="row.id"
-          class="overflow-hidden rounded-[10px] border border-border bg-background/40 transition-colors hover:bg-background/70"
-        >
-          <div class="flex items-center gap-2 pr-2.5">
-            <button
-              type="button"
-              class="flex min-w-0 flex-1 items-center gap-2.5 rounded-md py-2 pl-2.5 pr-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
-              :aria-label="`查看 ${row.name} 详情`"
-              @click="navigateTo(`/plugins/${encodeURIComponent(row.id)}`)"
-            >
-              <span :class="cn('grid size-8 shrink-0 place-items-center rounded-lg border border-border/60 bg-background text-muted-foreground', row.state === 'not_enabled' && 'opacity-45 grayscale')">
-                <component :is="rowIcon(row)" class="size-4" />
-              </span>
-              <span class="grid min-w-0 gap-0.5">
-                <span class="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span class="truncate text-[13px] font-medium leading-tight">{{ row.name }}</span>
-                  <PluginStatusBadge :state="row.state" />
-                  <PluginPriceBadges :price-types="row.priceTypes" :pricing="row.pricing" />
-                  <span v-if="!row.reviewed && !row.builtin" class="rounded-md border border-amber-500/40 bg-amber-400/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">未经审核</span>
-                </span>
-                <span class="truncate text-[11px] leading-tight text-muted-foreground">
-                  {{ row.statusMessage || row.description }}
-                </span>
-              </span>
-            </button>
-
-            <Button
-              v-if="row.state === 'not_installed'"
-              size="sm"
-              variant="primary"
-              class="shrink-0"
-              @click="onInstall(row)"
-            >
-              <Download class="size-3.5" />{{ installLabel(row) }}
-            </Button>
-            <Button
-              v-else-if="row.state === 'not_ready'"
-              size="sm"
-              variant="primary"
-              class="shrink-0"
-              @click="onNextAction(row)"
-            >
-              {{ row.nextActionLabel || '去配置' }}
-            </Button>
-            <Button
-              v-else-if="row.state === 'not_enabled' && row.type === 'connector'"
-              size="sm"
-              variant="primary"
-              class="shrink-0"
-              @click="navigateTo(`/plugins/${encodeURIComponent(row.id)}`)"
-            >
-              去启用
-            </Button>
-            <Switch
-              v-else
-              :model-value="row.state === 'ready'"
-              :disabled="center.loading.value"
-              size="sm"
-              class="shrink-0"
-              :label="`${row.state === 'ready' ? '停用' : '启用'} ${row.name}`"
-              @update:model-value="(v: boolean) => center.setEnabled(row.id, v)"
-            />
-          </div>
-        </li>
-      </ul>
+      <PluginTable
+        v-else
+        :rows="filteredRows"
+        v-model:sort-key="ui.sort_key"
+        v-model:sort-dir="ui.sort_dir"
+        @row-click="openDetail"
+        @mouseover="prefetchRow"
+        @focusin="prefetchRow"
+      >
+        <template #icon="{ row }">
+          <component :is="rowIcon(row)" class="size-4" />
+        </template>
+        <template #badges="{ row }">
+          <span v-if="!row.reviewed && !row.builtin" class="shrink-0 rounded-md border border-amber-500/40 bg-amber-400/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">未经审核</span>
+        </template>
+        <template #actions="{ row }">
+          <Button
+            v-if="row.state === 'not_installed'"
+            size="sm"
+            variant="primary"
+            @click="onInstall(row)"
+          >
+            <Download class="size-3.5" />{{ installLabel(row) }}
+          </Button>
+          <Button
+            v-else-if="row.state === 'not_ready'"
+            size="sm"
+            variant="primary"
+            @click="onNextAction(row)"
+          >
+            {{ row.nextActionLabel || '去配置' }}
+          </Button>
+          <Button
+            v-else-if="row.state === 'not_enabled' && row.type === 'connector'"
+            size="sm"
+            variant="primary"
+            @click="openDetail(row)"
+          >
+            去启用
+          </Button>
+          <Switch
+            v-else
+            :model-value="row.state === 'ready'"
+            :disabled="center.loading.value"
+            size="sm"
+            :label="`${row.state === 'ready' ? '停用' : '启用'} ${row.name}`"
+            @update:model-value="(v: boolean) => center.setEnabled(row.id, v)"
+          />
+        </template>
+      </PluginTable>
 
       <template #footer>
         <details class="group">
@@ -142,34 +126,44 @@
 
     <PluginAuditPanel />
     <PluginCreateDialog v-model="createOpen" @created="onCreated" />
-    <PluginMemberGateDialog v-model="gateOpen" :view="gateView" :ctx="pricingCtx" @done="host.refreshAll" />
+    <PluginMemberGateDialog v-model="gateOpen" :view="gateView" :ctx="pricingCtx" @done="() => host.refreshAll(true)" />
     <PublishExtensionGuideDialog v-model="host.guideOpen.value" />
   </div>
 </template>
 
 <script setup lang="ts">
 /**
- * 插件中心列表（P0 重建，规范 §5）：搜索 + 分类 + 状态四态 + 价格类型筛选；
- * 行只露状态徽标 + 价格标识 + 主操作，默认收起、不内嵌配置，第一屏 ≤6 行；
+ * 插件中心列表（shadcn/ui 表格版）：搜索 + 分类 + 状态四态 + 价格类型筛选；
+ * 列 = 插件 / 状态 / 价格 / 说明 / 操作，名称与状态可排序。
+ * 筛选与排序存 useState：进详情再返回原样保留；数据缓存优先不全量刷新闪白。
  * 分支按 manifest type/runtime 派生（usePluginHost），不按插件 id 硬编码。
  */
 import { BookOpen, Download, FileText, NotebookText, PlugZap, Puzzle, Radio, Send } from 'lucide-vue-next';
-import { cn } from '~/lib/utils';
 import type { PluginPriceType, PluginState } from '~/types/plugin';
 import { PLUGIN_STATE_LABEL } from '~/types/plugin';
 import type { PluginView } from '~/composables/usePluginHost';
 import { needsMemberGate } from '~/components/plugin-core/model';
 import type { PluginPricingContext } from '~/types/plugin';
+import type { PluginSortKey } from '~/components/plugin-core/PluginTable.vue';
 
 definePageMeta({ title: '插件中心' });
 
 const host = usePluginHost();
 const center = host.center;
 const route = useRoute();
-const query = ref('');
-const category = ref<string>(typeof route.query.category === 'string' ? route.query.category : 'all');
-const stateFilter = ref<'all' | PluginState>('all');
-const priceFilter = ref<'all' | PluginPriceType>('all');
+/** 筛选/排序跨详情往返保留（字段全下划线）；URL 带 category 时以 URL 为准。 */
+const ui = useState('plugin-list-ui', () => ({
+  query: '',
+  category: 'all',
+  state: 'all' as 'all' | PluginState,
+  price: 'all' as 'all' | PluginPriceType,
+  sort_key: '' as PluginSortKey,
+  sort_dir: 1 as 1 | -1,
+  scroll_top: 0,
+}));
+if (typeof route.query.category === 'string') ui.value.category = route.query.category;
+/** 详情页「← 插件中心」据此走浏览器后退，恢复滚动位置。 */
+useState('plugin-list-visited', () => false).value = true;
 const createOpen = ref(false);
 const gateOpen = ref(false);
 const gateView = ref<PluginView | null>(null);
@@ -204,11 +198,11 @@ const priceFilters = computed(() => [
 ]);
 
 const filteredRows = computed(() => {
-  const q = query.value.trim().toLowerCase();
+  const q = ui.value.query.trim().toLowerCase();
   return rows.value.filter((r) => {
-    if (category.value !== 'all' && (r.category || 'other') !== category.value) return false;
-    if (stateFilter.value !== 'all' && r.state !== stateFilter.value) return false;
-    if (priceFilter.value !== 'all' && !r.priceTypes.includes(priceFilter.value)) return false;
+    if (ui.value.category !== 'all' && (r.category || 'other') !== ui.value.category) return false;
+    if (ui.value.state !== 'all' && r.state !== ui.value.state) return false;
+    if (ui.value.price !== 'all' && !r.priceTypes.includes(ui.value.price)) return false;
     if (!q) return true;
     return [r.name, r.providerLabel, r.description, r.typeLabel, ...r.capabilityLabels]
       .join(' ')
@@ -236,6 +230,18 @@ const typeIcon: Record<string, any> = {
 const rowIcon = (row: PluginView) =>
   iconMap[(row.icon || '').toLowerCase()] ?? typeIcon[row.type] ?? Puzzle;
 
+const openDetail = (row: PluginView) => {
+  ui.value.scroll_top = window.scrollY; // 返回时恢复（路由 savedPosition 之外再兜一层）
+  return navigateTo(`/plugins/${encodeURIComponent(row.id)}`);
+};
+const onScroll = () => { ui.value.scroll_top = window.scrollY; };
+onBeforeUnmount(() => window.removeEventListener('scroll', onScroll));
+/** 悬停/聚焦某行即预取详情定价，点进去不后弹出门禁横幅。 */
+const prefetchRow = (e: Event) => {
+  const id = (e.target as HTMLElement).closest?.('[data-plugin-row]')?.getAttribute('data-plugin-row');
+  if (id) host.prefetchDetail(id);
+};
+
 const onNextAction = (row: PluginView) => {
   if (row.nextActionLabel === '授权本站点') return host.askTrust();
   if (row.nextActionLabel === '安装入口') {
@@ -243,10 +249,10 @@ const onNextAction = (row: PluginView) => {
     return;
   }
   if (row.nextActionLabel === '重新检测') return host.detect(row);
-  return navigateTo(`/plugins/${encodeURIComponent(row.id)}`);
+  return openDetail(row);
 };
 
-const clearFilters = () => { query.value = ''; category.value = 'all'; stateFilter.value = 'all'; priceFilter.value = 'all'; };
+const clearFilters = () => { ui.value.query = ''; ui.value.category = 'all'; ui.value.state = 'all'; ui.value.price = 'all'; };
 const installLabel = (row: PluginView) =>
   row.priceTypes.includes('member') ? '会员免费装' : row.priceTypes.includes('points') ? '积分获得' : '安装';
 const onInstall = async (row: PluginView) => {
@@ -258,14 +264,19 @@ const onInstall = async (row: PluginView) => {
     gateOpen.value = true;
     return;
   }
-  navigateTo(`/plugins/${encodeURIComponent(row.id)}`);
+  openDetail(row);
 };
 const onCreated = (id: string) => {
   createOpen.value = false;
-  void host.refreshAll().then(() => navigateTo(`/plugins/${encodeURIComponent(id)}`));
+  void host.refreshAll(true).then(() => navigateTo(`/plugins/${encodeURIComponent(id)}`));
 };
 onMounted(async () => {
-  await host.refreshAll();
+  window.addEventListener('scroll', onScroll, { passive: true });
+  if (ui.value.scroll_top > 0) {
+    await nextTick();
+    requestAnimationFrame(() => window.scrollTo(0, ui.value.scroll_top));
+  }
+  await host.refreshAll(); // 缓存优先：从详情返回不全量刷新
   const shareCode = typeof route.query.share_code === 'string' ? route.query.share_code : '';
   if (shareCode) {
     const r = await center.importShare(shareCode);

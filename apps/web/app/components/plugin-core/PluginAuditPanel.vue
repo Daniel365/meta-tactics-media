@@ -4,7 +4,8 @@
       <button type="button" :class="chip(tab === 'mine')" @click="switchTab('mine')">我授权的插件</button>
       <button type="button" :class="chip(tab === 'author')" @click="switchTab('author')">我做的插件（作者统计）</button>
     </div>
-    <SkeletonRows v-if="loading" :count="2" />
+    <!-- 只在从未加载过时出骨架；有缓存先渲染旧记录，后台更新不闪 -->
+    <SkeletonRows v-if="loading && !loadedTabs.has(tab)" :count="2" />
     <template v-else>
       <p v-if="message" class="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-400">{{ message }}</p>
       <div v-if="tab === 'author' && stats.length" class="mb-3 grid gap-2 sm:grid-cols-2" data-author-stats>
@@ -41,12 +42,18 @@ import { cn } from '~/lib/utils';
 import type { PluginAuditItem, PluginAuthorStats } from '~/types/plugin';
 
 const center = usePluginCenter();
-const tab = ref<'mine' | 'author'>('mine');
+const tab = useState<'mine' | 'author'>('plugin-audit-tab', () => 'mine');
 const loading = ref(false);
 const message = ref('');
 const items = ref<PluginAuditItem[]>([]);
 const stats = ref<PluginAuthorStats[]>([]);
-const loadedTabs = new Set<string>();
+const loadedTabs = reactive(new Set<string>());
+// 挂载先同步渲染缓存（返回列表不闪骨架/空态），再后台刷新
+const seedFromCache = () => {
+  const hit = center.cachedAudit(tab.value);
+  if (hit) { items.value = hit.items; stats.value = hit.stats ?? []; message.value = hit.message; loadedTabs.add(tab.value); }
+};
+seedFromCache();
 
 const chip = (active: boolean) => cn(
   'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
@@ -74,7 +81,8 @@ async function load() {
 }
 function switchTab(t: 'mine' | 'author') {
   tab.value = t;
-  if (!loadedTabs.has(t)) void load();
+  seedFromCache();
+  void load();
 }
 onMounted(load);
 </script>

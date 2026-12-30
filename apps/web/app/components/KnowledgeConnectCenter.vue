@@ -7,7 +7,7 @@
       连接状态读取失败：{{ loadError }}。下面按未开启显示，不会假装已连接。
       <button type="button" class="ml-1 underline" @click="loadConnectors">重试</button>
     </div>
-    <SkeletonRows v-else-if="loading && !loadedOnce" :count="3" />
+    <div v-else-if="loading && !loadedOnce" class="min-h-[320px]" aria-busy="true"><SkeletonRows :count="4" /></div>
 
     <PluginDetailLayers
       v-else
@@ -530,7 +530,9 @@ const drafts = reactive<Record<KnowledgeProvider, Draft>>({
 });
 
 const loading = ref(false);
-const loadedOnce = ref(false);
+/** 连接器缓存（跨详情往返）：有缓存首帧直接渲染真实配置，不闪骨架/空表单。 */
+const connectorCache = useState<any[]>('knowledge-connectors-cache', () => []);
+const loadedOnce = ref(connectorCache.value.length > 0);
 const loadError = ref('');
 const saving = ref<KnowledgeProvider | ''>('');
 const disconnecting = ref<KnowledgeProvider | ''>('');
@@ -612,12 +614,16 @@ const applyConnector = (connector: KnowledgeConnector) => {
   savedSnapshot[connector.provider] = configSnapshot(connector.provider);
 };
 
+// 首帧用缓存种子 server/drafts（applyConnector 同步派生），后台再刷新校准
+connectorCache.value.forEach((c) => applyConnector(c));
+
 const loadConnectors = async () => {
   if (loading.value) return;
   loading.value = true;
   try {
     const connectors = await knowledge.listConnectors();
-    connectors.forEach(applyConnector);
+    connectorCache.value = connectors;
+    connectors.forEach(applyConnector); 
     loadError.value = '';
   } catch (e: any) {
     loadError.value = e?.message ?? '接口未就绪，请稍后重试';
