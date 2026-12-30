@@ -110,7 +110,7 @@ export function buildCitedDraft(topic: string, citations: CitationRef[]): { titl
   const title = topic.trim() || '引用我的资料写一篇';
   const lines: string[] = [`# ${title}`, ''];
   if (!citations.length) {
-    lines.push('（索引里没有找到可引用的资料：先在知识库连接中心建索引，或换个说法再试。没有引用就不编造出处。）');
+    lines.push('（索引里没有找到可引用的资料：先在插件中心对应知识连接器建索引，或换个说法再试。没有引用就不编造出处。）');
     return { title, body: lines.join('\n') };
   }
   lines.push('下面这篇只用你自己资料里的段落组装，每段都标了出处，点开引用可回原文核对。', '');

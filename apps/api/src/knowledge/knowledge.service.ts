@@ -203,6 +203,39 @@ export class KnowledgeService implements OnModuleInit {
     return { connectors: KNOWLEDGE_PROVIDERS.map((p) => this.publicView(this.state(ownerId, p), ownerId)) };
   }
 
+  /**
+   * 插件中心维护面状态（内置知识连接器插件）：单一真相仍是 knowledge_connectors，
+   * 插件中心只读这里派生「未安装 / 已安装未连接 / 已连接 / 异常」，不另存一份启停与配置。
+   * installed = 本人已有连接器行（装过/保存过）；无行 = 未安装（默认关闭）。
+   * 只回状态与索引条数，绝不回凭证与配置明文（配置维护走连接中心组件的既有接口）。
+   */
+  pluginState(ownerId: string, providerRaw: string) {
+    const provider = requireProvider(providerRaw);
+    const installed = !!this.row(ownerId, provider);
+    const state = this.state(ownerId, provider);
+    const { status, status_message } = this.statusOf(state);
+    const index = this.indexStatusOf(ownerId, state);
+    return {
+      provider,
+      installed,
+      enabled: state.enabled,
+      status,
+      status_message,
+      index_entry_count: index?.entry_count ?? 0,
+      updated_at: state.updated_at,
+    };
+  }
+
+  /**
+   * 插件中心启停委托到连接器本身：安装=首次启用建行，停用保留配置与索引，
+   * 卸载删配置与索引走 disconnect（断开即删口径不变）。权限与配置原样保留，不双写。
+   */
+  setPluginEnabled(ownerId: string, providerRaw: string, enabled: boolean) {
+    const provider = requireProvider(providerRaw);
+    this.updateConnector(ownerId, provider, { enabled: !!enabled });
+    return this.pluginState(ownerId, provider);
+  }
+
   updateConnector(ownerId: string, providerRaw: string, body: any) {
     const provider = requireProvider(providerRaw);
     const current = this.state(ownerId, provider);
@@ -840,7 +873,7 @@ export class KnowledgeService implements OnModuleInit {
         ...base, topics,
         knowledge: {
           index_entry_count: 0, mode: status.mode,
-          note: '个人索引为空：推荐保持原样（未做交叉），先在知识库连接中心勾范围建索引',
+          note: '个人索引为空：推荐保持原样（未做交叉），先在插件中心对应知识连接器勾范围建索引',
         },
         credits: 0,
       };

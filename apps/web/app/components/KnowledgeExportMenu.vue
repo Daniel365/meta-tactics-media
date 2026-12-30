@@ -33,7 +33,7 @@
         </div>
         <p v-if="!canExport(connector)" class="text-[11.5px] leading-relaxed text-muted-foreground">
           {{ exportBlockedReason(connector) }}
-          <button type="button" class="underline" @click="goConnect">去连接中心</button>
+          <button type="button" class="underline" @click="goConnect(connector.provider)">去插件中心配置</button>
         </p>
         <p v-if="receipts[connector.provider]" class="break-all text-[12px] leading-relaxed text-success">
           已导出{{ receipts[connector.provider]?.path ? `：${receipts[connector.provider]?.path}` : '' }}
@@ -56,12 +56,13 @@
 <script setup lang="ts">
 /**
  * 「导出到知识库」菜单：素材/成稿/记录处共用。
- * 打开时才读连接状态；未连接或未授权回写时诚实禁用并引导去连接中心，不假装能导。
+ * 打开时才读连接状态；未连接或未授权回写时诚实禁用并引导去插件中心对应插件配置，不假装能导。
  * 正文由调用方给（content_markdown 直给，或 resolve_content 惰性拼装，如列表缺正文要拉详情）。
  */
 import { ExternalLink, Loader2, Upload } from 'lucide-vue-next';
 import {
   KNOWLEDGE_META,
+  KNOWLEDGE_PLUGIN_IDS,
   KNOWLEDGE_STATUS_META,
   type KnowledgeConnector,
   type KnowledgeExportReceipt,
@@ -116,9 +117,9 @@ const openMenu = () => {
   void loadConnectors();
 };
 
-const goConnect = () => {
+const goConnect = (provider: KnowledgeProvider) => {
   open.value = false;
-  void navigateTo('/knowledge');
+  void navigateTo(`/plugins/${KNOWLEDGE_PLUGIN_IDS[provider]}`);
 };
 
 const doExport = async (connector: KnowledgeConnector) => {

@@ -1,0 +1,18 @@
+{
+  "id": "knowledge-ima",
+  "name": "ima 知识库",
+  "version": "1.0.0",
+  "description": "连接你自己的 ima：查知识库与笔记里的资料，挑中的条目加入选题池或素材库，成品也可回存 ima。默认关闭，自己填凭证、按分级授权。",
+  "author": "元弈梦媒内置",
+  "provider": "George / 元弈",
+  "icon": "book-open",
+  "category": "knowledge",
+  "builtin": true,
+  "knowledge_provider": "ima",
+  "keywords": ["knowledge", "ima", "知识库", "资料库"],
+  "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+  "page": {
+    "title": "ima 知识库",
+    "description": "内置知识连接器插件：在插件中心维护与配置（分级授权、凭证、索引、回写规则、断开删除），状态与配置单一真相在知识连接器，管理端不管、看不见。"
+  }
+}

@@ -3,27 +3,12 @@
     <PageHeader
       eyebrow="插件生态"
       title="插件中心"
-      description="全部插件归总在一个列表里：系统只提供生态、安装入口与接入规范，不代装；插件功能由插件自己赋予，你自行安装到本机/浏览器后回连，状态真实检测。开放安装，任何人可装，不限会员。"
+      description="全部插件归总在一个列表里：系统只提供生态、安装入口与接入规范，不代装；插件功能由插件自己赋予，你自行安装到本机/浏览器后回连，状态真实检测。ima、Obsidian、飞书三个内置知识连接器也在此安装、启停与配置维护（默认关闭，自己填自己授权）。开放安装，任何人可装，不限会员。"
     >
       <template #actions>
         <Button size="sm" :disabled="center.loading.value" @click="reloadAll">重新检测连接</Button>
       </template>
     </PageHeader>
-
-    <!-- 知识库连接：用户自己的 ima / Obsidian / 飞书，连接中心独立成页，插件中心只给入口 -->
-    <Panel
-      title="知识库连接"
-      description="连接你自己的 ima、Obsidian、飞书：查你的资料、挑进选题池或素材库、成品回流。默认关闭，按范围授权，管理端不管这套。"
-    >
-      <template #actions>
-        <Button size="sm" variant="primary" @click="navigateTo('/knowledge')">去连接中心</Button>
-      </template>
-      <div class="flex flex-wrap gap-1.5">
-        <Badge tone="outline">ima · 资料库与问答</Badge>
-        <Badge tone="outline">Obsidian · 本地长期沉淀</Badge>
-        <Badge tone="outline">飞书 · 协作与交付</Badge>
-      </div>
-    </Panel>
 
     <div v-if="center.error.value && !rows.length" class="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-3 text-[13px] text-destructive">
       {{ center.error.value }}
@@ -110,7 +95,8 @@
                     class="truncate text-[13px] font-medium leading-tight"
                     :class="cn(row.plugin && !row.plugin.enabled && 'text-muted-foreground')"
                   >{{ row.name }}</span>
-                  <Badge v-if="row.market?.builtin" tone="outline" class="shrink-0">提供方</Badge>
+                  <Badge v-if="row.category === 'knowledge'" tone="outline" class="shrink-0">内置 · 知识连接</Badge>
+                  <Badge v-else-if="row.market?.builtin || row.builtin" tone="outline" class="shrink-0">提供方</Badge>
                   <span class="hidden shrink-0 font-mono text-[10.5px] text-muted-foreground/70 sm:inline">v{{ row.version }}</span>
                 </span>
                 <span class="truncate text-[11px] leading-tight text-muted-foreground">
@@ -122,7 +108,16 @@
             <Badge :tone="row.statusTone" class="hidden shrink-0 sm:inline-flex">{{ row.statusLabel }}</Badge>
 
             <button
-              v-if="!row.plugin"
+              v-if="row.category === 'knowledge' && !row.knowledgeInstalled"
+              type="button"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              :aria-label="`安装 ${row.name}`"
+              @click="navigateTo(`/plugins/${encodeURIComponent(row.id)}`)"
+            >
+              <Download class="size-3" />安装
+            </button>
+            <button
+              v-else-if="!row.plugin"
               type="button"
               class="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               :aria-label="`查看 ${row.name} 自行安装入口`"
@@ -166,7 +161,9 @@
                 <span class="font-medium">{{ row.statusLabel }}</span>
                 <span class="min-w-0 text-[11.5px] opacity-90">{{ row.statusDetail }}</span>
                 <span class="ml-auto shrink-0 text-[11px] opacity-80">
-                  {{ row.plugin ? (row.plugin.enabled ? '接入已开启' : '接入已关闭') : '尚未接入' }}
+                  {{ row.category === 'knowledge'
+                    ? (row.knowledgeInstalled ? (row.plugin?.enabled ? '已安装 · 已开启' : '已安装 · 已停用') : '未安装（默认关闭）')
+                    : row.plugin ? (row.plugin.enabled ? '接入已开启' : '接入已关闭') : '尚未接入' }}
                 </span>
               </div>
 
@@ -174,7 +171,11 @@
 
               <dl class="grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11.5px]">
                 <dt class="text-muted-foreground">提供方</dt>
-                <dd>{{ row.providerLabel }}<span v-if="row.market?.builtin" class="text-muted-foreground"> · George / 元弈创造，开放任何人安装</span></dd>
+                <dd>{{ row.providerLabel }}<span v-if="row.market?.builtin || row.builtin" class="text-muted-foreground"> · George / 元弈创造，开放任何人安装</span></dd>
+                <template v-if="row.category === 'knowledge'">
+                  <dt class="text-muted-foreground">分类</dt>
+                  <dd>知识连接 · 内置连接器插件（自己装、自己填、默认关闭；管理端不管、看不见你的知识）</dd>
+                </template>
                 <dt class="text-muted-foreground">版本</dt>
                 <dd class="font-mono text-[11px]">v{{ row.version }}<span v-if="row.market?.upgradable" class="ml-1.5 text-amber-600">目录有新版，自行升级本体</span></dd>
                 <template v-if="row.capabilities.length">
@@ -187,7 +188,7 @@
 
               <!-- 安装步骤 -->
               <div class="grid gap-1.5">
-                <p class="text-[12px] font-medium text-muted-foreground">自行安装（系统不代装）</p>
+                <p class="text-[12px] font-medium text-muted-foreground">{{ row.category === 'knowledge' ? '安装与配置（内置插件）' : '自行安装（系统不代装）' }}</p>
                 <ol class="grid list-decimal gap-1 pl-5 text-muted-foreground">
                   <li v-for="(step, i) in row.installSteps" :key="i">{{ step }}</li>
                 </ol>
@@ -271,12 +272,29 @@
                 >
                   {{ trusting ? '等待弹窗确认…' : '授权本站点' }}
                 </Button>
+                <Button
+                  v-if="row.category === 'knowledge'"
+                  size="sm"
+                  variant="primary"
+                  @click="navigateTo(`/plugins/${encodeURIComponent(row.id)}`)"
+                >
+                  {{ row.knowledgeInstalled ? '配置维护' : '安装并配置' }}
+                </Button>
+                <Button
+                  v-if="row.category === 'knowledge' && row.knowledgeInstalled"
+                  size="sm"
+                  variant="ghost"
+                  class="text-destructive"
+                  @click="askUninstall(row)"
+                >
+                  卸载…
+                </Button>
                 <Button v-if="!row.plugin" size="sm" @click="onInstallGuide(row)">安装入口</Button>
                 <Button size="sm" variant="ghost" :disabled="row.detecting" @click="detectRow(row)">
                   <RefreshCw :class="cn('size-3.5', row.detecting && 'animate-spin')" />重新检测
                 </Button>
                 <Button
-                  v-if="row.plugin"
+                  v-if="row.plugin && row.category !== 'knowledge'"
                   size="sm"
                   variant="ghost"
                   @click="navigateTo(`/plugins/${encodeURIComponent(row.id)}`)"
@@ -284,7 +302,7 @@
                   详情与配置 →
                 </Button>
                 <span v-if="!row.connected" class="text-[11.5px] text-muted-foreground">
-                  未连接：先按上面步骤自行安装，功能入口连接后才可用。
+                  {{ row.category === 'knowledge' ? '未连接：进配置维护完成授权与配置后，搜索、导入与回写才可用。' : '未连接：先按上面步骤自行安装，功能入口连接后才可用。' }}
                 </span>
               </div>
             </div>
@@ -299,13 +317,30 @@
             边界与接入规范：系统提供生态/安装入口/规范，不代装、不代升级、不代卸载；管理端不配置、不上下架、不管控插件。展开看最小规范
           </summary>
           <div class="mt-2 grid gap-1.5 text-[11.5px] leading-relaxed text-muted-foreground">
-            <p>manifest：插件以 <code class="font-mono">plugins/&lt;id&gt;/manifest.json</code> 接入（id / name / version / description / author / provider / capabilities / uiSlots / settings）；capabilities 只是能力声明，当前尚无权限沙箱；uiSlots 与 settings 由 manifest 声明、宿主按 schema 渲染。</p>
+            <p>知识连接器：ima / Obsidian / 飞书是内置插件，安装=启用入口、卸载=停用并可选删除配置与索引；状态与配置单一真相在知识连接器，插件中心只做维护面、不另存一份，管理端看不见。manifest：插件以 <code class="font-mono">plugins/&lt;id&gt;/manifest.json</code> 接入（id / name / version / description / author / provider / capabilities / uiSlots / settings）；capabilities 只是能力声明，当前尚无权限沙箱；uiSlots 与 settings 由 manifest 声明、宿主按 schema 渲染。</p>
             <p>registry：生态目录来自 <code class="font-mono">plugins/registry.json</code>（或远端清单），条目 id 必须与 manifest.id 一致；「已接入」指 manifest 已接入生态，不代表本体已装到你的设备。</p>
             <p>回连：本地 Agent 桥走桥接 HTTP 端点（默认 127.0.0.1:18472 的 <code class="font-mono">/v1/models</code>）或本机引擎检测；浏览器扩展走 <code class="font-mono">window.postMessage</code> 协议（<code class="font-mono">MULTIPOST_EXTENSION_*</code>），无响应=未安装，403=已装未授权。完整说明见仓库 docs/PLUGIN_ECOSYSTEM.md。</p>
           </div>
         </details>
       </template>
     </Panel>
+
+    <!-- 知识连接器卸载：停用保留配置，或停用并删除配置与索引（断开即删） -->
+    <Dialog
+      v-model="uninstallOpen"
+      :title="uninstallTarget ? `卸载 ${uninstallTarget.name}？` : ''"
+      description="卸载就是停用这个内置连接器。可以只停用、保留配置与索引（随时重新开启），也可以一并删除配置、凭证与个人索引（对方库里的原文不动，素材库已加入条目保留）。"
+    >
+      <template #footer>
+        <Button size="sm" :disabled="uninstalling" @click="uninstallOpen = false">取消</Button>
+        <Button size="sm" :disabled="uninstalling" @click="confirmUninstall(false)">
+          {{ uninstalling ? '处理中…' : '仅停用，保留配置' }}
+        </Button>
+        <Button size="sm" variant="destructive" :disabled="uninstalling" @click="confirmUninstall(true)">
+          停用并删除配置与索引
+        </Button>
+      </template>
+    </Dialog>
 
     <PublishExtensionGuideDialog v-model="guideOpen" />
   </div>
@@ -318,19 +353,23 @@
  * 表现方式与本地桥接引擎清单一致（图标 + 名称/提供方 + 状态 + 开关/安装入口 + 展开详情）。
  * 系统不代装；连接状态真实检测：桥接走后端 probe，扩展走 postMessage 探测。
  */
-import { ChevronDown, Download, PlugZap, Puzzle, Radio, RefreshCw, Search, Send } from 'lucide-vue-next';
+import { BookOpen, ChevronDown, Download, FileText, NotebookText, PlugZap, Puzzle, Radio, RefreshCw, Search, Send } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import type { PluginItem, PluginMarketItem, PluginSetting, PluginSlot } from '~/types/plugin';
 
 definePageMeta({ title: '插件中心' });
 
 const center = usePluginCenter();
+const knowledgeApi = useKnowledgeApi();
+const route = useRoute();
 const mp = useMultiPostBridge();
 const guideOpen = ref(false);
 const trusting = ref(false);
 const probingBridge = ref(false);
 const query = ref('');
-const filter = ref<'all' | 'connected' | 'disconnected'>('all');
+const filter = ref<'all' | 'knowledge' | 'connected' | 'disconnected'>(
+  route.query.category === 'knowledge' ? 'knowledge' : 'all',
+);
 /** 默认展开本地 Agent 桥（引擎清单在行内），其余收起保持列表干净 */
 const expanded = reactive(new Set<string>(['local-agent-bridge']));
 const drafts = reactive<Record<string, Record<string, any>>>({});
@@ -372,6 +411,10 @@ const mpDesc = computed(() => {
 
 interface PluginRow {
   id: string;
+  category: string;
+  builtin: boolean;
+  knowledgeProvider: string;
+  knowledgeInstalled: boolean;
   name: string;
   description: string;
   providerLabel: string;
@@ -390,6 +433,13 @@ interface PluginRow {
 }
 
 const installStepsFor = (id: string): string[] => {
+  if (id.startsWith('knowledge-')) {
+    return [
+      '点「安装并配置」进插件详情，先看清读什么、存哪、谁能看、怎么删，确认后才启用（默认关闭）。',
+      '在详情里完成分级授权与配置：ima 填你自己的凭证，Obsidian 勾选可读范围，飞书用你本机已登录的身份。',
+      '状态变为「已连接」后即可搜索、导入与回写；停用保留配置，卸载时可选删除配置与索引。',
+    ];
+  }
   if (id === 'local-agent-bridge') {
     return [
       '在下方引擎清单里选一个引擎，点「去下载」或「复制命令」，自行安装到本机并完成该引擎自己的登录。',
@@ -433,11 +483,27 @@ const rows = computed<PluginRow[]>(() => {
     const name = plugin?.name ?? market?.name ?? id;
     const provider = plugin?.provider ?? market?.provider;
     const author = plugin?.author ?? market?.author;
+    const category = plugin?.category ?? market?.category ?? '';
+    const knowledgeState = plugin?.knowledge ?? null;
     let connected = false;
     let statusLabel = '未接入';
     let statusDetail = 'manifest 尚未接入生态，先看安装入口自行安装本体。';
     let statusTone: PluginRow['statusTone'] = 'muted';
-    if (id === 'local-agent-bridge') {
+    if (category === 'knowledge') {
+      // 真实状态派生自知识连接器：未安装 / 已安装未连接 / 已连接 / 异常，不假装已连接
+      connected = !!plugin?.enabled && knowledgeState?.status === 'ready';
+      statusLabel = !knowledgeState?.installed
+        ? '未安装'
+        : knowledgeState.status === 'error'
+          ? '异常'
+          : connected
+            ? '已连接'
+            : plugin?.enabled
+              ? '已安装未连接'
+              : '已安装未连接（已停用）';
+      statusDetail = `${knowledgeState?.status_message ?? '未安装：默认关闭，安装后按分级授权连接'} · 个人索引 ${knowledgeState?.index_entry_count ?? 0} 条`;
+      statusTone = connected ? 'success' : knowledgeState?.status === 'error' ? 'danger' : knowledgeState?.installed ? 'accent' : 'muted';
+    } else if (id === 'local-agent-bridge') {
       connected = bridgeConnected.value;
       statusLabel = !plugin
         ? '未接入'
@@ -472,6 +538,10 @@ const rows = computed<PluginRow[]>(() => {
     }
     return {
       id,
+      category,
+      builtin: !!(plugin?.builtin ?? market?.builtin),
+      knowledgeProvider: plugin?.knowledge_provider ?? market?.knowledge_provider ?? '',
+      knowledgeInstalled: !!knowledgeState?.installed,
       name,
       description: plugin?.description ?? market?.description ?? '',
       providerLabel: provider ?? author ?? '未知提供方',
@@ -491,19 +561,27 @@ const rows = computed<PluginRow[]>(() => {
   });
 
   const rank = (r: PluginRow) =>
-    r.id === 'local-agent-bridge' ? 0 : r.id === 'multipost-publisher' ? 1 : r.plugin ? 2 : 3;
-  return list.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, 'zh'));
+    r.id === 'local-agent-bridge' ? 0 : r.id === 'multipost-publisher' ? 1 : r.category === 'knowledge' ? 2 : r.plugin ? 3 : 4;
+  const knowledgeOrder: Record<string, number> = { ima: 0, obsidian: 1, feishu: 2 };
+  return list.sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      (knowledgeOrder[a.knowledgeProvider] ?? 9) - (knowledgeOrder[b.knowledgeProvider] ?? 9) ||
+      a.name.localeCompare(b.name, 'zh'),
+  );
 });
 
 const connectedCount = computed(() => rows.value.filter((r) => r.connected).length);
 const filters = computed(() => [
   { key: 'all' as const, label: '全部', count: rows.value.length },
+  { key: 'knowledge' as const, label: '知识连接', count: rows.value.filter((r) => r.category === 'knowledge').length },
   { key: 'connected' as const, label: '已连接', count: connectedCount.value },
   { key: 'disconnected' as const, label: '未连接', count: rows.value.length - connectedCount.value },
 ]);
 const filteredRows = computed(() => {
   const q = query.value.trim().toLowerCase();
   return rows.value.filter((r) => {
+    if (filter.value === 'knowledge' && r.category !== 'knowledge') return false;
     if (filter.value === 'connected' && !r.connected) return false;
     if (filter.value === 'disconnected' && r.connected) return false;
     if (!q) return true;
@@ -517,6 +595,12 @@ const filteredRows = computed(() => {
 const iconMap: Record<string, any> = {
   'local-agent-bridge': Radio,
   'multipost-publisher': Send,
+  'knowledge-ima': BookOpen,
+  'knowledge-obsidian': NotebookText,
+  'knowledge-feishu': FileText,
+  'book-open': BookOpen,
+  'notebook-text': NotebookText,
+  'file-text': FileText,
   plug: PlugZap,
   puzzle: Puzzle,
 };
@@ -558,6 +642,11 @@ const probeBridge = async () => {
 };
 
 const detectRow = async (row: PluginRow) => {
+  if (row.category === 'knowledge') {
+    await center.probe(row.id);
+    await center.refresh(true);
+    return;
+  }
   if (row.id === 'local-agent-bridge') return probeBridge();
   if (row.id === 'multipost-publisher') return mp.detect();
   await center.refresh(true);
@@ -583,9 +672,42 @@ const askTrust = async () => {
   }
 };
 
+/* ---------- 知识连接器卸载：停用保留，或停用并删除配置与索引 ---------- */
+const uninstallOpen = ref(false);
+const uninstallTarget = ref<PluginRow | null>(null);
+const uninstalling = ref(false);
+const askUninstall = (row: PluginRow) => {
+  uninstallTarget.value = row;
+  uninstallOpen.value = true;
+};
+const confirmUninstall = async (deleteData: boolean) => {
+  const row = uninstallTarget.value;
+  if (!row || uninstalling.value) return;
+  uninstalling.value = true;
+  try {
+    if (deleteData) {
+      const result = await knowledgeApi.disconnect(row.knowledgeProvider as any);
+      notify(result?.message ?? `已卸载 ${row.name}：配置与索引已删除`);
+    } else {
+      await center.setEnabled(row.id, false);
+      notify(`已停用 ${row.name}：配置与索引保留，重新开启即可恢复`);
+    }
+    uninstallOpen.value = false;
+    await center.refresh(true);
+  } catch (e: any) {
+    notify(`卸载失败：${e?.message ?? '请稍后重试'}`);
+  } finally {
+    uninstalling.value = false;
+  }
+};
+
 /** 自行安装引导：不代装，按插件类型给入口。 */
 const onInstallGuide = (row: PluginRow) => {
   expanded.add(row.id);
+  if (row.category === 'knowledge') {
+    navigateTo(`/plugins/${encodeURIComponent(row.id)}`);
+    return;
+  }
   if (row.id === 'multipost-publisher') {
     guideOpen.value = true;
     return;

@@ -1,0 +1,18 @@
+{
+  "id": "knowledge-obsidian",
+  "name": "Obsidian",
+  "version": "1.0.0",
+  "description": "连接你自己的 Obsidian：只读你亲手勾选的文件夹当原料，精选素材与复盘写回专用导出文件夹。原文不出你的电脑，默认关闭。",
+  "author": "元弈梦媒内置",
+  "provider": "George / 元弈",
+  "icon": "notebook-text",
+  "category": "knowledge",
+  "builtin": true,
+  "knowledge_provider": "obsidian",
+  "keywords": ["knowledge", "obsidian", "vault", "笔记"],
+  "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+  "page": {
+    "title": "Obsidian",
+    "description": "内置知识连接器插件：在插件中心维护与配置（分级授权、范围勾选、索引、回写规则、断开删除），状态与配置单一真相在知识连接器，管理端不管、看不见。"
+  }
+}

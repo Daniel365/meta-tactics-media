@@ -2114,7 +2114,7 @@ export class AssistantService implements OnModuleInit {
         if (!provider) {
           return read(
             { provider, items: [], mode: indexed?.mode ?? 'keyword', source: 'personal_index' },
-            '你的知识索引里没找到相关条目（索引为空或未命中；可在知识库连接中心勾范围建索引，或指定 ima/Obsidian/飞书实时查）',
+            '你的知识索引里没找到相关条目（索引为空或未命中；可在插件中心对应知识连接器勾范围建索引，或指定 ima/Obsidian/飞书实时查）',
           );
         }
         const out: any = await this.knowledge.search(principal.id, provider, { query, limit: args.limit });

@@ -28,8 +28,12 @@
             <dd class="font-mono text-[12px]">v{{ plugin.version }} · {{ plugin.id }}</dd>
           </div>
           <div class="flex gap-2">
-            <dt class="shrink-0 text-muted-foreground">接入开关</dt>
-            <dd>{{ plugin.enabled ? '已开启' : '已关闭' }}（只管本系统接入，不安装/卸载插件本体）</dd>
+            <dt class="shrink-0 text-muted-foreground">{{ isKnowledge ? '安装状态' : '接入开关' }}</dt>
+            <dd v-if="isKnowledge">
+              {{ plugin.knowledge?.installed ? (plugin.enabled ? '已安装 · 已开启' : '已安装 · 已停用（配置保留）') : '未安装（默认关闭）' }}
+              · 内置知识连接器插件，管理端不管、看不见你的知识
+            </dd>
+            <dd v-else>{{ plugin.enabled ? '已开启' : '已关闭' }}（只管本系统接入，不安装/卸载插件本体）</dd>
           </div>
           <div class="flex gap-2">
             <dt class="shrink-0 text-muted-foreground">连接状态</dt>
@@ -43,11 +47,21 @@
           <Badge v-for="cap in plugin.capabilities" :key="cap" tone="outline" class="font-mono">{{ cap }}</Badge>
         </div>
         <p class="mt-3 text-[13px] leading-relaxed text-muted-foreground">
-          开放安装，任何人可自行安装使用，不限会员。系统不代装、不代升级、不代卸载；管理端不管插件。
+          <template v-if="isKnowledge">
+            这是内置连接器插件：在本页完成安装、启停与配置维护（分级授权、范围/凭证、索引、回写规则、断开删除）。
+            状态与配置单一真相在知识连接器；安装、配置、索引检索、引用写稿与回写规则全部只在本页维护与使用。停用保留配置，卸载时可选删除配置与索引。
+          </template>
+          <template v-else>
+            开放安装，任何人可自行安装使用，不限会员。系统不代装、不代升级、不代卸载；管理端不管插件。
+          </template>
         </p>
+        <div v-if="isKnowledge && plugin.knowledge?.installed" class="mt-3 flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="ghost" class="text-destructive" @click="uninstallOpen = true">卸载…</Button>
+          <span class="text-[12px] text-muted-foreground">个人索引 {{ plugin.knowledge.index_entry_count }} 条</span>
+        </div>
       </Panel>
 
-      <Panel title="自行安装与回连" description="按步骤装好插件本体后，回来重新检测；未连接时功能入口禁用。">
+      <Panel v-if="!isKnowledge" title="自行安装与回连" description="按步骤装好插件本体后，回来重新检测；未连接时功能入口禁用。">
         <ol v-if="plugin.id === 'multipost-publisher'" class="grid list-decimal gap-1.5 pl-5 text-[13px] leading-relaxed text-muted-foreground">
           <li>点「安装入口」，在 Chrome / Edge 商店或离线包自行安装扩展到你的浏览器。</li>
           <li>刷新本页，点「重新检测」；首次使用在扩展弹窗里授权本站点。</li>
@@ -86,6 +100,13 @@
         </div>
       </Panel>
 
+      <!-- 知识连接器配置维护：复用连接中心组件（分级授权/范围/凭证/索引/回写规则/断开删除），不复制配置逻辑 -->
+      <KnowledgeConnectCenter
+        v-if="isKnowledge && knowledgeProvider"
+        :provider="knowledgeProvider"
+        @changed="reload"
+      />
+
       <PluginBridgeConfig
         v-if="plugin.id === 'local-agent-bridge'"
         :plugin="plugin"
@@ -98,7 +119,7 @@
       />
 
       <Panel
-        v-if="plugin.settings?.length"
+        v-if="!isKnowledge && plugin.settings?.length"
         id="plugin-settings"
         title="接入配置"
         description="按 manifest.settings schema 渲染；这是你自己的接入配置，管理端不配置插件。"
@@ -113,6 +134,22 @@
       </Panel>
     </template>
 
+    <Dialog
+      v-model="uninstallOpen"
+      :title="plugin ? `卸载 ${plugin.name}？` : ''"
+      description="卸载就是停用这个内置连接器。可以只停用、保留配置与索引（随时重新开启），也可以一并删除配置、凭证与个人索引（对方库里的原文不动，素材库已加入条目保留）。"
+    >
+      <template #footer>
+        <Button size="sm" :disabled="uninstalling" @click="uninstallOpen = false">取消</Button>
+        <Button size="sm" :disabled="uninstalling" @click="confirmUninstall(false)">
+          {{ uninstalling ? '处理中…' : '仅停用，保留配置' }}
+        </Button>
+        <Button size="sm" variant="destructive" :disabled="uninstalling" @click="confirmUninstall(true)">
+          停用并删除配置与索引
+        </Button>
+      </template>
+    </Dialog>
+
     <PublishExtensionGuideDialog v-model="guideOpen" />
   </div>
 </template>
@@ -126,6 +163,7 @@ definePageMeta({ title: '插件详情' });
 
 const route = useRoute();
 const center = usePluginCenter();
+const knowledgeApi = useKnowledgeApi();
 const mp = useMultiPostBridge();
 const loading = ref(true);
 const probing = ref(false);
@@ -134,15 +172,27 @@ const trusting = ref(false);
 
 const pluginId = computed(() => String(route.params.id ?? ''));
 const plugin = computed(() => center.plugins.value.find((p) => p.id === pluginId.value) ?? null);
+const knowledgeProvider = computed(() => knowledgeProviderOfPlugin(pluginId.value));
+const isKnowledge = computed(() => !!knowledgeProvider.value || plugin.value?.category === 'knowledge');
+const uninstallOpen = ref(false);
+const uninstalling = ref(false);
 const probe = computed(() => center.probes.value[pluginId.value]);
 
 const connected = computed(() => {
+  if (isKnowledge.value) return !!plugin.value?.enabled && plugin.value?.knowledge?.status === 'ready';
   if (!plugin.value?.enabled) return false;
   if (pluginId.value === 'multipost-publisher') return mp.status.value === 'connected';
   if (pluginId.value === 'local-agent-bridge') return !!(probe.value?.ok ?? probe.value?.online);
   return false;
 });
 const statusLabel = computed(() => {
+  if (isKnowledge.value) {
+    const ks = plugin.value?.knowledge;
+    if (!ks?.installed) return '未安装';
+    if (ks.status === 'error') return '异常';
+    if (connected.value) return '已连接';
+    return plugin.value?.enabled ? '已安装未连接' : '已安装未连接（已停用）';
+  }
   if (!plugin.value?.enabled) return '接入已关闭';
   if (pluginId.value === 'multipost-publisher') {
     return (
@@ -163,7 +213,11 @@ const statusLabel = computed(() => {
   return '未检测（无回连通道声明）';
 });
 const statusDetail = computed(() =>
-  pluginId.value === 'local-agent-bridge' ? (probe.value?.detail ?? '') : '',
+  isKnowledge.value
+    ? (plugin.value?.knowledge?.status_message ?? '')
+    : pluginId.value === 'local-agent-bridge'
+      ? (probe.value?.detail ?? '')
+      : '',
 );
 
 const doProbe = async () => {
@@ -181,10 +235,31 @@ const reload = async () => {
   try {
     await center.refresh(true);
     if (!plugin.value) await center.fetchDetail(pluginId.value);
-    if (pluginId.value === 'local-agent-bridge') await doProbe();
+    if (pluginId.value === 'local-agent-bridge' || isKnowledge.value) await doProbe();
+    if (isKnowledge.value) await center.refresh(true);
     if (pluginId.value === 'multipost-publisher') void mp.detect();
   } finally {
     loading.value = false;
+  }
+};
+
+const confirmUninstall = async (deleteData: boolean) => {
+  if (!knowledgeProvider.value || uninstalling.value) return;
+  uninstalling.value = true;
+  try {
+    if (deleteData) {
+      const result = await knowledgeApi.disconnect(knowledgeProvider.value);
+      notify(result?.message ?? '已卸载：配置与索引已删除');
+    } else {
+      await center.setEnabled(pluginId.value, false);
+      notify('已停用：配置与索引保留，重新开启即可恢复');
+    }
+    uninstallOpen.value = false;
+    await reload();
+  } catch (e: any) {
+    notify(`卸载失败：${e?.message ?? '请稍后重试'}`);
+  } finally {
+    uninstalling.value = false;
   }
 };
 

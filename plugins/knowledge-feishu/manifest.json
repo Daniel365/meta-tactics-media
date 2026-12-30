@@ -1,0 +1,18 @@
+{
+  "id": "knowledge-feishu",
+  "name": "飞书资料",
+  "version": "1.0.0",
+  "description": "连接你自己的飞书：用你本人的飞书身份查文档与妙记、挑进素材库，成稿发成飞书文档。授权留在你电脑上，默认关闭。",
+  "author": "元弈梦媒内置",
+  "provider": "George / 元弈",
+  "icon": "file-text",
+  "category": "knowledge",
+  "builtin": true,
+  "knowledge_provider": "feishu",
+  "keywords": ["knowledge", "feishu", "lark", "飞书", "文档"],
+  "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+  "page": {
+    "title": "飞书资料",
+    "description": "内置知识连接器插件：在插件中心维护与配置（分级授权、索引、回写规则、断开删除），状态与配置单一真相在知识连接器，管理端不管、看不见。"
+  }
+}

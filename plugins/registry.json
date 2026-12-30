@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_note": "插件生态目录。系统只提供生态与接入规范，不代装：builtin 为 George/元弈提供的插件（提供安装入口/引导，任何人可自行下载安装到本机/浏览器后回连，开放安装不限会员）；带 repo 的条目同样由用户自行安装插件本体。离线默认读本文件；设置 PLUGIN_REGISTRY_URL 可指向远端同名清单（仅 github.com / raw.githubusercontent.com）。id 与 manifest.id 必须一致。",
+  "_note": "插件生态目录。系统只提供生态与接入规范，不代装：builtin 为 George/元弈提供的插件（提供安装入口/引导，任何人可自行下载安装到本机/浏览器后回连，开放安装不限会员）；带 repo 的条目同样由用户自行安装插件本体。category=knowledge 为内置知识连接器插件（ima/Obsidian/飞书）：用户在插件中心自己装自己填、默认关闭，配置与状态单一真相在知识连接器，管理端不管。离线默认读本文件；设置 PLUGIN_REGISTRY_URL 可指向远端同名清单（仅 github.com / raw.githubusercontent.com）。id 与 manifest.id 必须一致。",
   "plugins": [
     {
       "id": "local-agent-bridge",
@@ -25,6 +25,48 @@
       "keywords": ["publish", "browser"],
       "capabilities": ["publish.browser-extension", "publish.video"],
       "builtin": true
+    },
+    {
+      "id": "knowledge-ima",
+      "name": "ima 知识库",
+      "description": "连接你自己的 ima：查资料、挑进选题池或素材库、成品回存。默认关闭，自己填凭证。",
+      "version": "1.0.0",
+      "author": "元弈梦媒内置",
+      "provider": "George / 元弈",
+      "icon": "book-open",
+      "keywords": ["knowledge", "ima", "知识库"],
+      "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+      "builtin": true,
+      "category": "knowledge",
+      "knowledge_provider": "ima"
+    },
+    {
+      "id": "knowledge-obsidian",
+      "name": "Obsidian",
+      "description": "连接你自己的 Obsidian：只读勾选范围、写回专用文件夹，原文不出本机。默认关闭。",
+      "version": "1.0.0",
+      "author": "元弈梦媒内置",
+      "provider": "George / 元弈",
+      "icon": "notebook-text",
+      "keywords": ["knowledge", "obsidian", "笔记"],
+      "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+      "builtin": true,
+      "category": "knowledge",
+      "knowledge_provider": "obsidian"
+    },
+    {
+      "id": "knowledge-feishu",
+      "name": "飞书资料",
+      "description": "连接你自己的飞书：查文档与妙记、成稿发成飞书文档。授权留在本机，默认关闭。",
+      "version": "1.0.0",
+      "author": "元弈梦媒内置",
+      "provider": "George / 元弈",
+      "icon": "file-text",
+      "keywords": ["knowledge", "feishu", "飞书"],
+      "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+      "builtin": true,
+      "category": "knowledge",
+      "knowledge_provider": "feishu"
     }
   ]
 }

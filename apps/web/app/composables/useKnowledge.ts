@@ -64,6 +64,15 @@ export interface KnowledgeExportReceipt {
 
 export const KNOWLEDGE_PROVIDERS: KnowledgeProvider[] = ['ima', 'obsidian', 'feishu'];
 
+/** 内置知识连接器插件 id（用户插件中心维护与配置；状态/配置单一真相仍是知识连接器） */
+export const KNOWLEDGE_PLUGIN_IDS: Record<KnowledgeProvider, string> = {
+  ima: 'knowledge-ima',
+  obsidian: 'knowledge-obsidian',
+  feishu: 'knowledge-feishu',
+};
+export const knowledgeProviderOfPlugin = (pluginId: string): KnowledgeProvider | null =>
+  (Object.entries(KNOWLEDGE_PLUGIN_IDS).find(([, id]) => id === pluginId)?.[0] as KnowledgeProvider) ?? null;
+
 export const KNOWLEDGE_META: Record<
   KnowledgeProvider,
   {

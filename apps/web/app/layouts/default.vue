@@ -146,7 +146,6 @@ const STAGE_MAP: Record<string, string> = {
   '/styles': 'IP 风格',
   '/production': '成片',
   '/plugins': '插件中心',
-  '/knowledge': '知识库连接',
   '/skills': '技能中心',
   '/distribute': '发布',
 };

@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -16,6 +16,7 @@ import {
 } from './local-engines';
 import { assertAllowedUrl } from '../skills/skill.service';
 import { runtimeConfigString } from '../config-center/runtime-config';
+import { KnowledgeService } from '../knowledge/knowledge.service';
 
 export interface PluginSlot {
   section: 'flow' | 'studio' | 'resources';
@@ -84,6 +85,14 @@ export interface PluginManifest {
   keywords?: string[];
   homepage?: string;
   license?: string;
+  /** 分类：knowledge = 内置知识连接器（ima/Obsidian/飞书），进用户插件中心「知识连接」分类 */
+  category?: string;
+  /** 内置标识：随系统提供、用户自己装自己填，默认关闭 */
+  builtin?: boolean;
+  /** 知识连接器插件对应的连接器 provider（ima/obsidian/feishu）；状态与配置单一真相在知识连接器 */
+  knowledge_provider?: string;
+  /** admin = 管理端运维插件，不进用户插件中心 */
+  surface?: string;
 }
 
 /** 插件来源：当前只支持 GitHub raw（复用 skill.service 的白名单 + SSRF 防护）。 */
@@ -111,6 +120,8 @@ export interface PluginRegistryItem {
   path?: string;
   sha256?: string;
   builtin?: boolean;
+  category?: string;
+  knowledge_provider?: string;
 }
 
 /** 市场条目 = registry 条目 + 本地安装状态。 */
@@ -208,7 +219,11 @@ export class PluginService implements OnModuleInit {
   private readonly recent: PluginEvent[] = [];
   private readonly maxEvents = 60;
 
-  constructor(private readonly db: StorageService) {}
+  constructor(
+    private readonly db: StorageService,
+    /** 内置知识连接器插件的状态/启停委托知识服务（单一真相）；e2e 直构时可缺省 */
+    @Optional() private readonly knowledge?: KnowledgeService,
+  ) {}
 
   /** 插件目录现算：配置中心 system.plugins_dir（env PLUGINS_DIR 回落）优先，改后重新扫描生效 */
   private get dir(): string {
@@ -382,7 +397,53 @@ export class PluginService implements OnModuleInit {
     return out;
   }
 
+  /** 内置知识连接器插件判定：manifest 声明 category=knowledge + knowledge_provider */
+  private isKnowledge(m: PluginManifest): boolean {
+    return m.category === 'knowledge' && !!m.knowledge_provider;
+  }
+
+  /**
+   * 可见性边界：管理端运维插件（surface=admin）不进用户插件中心；
+   * 知识连接器只进用户插件中心——管理员独立中心本期不做（owner 隔离预留），
+   * 3102 看不见用户知识连接与配置。
+   */
+  private visible(m: PluginManifest, ownerType: 'user' | 'admin'): boolean {
+    if (ownerType === 'admin') return !this.isKnowledge(m);
+    return m.surface !== 'admin';
+  }
+
   private async decorate(m: PluginManifest, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
+    if (this.isKnowledge(m)) {
+      // 单一真相：启停/安装/连接状态全部派生自知识连接器（knowledge_connectors），
+      // 不读不写 plugin_user_state，避免两套状态打架；配置与凭证不进插件列表。
+      const ks = ownerUserId && this.knowledge
+        ? this.knowledge.pluginState(ownerUserId, m.knowledge_provider!)
+        : null;
+      return {
+        ...m,
+        settings: [],
+        enabled: !!ks?.enabled,
+        config: {},
+        installed_at: ks?.installed ? ks.updated_at : null,
+        knowledge: ks
+          ? {
+              provider: ks.provider,
+              installed: ks.installed,
+              status: ks.status,
+              status_message: ks.status_message,
+              index_entry_count: ks.index_entry_count,
+              updated_at: ks.updated_at,
+            }
+          : {
+              provider: m.knowledge_provider,
+              installed: false,
+              status: 'disabled',
+              status_message: '未安装：默认关闭，安装后按分级授权连接',
+              index_entry_count: 0,
+              updated_at: null,
+            },
+      };
+    }
     const r = this.row(m.id, ownerUserId, ownerType);
     const config = this.parse(r?.config);
     return {
@@ -395,12 +456,16 @@ export class PluginService implements OnModuleInit {
   }
 
   async list(ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
-    return Promise.all(Array.from(this.manifests.values()).map((m) => this.decorate(m, ownerUserId, ownerType)));
+    return Promise.all(
+      Array.from(this.manifests.values())
+        .filter((m) => this.visible(m, ownerType))
+        .map((m) => this.decorate(m, ownerUserId, ownerType)),
+    );
   }
 
   async detail(id: string, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
     const m = this.manifests.get(id);
-    if (!m) return null;
+    if (!m || !this.visible(m, ownerType)) return null;
     return this.decorate(m, ownerUserId, ownerType);
   }
 
@@ -421,7 +486,15 @@ export class PluginService implements OnModuleInit {
   }
 
   async toggle(id: string, enabled: boolean, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
-    if (!this.manifests.has(id)) return null;
+    const manifest = this.manifests.get(id);
+    if (!manifest || !this.visible(manifest, ownerType)) return null;
+    if (this.isKnowledge(manifest)) {
+      // 安装=启用入口、停用保留配置：委托知识连接器本身，不写 plugin_user_state
+      if (!ownerUserId || !this.knowledge) return null;
+      this.knowledge.setPluginEnabled(ownerUserId, manifest.knowledge_provider!, !!enabled);
+      this.record({ kind: 'toggle', pluginId: id, ok: true, detail: enabled ? '知识连接器已启用' : '知识连接器已停用（配置与索引保留）' });
+      return this.decorate(manifest, ownerUserId, ownerType);
+    }
     if (ownerUserId) this.upsertUserState(ownerUserId, id, { enabled }, ownerType);
     else this.db.run('UPDATE plugins SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, now(), id);
     this.record({ kind: 'toggle', pluginId: id, ok: true, detail: enabled ? '已启用' : '已停用（真停用，不删模型组）' });
@@ -429,7 +502,9 @@ export class PluginService implements OnModuleInit {
   }
 
   async saveConfig(id: string, config: Record<string, any>, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
-    if (!this.manifests.has(id)) return null;
+    const manifest = this.manifests.get(id);
+    // 知识连接器配置只走连接中心组件与知识接口，插件 config 不双写；运维插件不进用户端
+    if (!manifest || this.isKnowledge(manifest) || !this.visible(manifest, ownerType)) return null;
     if (ownerUserId) this.upsertUserState(ownerUserId, id, { config: config ?? {} }, ownerType);
     else this.db.run('UPDATE plugins SET config = ?, updated_at = ? WHERE id = ?', JSON.stringify(config ?? {}), now(), id);
     this.record({ kind: 'settings', pluginId: id, ok: true, detail: '配置已保存' });
@@ -445,7 +520,9 @@ export class PluginService implements OnModuleInit {
    */
   async saveSettings(id: string, values: Record<string, any>, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
     const m = this.manifests.get(id);
-    if (!m) return { plugin: null, errors: [{ key: '*', message: '插件不存在' }] };
+    if (!m || this.isKnowledge(m) || !this.visible(m, ownerType)) {
+      return { plugin: null, errors: [{ key: '*', message: '插件不存在或配置不在插件中心维护' }] };
+    }
     const schema = m.settings ?? [];
     const prev = this.parse(this.row(id, ownerUserId, ownerType)?.config);
     const errors: Array<{ key: string; message: string }> = [];
@@ -692,7 +769,7 @@ export class PluginService implements OnModuleInit {
   /** 探测某插件的桥接可用性：HTTP 端点 + 本机可执行文件，二者其一即 ok。 */
   async probe(id: string, ownerUserId = '', ownerType: 'user' | 'admin' = 'user'): Promise<PluginProbeResult | null> {
     const m = this.manifests.get(id);
-    if (!m) return null;
+    if (!m || !this.visible(m, ownerType)) return null;
     const started = Date.now();
     const observedAt = now();
 
@@ -702,6 +779,20 @@ export class PluginService implements OnModuleInit {
       return out;
     };
 
+    if (this.isKnowledge(m)) {
+      // 真实状态探测：派生自知识连接器（未安装/未配置/已连接/异常如实回报，不假装已连接）
+      const ks = ownerUserId && this.knowledge
+        ? this.knowledge.pluginState(ownerUserId, m.knowledge_provider!)
+        : null;
+      const ok = ks?.status === 'ready';
+      return finish({
+        ok,
+        online: ok,
+        detail: ks
+          ? (ks.installed ? ks.status_message : '未安装：默认关闭，安装后按分级授权连接')
+          : '未安装：默认关闭',
+      });
+    }
     if (!needBridge(m)) {
       return finish({ ok: true, online: true, detail: '该插件不需要桥接（无 local.agent / offline 能力）' });
     }

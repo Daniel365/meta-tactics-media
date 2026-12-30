@@ -121,6 +121,9 @@ export interface PluginRegistryItem {
   path?: string;
   sha256?: string;
   builtin?: boolean;
+  /** knowledge = 内置知识连接器（ima/Obsidian/飞书），插件中心「知识连接」分类 */
+  category?: string;
+  knowledge_provider?: string;
 }
 
 /** 生态条目 = registry 条目 + 接入状态（installed 指 manifest 已接入生态，不代表用户已在本机/浏览器装好插件本体；本体连接状态另行真实检测）。 */
@@ -161,6 +164,19 @@ export interface PluginItem {
   keywords?: string[];
   homepage?: string;
   license?: string;
+  category?: string;
+  builtin?: boolean;
+  knowledge_provider?: string;
+  surface?: string;
+  /** 内置知识连接器插件的真实状态（派生自知识连接器，单一真相；不含配置与凭证） */
+  knowledge?: {
+    provider: string;
+    installed: boolean;
+    status: 'disabled' | 'not_configured' | 'ready' | 'error';
+    status_message: string;
+    index_entry_count: number;
+    updated_at: string | null;
+  };
   enabled: boolean;
   config: Record<string, any>;
   installed_at: string | null;
