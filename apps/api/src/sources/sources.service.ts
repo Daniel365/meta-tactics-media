@@ -2635,7 +2635,7 @@ export class SourcesService {
 
         const stats = {
           fetched: 0, kept: 0, added: 0, updated: 0,
-          filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0, filtered_unavailable: 0, unknown_time: 0, unknown_metric: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0, unchanged_calls: 0, backoff_calls: 0,
+          filtered_exclude: 0, filtered_min_likes: 0, filtered_min_reads: 0, filtered_days: 0, filtered_unavailable: 0, unknown_time: 0, unknown_metric: 0, duplicates: 0, cache_hits: 0, gateway_calls: 0, cache_refunded: 0, cost_fen: 0, unchanged_calls: 0, backoff_calls: 0, no_match_calls: 0,
         };
         const hotCheck = { platforms: 0, word_count: 0, cached_count: 0, unchanged_count: 0, backoff_count: 0 };
         // 网关退避（429 collect_backoff）：记跳过不计失败不降级，继续其他平台/词
@@ -2760,6 +2760,7 @@ export class SourcesService {
                     ? { source: 'gxai_topics', schedule_tier: 'gxai_radar' }
                     : trigger === 'schedule' ? { schedule_tier: 'keyword_full' } : {});
                 if (r2.unchanged) stats.unchanged_calls++;
+                if (mode === 'incremental' && !(r2.items ?? []).length) stats.no_match_calls++;
                 if (r2.meta?.cached || r2.meta?.cache_hit || r2.unchanged) stats.cache_hits++; else stats.gateway_calls++;
                 stats.cost_fen += Math.round(Number(r2.meta?.cost_fen ?? 0)) || 0;
                 // radar_unchanged=true：快照未变，跳过重复入库，算检查成功
@@ -2799,7 +2800,7 @@ export class SourcesService {
               budget_downgraded: !!ctx.budget_downgraded, hot_check: hotCheck,
               backoff_calls: stats.backoff_calls, backoff_skips: backoffSkips, backoff_retry_after_at: backoffRetryAfterAt,
               cache_hits: stats.cache_hits, gateway_calls: stats.gateway_calls,
-              unchanged_calls: stats.unchanged_calls,
+              unchanged_calls: stats.unchanged_calls, no_match_calls: stats.no_match_calls,
               cost_fen: stats.cost_fen, kept: stats.kept, duplicates: stats.duplicates,
               unknown_time: stats.unknown_time, unknown_metric: stats.unknown_metric,
             },
@@ -2837,7 +2838,7 @@ export class SourcesService {
               backoff_calls: stats.backoff_calls, backoff_skips: backoffSkips, backoff_retry_after_at: backoffRetryAfterAt, unchanged_calls: stats.unchanged_calls,
               cache_hits: stats.cache_hits, gateway_calls: stats.gateway_calls,
               cost_fen: stats.cost_fen, kept: stats.kept, duplicates: stats.duplicates,
-              unknown_time: stats.unknown_time, unknown_metric: stats.unknown_metric, reason,
+              unknown_time: stats.unknown_time, unknown_metric: stats.unknown_metric, no_match_calls: stats.no_match_calls, reason,
             },
           });
           return {
