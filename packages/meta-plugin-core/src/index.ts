@@ -15,3 +15,4 @@ export * from './config';
 export * from './declarative';
 export * from './member';
 export * from './share';
+export * from './script';

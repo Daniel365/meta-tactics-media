@@ -192,7 +192,16 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'system.ytdlp_bin', component: 'system', label: 'yt-dlp 路径', desc: '链接解析下载器；填命令名则走 PATH', type: 'string', defaultValue: 'yt-dlp', env: 'YTDLP_BIN' },
   { key: 'system.plugins_dir', component: 'system', label: '插件目录', desc: '插件扫描根目录；留空按候选路径自动探测。改后重新扫描/重启生效', type: 'string', defaultValue: '', env: 'PLUGINS_DIR', restartRequired: true },
   { key: 'system.plugin_registry_url', component: 'system', label: '插件市场 Registry 地址', desc: '远端插件市场目录 URL（白名单校验）；留空用本地 plugins/registry.json', type: 'string', defaultValue: '', env: 'PLUGIN_REGISTRY_URL' },
-  { key: 'plugin.market_paid_enabled', component: 'system', label: '插件付费生态开关', desc: '插件中心规范 P1 先行：默认关闭，只展示免费/积分/会员标识与会员引导，不真扣积分不开单；量到再开（§11.1/§13）', type: 'boolean', defaultValue: false },
+  { key: 'plugin_market_paid_enabled', component: 'system', label: '插件付费生态开关', desc: '插件市场付费生态总开关（P2b）：默认关闭，关闭时购买接口明示不可买、已购授权不受影响；开启前主密钥 CONFIG_MASTER_KEY 必须配齐（硬门槛），量到再开（§11.1/§12.4）', type: 'boolean', defaultValue: false, legacyKey: 'plugin.market_paid_enabled' },
+  { key: 'plugin_market_commission_rate_percent', component: 'system', label: '插件市场抽成（%）', desc: '作者积分收入平台抽成比例，默认 10%；只影响调整后新订单/按次调用，不追溯（§11.2）', type: 'number', defaultValue: 10, min: 0, max: 50 },
+  { key: 'plugin_market_settlement_threshold_points', component: 'system', label: '作者月结门槛（积分）', desc: '作者待结算收益满此积分才月结入账，默认 1000（§11.9）', type: 'number', defaultValue: 1000, min: 1, max: 1000000 },
+  { key: 'plugin_market_refund_window_days', component: 'system', label: '插件退款窗口（天）', desc: '购买后窗口内未实际使用可退，默认 7 天；违规下架不受窗口限制（§11.5）', type: 'number', defaultValue: 7, min: 1, max: 90 },
+  { key: 'plugin_member_pool_points_monthly', component: 'system', label: '会员池月积分', desc: '会员插件作者分成池每月总积分，按有效使用分配；0=不分配（§13.4）', type: 'number', defaultValue: 0, min: 0, max: 10000000 },
+  { key: 'plugin_sandbox_timeout_ms', component: 'system', label: '脚本沙箱超时（毫秒）', desc: 'L2 脚本单次运行时长上限，默认 5000、硬顶 30000，超限强杀不扣费（§6.2）', type: 'number', defaultValue: 5000, min: 100, max: 30000 },
+  { key: 'plugin_sandbox_memory_mb', component: 'system', label: '脚本沙箱内存（MB）', desc: 'L2 脚本 worker 内存上限，默认 64、硬顶 256（§6.2）', type: 'number', defaultValue: 64, min: 16, max: 256 },
+  { key: 'plugin_sandbox_credits_cap_per_run', component: 'system', label: '脚本单次积分上限', desc: 'L2 脚本单次运行积分消耗封顶（与 manifest 声明取小），默认 50（§6.2）', type: 'number', defaultValue: 50, min: 0, max: 500 },
+  { key: 'plugin_sandbox_credits_cap_per_day', component: 'system', label: '脚本每日积分上限', desc: '单用户单脚本插件每日积分消耗封顶，默认 500（§6.2）', type: 'number', defaultValue: 500, min: 0, max: 100000 },
+  { key: 'plugin_market_abnormal_calls_per_hour', component: 'system', label: '插件异常调用限流（次/小时）', desc: '单账号单插件每小时调用超此数触发异常共享限流提醒，默认 120（§12.3）', type: 'number', defaultValue: 120, min: 10, max: 100000 },
 
   // 发布 / 数字人 / 技能
   { key: 'publish.media_secret', component: 'publish', label: '发布媒体签名密钥', desc: '发布链路媒体 URL 签名密钥；留空按既有回落逻辑处理', type: 'string', defaultValue: '', secret: true, env: 'PUBLISH_MEDIA_SECRET' },

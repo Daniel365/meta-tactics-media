@@ -243,6 +243,15 @@ export const NAV_TREE: NavNode[] = [
         subtitle: '插件生态：本地 Agent 桥 / 一键发布 / ima·Obsidian·飞书知识连接，安装配置与状态都在这里',
         keywords: ['插件', '插件中心', '本地Agent', '一键发布', '扩展', 'plugins', 'plugin', '知识库', '知识连接', 'ima', 'obsidian', '飞书', 'knowledge'],
       },
+      {
+        key: 'plugin-market',
+        label: '插件市场',
+        path: '/plugins/market',
+        icon: 'store',
+        matchPrefix: true,
+        subtitle: '发现免费/会员/积分插件，看权限一屏再安装；配置仍在插件中心详情',
+        keywords: ['插件市场', '市场', '安装插件', 'plugin market', 'market'],
+      },
     ],
   },
   {

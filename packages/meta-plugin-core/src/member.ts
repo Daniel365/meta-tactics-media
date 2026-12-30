@@ -60,6 +60,8 @@ export function evaluateMemberGate(input: {
   pricing?: PluginPricing;
   current_tier?: string | null;
   has_buyout_grant?: boolean;
+  /** 有效试用授权（服务端记录，未过期） */
+  has_trial_grant?: boolean;
   paid_enabled?: boolean;
 }): MemberGateResult {
   const pricing = normalizePricing(input.pricing ?? FREE_PRICING);
@@ -125,11 +127,26 @@ export function evaluateMemberGate(input: {
       guidance: { action: 'none', message: '已买断 · 长期有效', options },
     };
   }
+  if (input.has_trial_grant) {
+    return {
+      allowed: true, grant_source: 'trial', required_tier: requiredTier, current_tier: currentTier,
+      price_types: priceTypes, pricing, paid_enabled: paidEnabled,
+      guidance: { action: 'none', message: '试用中 · 到期停用保留配置', options },
+    };
+  }
   if (memberOk) {
     return {
       allowed: true, grant_source: 'member', required_tier: requiredTier, current_tier: currentTier,
       price_types: priceTypes, pricing, paid_enabled: paidEnabled,
       guidance: { action: 'none', message: '会员权益 · 会员期内可装可用', options },
+    };
+  }
+  if (pricing.mode === 'per_use' && paidEnabled) {
+    // 按次：安装不收费，调用时后端按单价扣分（失败不扣）；开关关时下方明示未开通
+    return {
+      allowed: true, grant_source: 'per_use', required_tier: requiredTier, current_tier: currentTier,
+      price_types: priceTypes, pricing, paid_enabled: paidEnabled,
+      guidance: { action: 'none', message: `按次使用 ${pricing.per_use_points} 积分/次，失败不扣费`, options },
     };
   }
   const action = access === 'included' || access === 'discount'

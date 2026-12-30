@@ -153,6 +153,8 @@ export interface PluginManifestV1 {
   min_app_version?: string;
   /** L1 声明式声明块（entry.kind='declarative' 时必填，见 declarative.ts） */
   declarative?: import('./declarative').PluginDeclarative;
+  /** L2 脚本声明块（entry.kind='script' 时必填，见 script.ts；原文不进 manifest） */
+  script?: import('./script').PluginScript;
   /** 知识连接器插件对应的连接器 provider（宿主扩展字段，单一真相在连接器） */
   knowledge_provider?: string;
   /** admin=管理端运维插件，不进用户插件中心（宿主扩展字段） */

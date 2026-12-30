@@ -6,6 +6,8 @@
       description="列表只看状态和下一步，配置只在插件详情里改。一个插件、一处配置、一个状态。"
     >
       <template #actions>
+        <NuxtLink to="/plugins/market"><Button size="sm">插件市场</Button></NuxtLink>
+        <NuxtLink to="/plugins/author"><Button size="sm">作者工作台</Button></NuxtLink>
         <Button size="sm" variant="primary" @click="createOpen = true">自制插件</Button>
         <Button size="sm" :disabled="center.loading.value" @click="() => host.refreshAll(true)">重新检测</Button>
       </template>
@@ -124,6 +126,7 @@
       </template>
     </Panel>
 
+    <PluginOwnedPanel />
     <PluginAuditPanel />
     <PluginCreateDialog v-model="createOpen" @created="onCreated" />
     <PluginMemberGateDialog v-model="gateOpen" :view="gateView" :ctx="pricingCtx" @done="() => host.refreshAll(true)" />

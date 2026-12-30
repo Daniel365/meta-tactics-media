@@ -359,16 +359,39 @@ export const usePluginCenter = () => {
     } catch { return null; }
   };
   const cachedPricingContext = (id: string) => pricingCache.value[id] ?? null;
-  const purchasePlugin = async (_id: string) => {
-    // 后端无购买端点（付费开关关、P2b 才开）：明示不假装可买
-    const message = '积分付费通道尚未开通，暂不能买断（已买断授权不受影响）。';
-    notify(message);
-    return { ok: false as const, message };
+  /* P2 购买/试用（与 usePluginMarket 同契约）：不传价格、后端重算；
+   * 付费开关关或接口未就绪时后端拒绝，前端明示不假装可买。 */
+  const purchasePlugin = async (id: string) => {
+    try {
+      await api.post(`/plugins/market/${encodeId(id)}/purchase`, {
+        idempotency_key: `plugin-buy-${id}-${Date.now()}`,
+      });
+      await refresh(true);
+      notify('购买成功，授权已生效');
+      return { ok: true as const, message: '' };
+    } catch (e: any) {
+      const message =
+        e?.status === 404 || e?.status === 410
+          ? '积分付费通道尚未开通，暂不能买断（已买断授权不受影响）。'
+          : (e?.data?.error?.message ?? e?.data?.message ?? e?.message ?? '购买失败');
+      notify(message);
+      return { ok: false as const, message };
+    }
   };
-  const startTrial = async (_id: string) => {
-    const message = '试用通道尚未开通，暂不能开始试用。';
-    notify(message);
-    return { ok: false as const, message };
+  const startTrial = async (id: string) => {
+    try {
+      await api.post(`/plugins/market/${encodeId(id)}/trial`, {});
+      await refresh(true);
+      notify('试用已开通，到期停用、配置保留');
+      return { ok: true as const, message: '' };
+    } catch (e: any) {
+      const message =
+        e?.status === 404 || e?.status === 410
+          ? '试用通道尚未开通，暂不能开始试用。'
+          : (e?.data?.error?.message ?? e?.data?.message ?? e?.message ?? '试用开通失败');
+      notify(message);
+      return { ok: false as const, message };
+    }
   };
   const mapAudit = (logs: any[] | undefined): PluginAuditItem[] => (logs ?? []).map((r) => ({
     id: String(r.id ?? ''), plugin_id: r.plugin_id, action: r.action,

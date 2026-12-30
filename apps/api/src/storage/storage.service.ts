@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { dropLegacyTables } from './drop-legacy-tables';
+import { ensurePluginP2Tables } from '../plugins/plugin-p2-schema';
 
 /** 全量建表 DDL（导出供自检/迁移脚本在内存库上复用同一份 schema） */
 export const SCHEMA = `
@@ -1813,6 +1814,34 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate plugin_center_p1 failed: ${(e as Error).message}`);
+    }
+    // 插件中心 P2（2026-12-30）：沙箱/市场/付费表，只加表加列。
+    // 迁移前已整库备份（桥接 db_backup）；Obsidian 配置/索引计数
+    // before/after 对账记日志，知识连接器配置不迁移不双写。
+    try {
+      const countOf = (sql: string) => {
+        try { return Number((this.db.prepare(sql).get() as any)?.n ?? 0); } catch { return 0; }
+      };
+      const snapshot = () => ({
+        state_rows: countOf('SELECT COUNT(*) AS n FROM plugin_user_state'),
+        state_with_config: countOf("SELECT COUNT(*) AS n FROM plugin_user_state WHERE config IS NOT NULL AND config NOT IN ('','{}')"),
+        custom_manifests: countOf('SELECT COUNT(*) AS n FROM plugin_custom_manifests'),
+        grants: countOf('SELECT COUNT(*) AS n FROM plugin_grants'),
+        obsidian_rows: countOf("SELECT COUNT(*) AS n FROM knowledge_connectors WHERE provider='obsidian'"),
+        obsidian_index: countOf("SELECT COUNT(*) AS n FROM knowledge_index_entries WHERE provider='obsidian'"),
+        knowledge_rows: countOf('SELECT COUNT(*) AS n FROM knowledge_connectors'),
+      });
+      const before = snapshot();
+      ensurePluginP2Tables(this.db);
+      this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (key TEXT PRIMARY KEY, applied_at TEXT)');
+      const marker = this.db.prepare("SELECT key FROM schema_migrations WHERE key='plugin_center_p2_v1'").get() as any;
+      if (!marker) {
+        this.db.prepare("INSERT OR IGNORE INTO schema_migrations (key, applied_at) VALUES ('plugin_center_p2_v1', ?)").run(now());
+        const after = snapshot();
+        this.logger.log('migrate: plugin_center_p2_v1 before=' + JSON.stringify(before) + ' after=' + JSON.stringify(after));
+      }
+    } catch (e) {
+      this.logger.warn(`migrate plugin_center_p2 failed: ${(e as Error).message}`);
     }
     // 素材库 P0 迁移（saved_at/saved_from + 存量回填）见 migrateSourcesSaved
     this.migrateSourcesSaved(cols);

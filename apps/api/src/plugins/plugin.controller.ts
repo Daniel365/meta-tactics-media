@@ -201,6 +201,254 @@ export class PluginController {
     return this.svc.marketSearch(q, tag);
   }
 
+  // ───────────────── P2 插件市场 / 付费生态（开关默认关） ─────────────────
+
+  /** 市场配置：付费开关/主密钥门槛/抽成/退款窗口（开关关明示不可买） */
+  /** 前端契约别名：GET /plugins/market（列表+paid_enabled） */
+  @Get('market')
+  marketRoot(@Req() req: Request, @Query('category') category?: string, @Query('price_type') priceType?: string, @Query('q') q?: string, @Query('sort') sort?: string, @Query('type') type?: string) {
+    const uid = this.requireUser(req);
+    const r = this.svc.marketList('user', uid, { category, price_type: priceType, q, sort: sort === 'newest' ? 'new' : sort, type });
+    return { ...r, paid_enabled: r.market_config.paid_enabled };
+  }
+
+  @Get('market/config')
+  marketConfig(@Req() req: Request) {
+    this.requireUser(req);
+    return { market_config: this.svc.marketConfig() };
+  }
+
+  /** 市场列表：分类/搜索/价格类型筛选/排行（安装量/评分/新上架后端统计） */
+  @Get('market/list')
+  marketList(
+    @Req() req: Request,
+    @Query('q') q?: string,
+    @Query('category') category?: string,
+    @Query('type') type?: string,
+    @Query('price_type') priceType?: string,
+    @Query('sort') sort?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    const uid = this.requireUser(req);
+    return this.svc.marketList('user', uid, {
+      q, category, type, price_type: priceType, sort,
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
+  }
+
+  /** 市场商品详情：权限清单/配置预览/评价/版本/已购与更新状态 */
+  @Get('market/:pluginId')
+  marketDetail(@Req() req: Request, @Param('pluginId') pluginId: string) {
+    const uid = this.requireUser(req);
+    const listing = this.svc.marketDetail('user', uid, pluginId);
+    if (!listing) throw new NotFoundException(`市场插件不存在：${pluginId}`);
+    return { listing, product: listing, paid_enabled: listing.market_config.paid_enabled };
+  }
+
+  /** 上架提交：{plugin_id} 或 {manifest, script_source} 一站式；自动校验+人工审核 */
+  @Post('market/submit')
+  async marketSubmit(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.submitToMarket('user', uid, String(body?.plugin_id ?? ''), body ?? {});
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  /** 我的上架与审核状态 */
+  @Get('market/my/submissions')
+  mySubmissions(@Req() req: Request) {
+    const uid = this.requireUser(req);
+    return { submissions: this.svc.myMarketSubmissions('user', uid) };
+  }
+
+  /** 市场安装/更新：签名校验+授权校验，新增权限须 confirm_new_permissions */
+  @Post('market/:pluginId/install')
+  async marketInstall(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.installFromMarket('user', uid, pluginId, { ...(body ?? {}), confirm_new_permissions: body?.confirm_new_permissions ?? body?.permissions_ack });
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @Post('market/:pluginId/uninstall')
+  marketUninstall(@Req() req: Request, @Param('pluginId') pluginId: string) {
+    const uid = this.requireUser(req);
+    return this.svc.uninstallFromMarket('user', uid, pluginId);
+  }
+
+  /** 评价：限已安装 */
+  @Post('market/:pluginId/rate')
+  marketRate(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = this.svc.rateMarketPlugin('user', uid, pluginId, body?.rating, String(body?.comment ?? body?.content ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  /** 举报/侵权投诉：{kind: report|infringement, reason, evidence} */
+  @Post('market/:pluginId/report')
+  marketReport(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = this.svc.reportMarketPlugin('user', uid, pluginId, { kind: body?.kind ?? (body?.reason_type === 'copyright' ? 'infringement' : 'report'), reason: body?.reason ?? body?.detail, evidence: body?.evidence ?? body?.proof_ref });
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  /** 作者申诉（侵权临时下架后） */
+  @Post('market/reports/:reportId/appeal')
+  marketAppeal(@Req() req: Request, @Param('reportId') reportId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = this.svc.appealMarketReport('user', uid, reportId, { response: body?.response ?? body?.detail ?? body?.appeal_text, evidence: body?.evidence ?? body?.proof_ref });
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @Post('market/:pluginId/purchase')
+  marketPurchase(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = this.svc.marketCheckout('user', uid, { items: [{ plugin_id: pluginId }], idempotency_key: body?.idempotency_key });
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @Post('market/:pluginId/update')
+  async marketUpdate(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.installFromMarket('user', uid, pluginId, { confirm_new_permissions: body?.permissions_ack ?? body?.confirm_new_permissions });
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @Get('market/:pluginId/reviews')
+  marketReviews(@Req() req: Request, @Param('pluginId') pluginId: string) {
+    const uid = this.requireUser(req);
+    const detail = this.svc.marketDetail('user', uid, pluginId);
+    if (!detail) throw new NotFoundException(`市场插件不存在：${pluginId}`);
+    return { items: detail.reviews, rating_avg: detail.rating_avg, rating_count: detail.rating_count, can_review: !!detail.installed, my_review: detail.reviews.find((r: any) => r.mine) ?? null };
+  }
+
+  @Post('market/:pluginId/reviews')
+  marketReviewPost(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = this.svc.rateMarketPlugin('user', uid, pluginId, body?.rating, String(body?.content ?? body?.comment ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @Get('market/my/reports')
+  marketMyReports(@Req() req: Request) { return this.svc.marketMyReports('user', this.requireUser(req)); }
+
+  @Get('market/library/mine')
+  marketLibraryMine(@Req() req: Request) { return this.svc.ownedLibrary('user', this.requireUser(req)); }
+
+  @Post('market/complaints/:reportId/appeal')
+  marketComplaintAppeal(@Req() req: Request, @Param('reportId') reportId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = this.svc.appealMarketReport('user', uid, reportId, { response: body?.detail ?? body?.appeal_text, evidence: body?.proof_ref ?? body?.evidence });
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @Get('author/mine')
+  authorMine(@Req() req: Request) { return this.svc.authorMine('user', this.requireUser(req)); }
+
+  @Post('author/script')
+  async authorScriptCreate(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.importCustomManifest({ manifest: body?.manifest, script_source: body?.script?.code ?? body?.script_source }, uid, 'user');
+    if (!result.ok) throw new BadRequestException(result.errors.join('；'));
+    return result;
+  }
+
+  @Put('author/script/:pluginId')
+  async authorScriptUpdate(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const manifest = { ...(body?.manifest ?? {}), id: pluginId };
+    const result = await this.svc.importCustomManifest({ manifest, script_source: body?.script?.code ?? body?.script_source }, uid, 'user');
+    if (!result.ok) throw new BadRequestException(result.errors.join('；'));
+    return result;
+  }
+
+  @Post('author/script/:pluginId/debug')
+  async authorScriptDebug(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    let input = body?.input ?? {};
+    if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = { text: input }; } }
+    const result = await this.svc.debugScript('user', uid, pluginId, input);
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @Post(':pluginId/submit-review')
+  async submitReview(@Req() req: Request, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.submitToMarket('user', uid, pluginId, { pricing: body?.pricing, changelog: body?.changelog });
+    if (!result.ok) throw new BadRequestException(result.message);
+    return { ...result, review_status: 'pending' };
+  }
+
+  @Get('author/earnings')
+  authorEarnings(@Req() req: Request) { return this.svc.authorEarnings('user', this.requireUser(req)); }
+
+  @Get('author/complaints')
+  authorComplaints(@Req() req: Request) { return this.svc.authorComplaints('user', this.requireUser(req)); }
+
+  /** 已购库：授权来源/更新提示/会员到期态 */
+  @Get('market/my/library')
+  myLibrary(@Req() req: Request) {
+    const uid = this.requireUser(req);
+    return this.svc.ownedLibrary('user', uid);
+  }
+
+  /** 购物车报价：逐行后端重算，不信前端价格 */
+  @Post('market/checkout/quote')
+  marketQuote(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    return { quote: this.svc.marketQuote('user', uid, body?.items ?? []) };
+  }
+
+  /** 购买即授权：{items:[{plugin_id,mode?}], idempotency_key}；开关关明示不可买 */
+  @Post('market/checkout')
+  marketCheckout(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = this.svc.marketCheckout('user', uid, body ?? {});
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @Get('market/my/orders')
+  myOrders(@Req() req: Request) {
+    const uid = this.requireUser(req);
+    return { orders: this.svc.myPluginOrders('user', uid) };
+  }
+
+  /** 退款：7 天未使用可退/已用不退/违规下架可退，冲正幂等 */
+  @Post('market/orders/:orderId/refund')
+  marketRefund(@Req() req: Request, @Param('orderId') orderId: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = this.svc.refundPluginOrder('user', uid, orderId, String(body?.reason ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  /** 试用开通（每账号每插件一次） */
+  @Post('market/:pluginId/trial')
+  marketTrial(@Req() req: Request, @Param('pluginId') pluginId: string) {
+    const uid = this.requireUser(req);
+    const result = this.svc.startPluginTrial('user', uid, pluginId);
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  /** 作者积分账户：待结算/已结算/流水/月结记录 */
+  @Get('market/my/author-account')
+  myAuthorAccount(@Req() req: Request) {
+    const uid = this.requireUser(req);
+    return { account: this.svc.authorAccount('user', uid) };
+  }
+
   /** 已停用：不再从 GitHub 代装到服务端，请用户自行下载安装插件本体后回连。 */
   @Post('install-github')
   installGithub() {
@@ -234,7 +482,7 @@ export class PluginController {
     return result;
   }
 
-  /** 声明式调用：能力/权限/会员服务端强制，未授权拒绝明示 */
+  /** 插件调用：声明式/脚本沙箱，能力/权限/会员/按次服务端强制，未授权拒绝明示 */
   @Post(':id/invoke')
   async invoke(@Req() req: Request, @Param('id') id: string, @Body() body: any) {
     const uid = this.requireUser(req);

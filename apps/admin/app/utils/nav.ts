@@ -56,6 +56,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { path: '/user-assets', name: '用户资产审核', icon: 'ShieldCheck', description: '用户提交资产的审核队列', permissions: ['assets:read', 'user-assets:read', 'system:read'] },
       { path: '/model-center', name: '模型中心', icon: 'Cpu', description: '平台供给、场景默认路由与用户模型聚合', permissions: ['models:read'] },
       { path: '/skill-center', name: '技能中心', icon: 'Sparkles', description: '技能启停、环节挂载与注入预览', permissions: ['skills:read'] },
+      // 插件市场运营：上架审核/举报侵权/吊销下架/抽成结算；不管用户自用插件（与 /plugin-center 我的插件分离）
+      { path: '/plugin-market', name: '插件市场运营', icon: 'Blocks', description: '市场审核队列、举报侵权、版本吊销与会员池结算', permissions: ['config:read', 'system:read'] },
       { path: '/voice-center', name: '音色中心', icon: 'Mic', description: '平台全局音色增删改与启停', permissions: ['voices:read'] },
       { path: '/digital-human-center', name: '数字人中心', icon: 'ScanFace', description: '平台数字人目录、预览图与可用状态', permissions: ['gateway:read'] },
     ],

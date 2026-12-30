@@ -27,6 +27,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Star,
+  Store,
   Ticket,
   UserRound,
 } from 'lucide-vue-next';
@@ -38,6 +39,7 @@ const NAV_ICONS: Record<string, Component> = {
   download: Download,
   sparkles: Sparkles,
   blocks: Blocks,
+  store: Store,
   brain: Brain,
   gem: Gem,
   ticket: Ticket,

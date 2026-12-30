@@ -385,3 +385,154 @@ export interface PluginManifestDraft {
   };
   [key: string]: any;
 }
+
+/** ── P2 市场契约（全下划线，后端并行实现；缺失字段前端明示未知，不假零）──
+ * 商品 = registry 条目 + 市场统计/授权/审核。评分、安装量后端统计，不信前端上报；
+ * 无数据时为 null，界面显示「暂无评分 / —」，不冒充真零。
+ */
+export type PluginMarketSort = 'recommended' | 'installs' | 'rating' | 'newest';
+export type PluginReviewStatus =
+  | 'draft' | 'pending' | 'approved' | 'rejected' | 'listed' | 'delisted' | 'revoked' | string;
+export type PluginGrantSource = 'free' | 'member' | 'buyout' | 'per_use' | 'trial' | string;
+
+export interface PluginMarketVersion {
+  version: string;
+  released_at?: string | null;
+  changelog?: string;
+  /** 本版本新增权限（更新确认必须逐项给用户看，不静默扩权） */
+  added_permissions?: PluginPermissionDecl[];
+  /** 付费升级价（积分）；null/缺失=免费更新。金额只进商品卡与订单摘要 */
+  upgrade_points_price?: number | null;
+  revoked?: boolean;
+}
+
+export interface PluginMarketProduct extends PluginRegistryItem {
+  /** 一句话（卡片只露一句话；缺失回落 description 首句） */
+  summary?: string;
+  /** 能力说明长文（商品详情；纯文本分段渲染，不注入 HTML） */
+  detail?: string;
+  author_name?: string;
+  author_verified?: boolean;
+  install_count?: number | null;
+  rating_avg?: number | null;
+  rating_count?: number | null;
+  recommended?: boolean;
+  listed_at?: string | null;
+  updated_at?: string | null;
+  review_status?: PluginReviewStatus;
+  /** 已审核 / 已审核·付费（§11.4）；分享未审核不进市场 */
+  trust_label?: string;
+  installed?: boolean;
+  installed_version?: string | null;
+  owned?: boolean;
+  grant_source?: PluginGrantSource | null;
+  trial_expires_at?: string | null;
+  upgradable?: boolean;
+  latest_version?: string | null;
+  /** 含更新范围人话，如「含同主版本更新」 */
+  update_scope?: string;
+  versions?: PluginMarketVersion[];
+  /** 信任四问（读什么/存哪/谁能看/怎么删）；缺失前端按权限派生兜底并明示 */
+  trust_answers?: Array<{ label: string; text: string }>;
+  /** 沙箱限额明示（L2 脚本插件） */
+  sandbox_limits?: PluginSandboxLimits;
+  runtime_kind?: 'declarative' | 'script' | 'builtin' | string;
+}
+
+export interface PluginSandboxLimits {
+  network_domains?: string[];
+  file_scope?: string;
+  data_scope?: string;
+  points_cap_per_call?: number | null;
+  timeout_ms?: number | null;
+  memory_mb?: number | null;
+  concurrency?: number | null;
+}
+
+export interface PluginMarketReview {
+  id: string;
+  plugin_id: string;
+  author_label?: string;
+  rating: number;
+  content: string;
+  created_at: string;
+  is_mine?: boolean;
+}
+
+export interface PluginOwnedItem {
+  plugin_id: string;
+  name: string;
+  version?: string | null;
+  latest_version?: string | null;
+  grant_source?: PluginGrantSource | null;
+  /** 已购未装 / 已装（派生自授权+安装记录，后端为准） */
+  installed: boolean;
+  per_use_points?: number | null;
+  trial_expires_at?: string | null;
+  member_expires_at?: string | null;
+  upgradable?: boolean;
+  update?: PluginMarketVersion | null;
+  price_types?: PluginPriceType[];
+  pricing?: PluginPricing;
+}
+
+export interface PluginReportItem {
+  id: string;
+  plugin_id: string;
+  plugin_name?: string;
+  reason_type: 'report' | 'copyright' | string;
+  detail?: string;
+  status: string;
+  status_label?: string;
+  resolution?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface PluginAuthorPlugin {
+  plugin_id: string;
+  name: string;
+  version?: string;
+  runtime_kind?: string;
+  review_status?: PluginReviewStatus;
+  review_note?: string;
+  listed?: boolean;
+  install_count?: number | null;
+  rating_avg?: number | null;
+  pricing?: PluginPricing;
+  price_types?: PluginPriceType[];
+  /** 脚本声明（原文不回传前端定版：服务端加密存储，编辑时 code 为空、需重新粘贴完整代码） */
+  script?: { language?: string; code?: string; entry?: string };
+  manifest?: Record<string, any>;
+  sandbox_limits?: PluginSandboxLimits;
+  updated_at?: string;
+}
+
+export interface PluginAuthorEarnings {
+  summary?: {
+    points_earned_total?: number;
+    points_pending?: number;
+    points_settled?: number;
+    member_pool_points?: number;
+  };
+  items?: Array<{
+    id: string;
+    plugin_id?: string;
+    plugin_name?: string;
+    kind?: string;
+    kind_label?: string;
+    points: number;
+    status?: string;
+    created_at: string;
+    note?: string;
+  }>;
+  member_pool?: {
+    period?: string;
+    pool_points_total?: number;
+    my_effective_users?: number;
+    my_calls?: number;
+    my_share_percent?: number | null;
+    my_points?: number;
+  } | null;
+  message?: string;
+}

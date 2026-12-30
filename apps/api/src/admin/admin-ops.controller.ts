@@ -402,6 +402,136 @@ export class AdminOpsController {
     return result;
   }
 
+  /* ---- P2 插件市场：管理员独立中心同构（owner=管理员）+ 平台市场运营 ---- */
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/market/config')
+  myMarketConfig() {
+    return { market_config: this.plugins.marketConfig() };
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/market/list')
+  myMarketList(@Req() req: any, @Query('q') q?: string, @Query('category') category?: string,
+    @Query('price_type') priceType?: string, @Query('sort') sort?: string) {
+    return this.plugins.marketList('admin', this.admin(req).id, { q, category, price_type: priceType, sort });
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/market/submit')
+  async myMarketSubmit(@Req() req: any, @Body() body: any) {
+    const result = await this.plugins.submitToMarket('admin', this.admin(req).id, String(body?.plugin_id ?? ''), body ?? {});
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.auditPlugin(req, 'plugin_center:market_submit', body?.plugin_id ?? body?.manifest?.id ?? '', {});
+    return result;
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/market/my/submissions')
+  myMarketSubmissions(@Req() req: any) {
+    return { submissions: this.plugins.myMarketSubmissions('admin', this.admin(req).id) };
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/market/:pluginId/install')
+  async myMarketInstall(@Req() req: any, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const result = await this.plugins.installFromMarket('admin', this.admin(req).id, pluginId, body ?? {});
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.auditPlugin(req, 'plugin_center:market_install', pluginId, {});
+    return result;
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/market/my/library')
+  myMarketLibrary(@Req() req: any) {
+    return this.plugins.ownedLibrary('admin', this.admin(req).id);
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/market/my/author-account')
+  myAuthorAccount(@Req() req: any) {
+    return { account: this.plugins.authorAccount('admin', this.admin(req).id) };
+  }
+
+  /* 平台市场运营（上架审核是平台职责，非管用户自用插件；system 权限） */
+
+  @RequirePermission('system:read')
+  @Get('plugin-market/review-queue')
+  marketReviewQueue() {
+    return { queue: this.plugins.marketReviewQueue(), market_config: this.plugins.marketConfig() };
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/versions/:versionId/review')
+  marketReview(@Req() req: any, @Param('versionId') versionId: string, @Body() body: any) {
+    const result = this.plugins.reviewMarketVersion(
+      this.admin(req).id, versionId, String(body?.decision ?? ''), String(body?.note ?? ''),
+    );
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:review', versionId, { decision: body?.decision });
+    return result;
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/:pluginId/revoke-version')
+  marketRevoke(@Req() req: any, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const result = this.plugins.revokeMarketVersion(
+      this.admin(req).id, pluginId, String(body?.version ?? ''), String(body?.reason ?? ''),
+    );
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:revoke_version', pluginId, { version: body?.version });
+    return result;
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/:pluginId/status')
+  marketStatus(@Req() req: any, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const result = this.plugins.setMarketListingStatus(
+      this.admin(req).id, pluginId, String(body?.status ?? ''), String(body?.reason ?? ''),
+    );
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:status', pluginId, { status: body?.status });
+    return result;
+  }
+
+  @RequirePermission('system:read')
+  @Get('plugin-market/reports')
+  marketReports(@Query('status') status?: string) {
+    const reports = this.plugins.marketReports(!status || status === 'all' ? '' : status === 'open' ? 'open' : status);
+    return { reports, items: reports.map((r: any) => ({ ...r, id: r.report_id, reason_type: r.kind === 'infringement' ? 'copyright' : 'report', detail: r.reason, proof_ref: r.evidence })) };
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/reports/:reportId/decide')
+  marketDecideReport(@Req() req: any, @Param('reportId') reportId: string, @Body() body: any) {
+    const result = this.plugins.decideMarketReport(
+      this.admin(req).id, reportId, String(body?.decision ?? ''), String(body?.note ?? ''),
+    );
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:report_decide', reportId, { decision: body?.decision });
+    return result;
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/settle-authors')
+  marketSettle(@Req() req: any, @Body() body: any) {
+    const result = this.plugins.settlePluginAuthors(this.admin(req).id, body?.month || undefined);
+    this.audit(req, 'plugin_market:settle_authors', body?.month ?? '', {});
+    return result;
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/member-pool/run')
+  marketMemberPool(@Req() req: any, @Body() body: any) {
+    const result = this.plugins.runPluginMemberPool(
+      this.admin(req).id, body?.month || undefined,
+      body?.pool_points != null ? Number(body.pool_points) : undefined,
+    );
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:member_pool', body?.month ?? '', {});
+    return result;
+  }
+
   @RequirePermission('my-plugins:read')
   @Get('plugin-center/plugins/:id/engines')
   async myEngines(@Req() req: any, @Param('id') id: string, @Query('refresh') refresh?: string) {
@@ -812,4 +942,83 @@ export class AdminOpsController {
     this.audit(req, 'tasks:cancel', id, { reason });
     return result;
   }
+
+  // ── 前端契约别名（usePluginMarketAdmin） ──
+  @RequirePermission('system:read')
+  @Get('plugin-market/reviews')
+  pluginMarketReviews(@Query('status') status?: string) {
+    // status=pending 为审核队列；approved/rejected/all 暂只回待审并明示（历史版本在 products.versions）
+    const queue = this.plugins.marketReviewQueue();
+    return { items: queue.map((i: any) => ({
+      ...i, id: i.version_id, plugin_name: i.name,
+      author_label: i.author_name, runtime_kind: i.manifest?.entry?.kind ?? 'declarative',
+      category: i.manifest?.category, summary: i.manifest?.description,
+      permissions: i.permissions_declared ?? [],
+      paid_review: (i.price_types ?? []).some((t: string) => t !== 'free'),
+      status: 'pending',
+    })), requested_status: status ?? 'pending' };
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/reviews/:versionId/approve')
+  pluginMarketApprove(@Req() req: any, @Param('versionId') versionId: string, @Body() body: any) {
+    const result = this.plugins.reviewMarketVersion(this.admin(req).id, versionId, 'approve', String(body?.note ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:review', versionId, { decision: 'approve' });
+    return result;
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/reviews/:versionId/reject')
+  pluginMarketReject(@Req() req: any, @Param('versionId') versionId: string, @Body() body: any) {
+    const result = this.plugins.reviewMarketVersion(this.admin(req).id, versionId, 'reject', String(body?.reason ?? body?.note ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:review', versionId, { decision: 'reject' });
+    return result;
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/reports/:reportId/resolve')
+  pluginMarketResolve(@Req() req: any, @Param('reportId') reportId: string, @Body() body: any) {
+    const map: Record<string, string> = { dismiss: 'reject', takedown: 'ban', restore: 'restore', freeze_earnings: 'freeze' };
+    const result = this.plugins.decideMarketReport(this.admin(req).id, reportId, map[body?.action] ?? String(body?.action ?? ''), String(body?.note ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:report_decide', reportId, { action: body?.action });
+    return result;
+  }
+
+  @RequirePermission('system:read')
+  @Get('plugin-market/products')
+  pluginMarketProducts() { return this.plugins.adminMarketProducts(); }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/products/:pluginId/takedown')
+  pluginMarketTakedown(@Req() req: any, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const result = this.plugins.setMarketListingStatus(this.admin(req).id, pluginId, 'delisted', String(body?.reason ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:takedown', pluginId, { emergency: !!body?.emergency });
+    return result;
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/products/:pluginId/restore')
+  pluginMarketRestore(@Req() req: any, @Param('pluginId') pluginId: string, @Body() body: any) {
+    const result = this.plugins.setMarketListingStatus(this.admin(req).id, pluginId, 'approved', String(body?.note ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:restore', pluginId, {});
+    return result;
+  }
+
+  @RequirePermission('system:write')
+  @Post('plugin-market/products/:pluginId/versions/:version/revoke')
+  pluginMarketRevokeByVersion(@Req() req: any, @Param('pluginId') pluginId: string, @Param('version') version: string, @Body() body: any) {
+    const result = this.plugins.revokeMarketVersion(this.admin(req).id, pluginId, version, String(body?.reason ?? ''));
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.audit(req, 'plugin_market:revoke_version', pluginId, { version });
+    return result;
+  }
+
+  @RequirePermission('system:read')
+  @Get('plugin-market/settlements')
+  pluginMarketSettlements() { return this.plugins.adminMarketSettlements(); }
 }

@@ -32,6 +32,8 @@ import {
   validateConfigValues,
   validateDeclarative,
   validateManifest,
+  validateScript,
+  PLUGIN_SCRIPT_TEMPLATE,
   type PluginConfigField,
   type PluginEntry,
   type PluginLifecycle,
@@ -40,12 +42,14 @@ import {
   type PluginPriceType,
   type PluginPricing,
   type PluginDeclarative,
+  type PluginScript,
   type PluginState,
   type PluginType,
   type SystemCapability,
 } from 'meta-plugin-core';
 import { decryptValue, encryptValue } from '../config-center/dynamic-config.service';
 import { checkPluginGate } from './plugin-gate';
+import { PluginP2 } from './plugin-p2';
 
 export interface PluginSlot {
   section: 'flow' | 'studio' | 'resources';
@@ -137,6 +141,8 @@ export interface PluginManifest {
   min_app_version?: string;
   /** L1 声明式声明块（自制插件，entry.kind='declarative'） */
   declarative?: PluginDeclarative;
+  /** L2 脚本声明块（entry.kind='script'；原文不进 manifest，加密存储） */
+  script?: PluginScript;
 }
 
 /** 插件来源：当前只支持 GitHub raw（复用 skill.service 的白名单 + SSRF 防护）。 */
@@ -318,6 +324,8 @@ export class PluginService implements OnModuleInit {
   private readonly recent: PluginEvent[] = [];
   private readonly maxEvents = 60;
   private warnedPlaintext = false;
+  /** P2 业务层（沙箱/市场/付费）：host 注入本服务内部能力 */
+  readonly p2 = new PluginP2(this);
 
   constructor(
     private readonly db: StorageService,
@@ -424,8 +432,14 @@ export class PluginService implements OnModuleInit {
       grant_source TEXT NOT NULL, created_at TEXT,
       PRIMARY KEY (owner_type, owner_user_id, plugin_id, grant_source)
     )`);
+    // P2 表（沙箱/市场/付费）：只加表加列，storage 迁移 plugin_center_p2_v1 为主路径
+    try { this.p2.ensureTables(); } catch (e) {
+      this.logger.warn(`plugin p2 tables deferred: ${(e as Error).message}`);
+    }
     this.loadEngineState();
     this.scan();
+    // 内置五插件种子上架免费档（§11.7，幂等）
+    this.p2.seedBuiltinMarket();
     this.logger.log(`plugin runtime ready: ${this.dir} (${this.manifests.size} plugins)`);
   }
 
@@ -508,7 +522,7 @@ export class PluginService implements OnModuleInit {
   /** 审计落库（§12.4）：只记谁/何时/哪个插件/结果，detail 由调用方保证不含凭证正文。 */
   private audit(entry: {
     plugin_id: string;
-    action: 'install' | 'authorize' | 'invoke' | 'import' | 'share' | 'config' | 'toggle' | 'delete';
+    action: string;
     actor_owner_type: PluginOwnerType;
     actor_owner_id: string;
     author_owner_type?: string;
@@ -595,23 +609,10 @@ export class PluginService implements OnModuleInit {
     } catch { return 'none'; }
   }
 
-  /** 会员门槛校验（§13 先行）：标识派生 + 等级校验 + 引导，付费开关关不真扣积分。 */
+  /** 会员门槛校验（§13）：买断优先/试用/按次/会员双通道，授权服务端记录为准 */
   memberGate(manifest: PluginManifest, ownerUserId = '', ownerType: PluginOwnerType = 'user') {
-    let hasBuyout = false;
-    try {
-      hasBuyout = !!this.db.get(
-        "SELECT 1 AS x FROM plugin_grants WHERE owner_type=? AND owner_user_id=? AND plugin_id=? AND grant_source='buyout'",
-        ownerType, ownerUserId, manifest.id,
-      );
-    } catch { /* 表未就绪按无买断 */ }
-    return evaluateMemberGate({
-      pricing: manifest.pricing,
-      current_tier: this.currentMemberTier(ownerUserId, ownerType),
-      has_buyout_grant: hasBuyout,
-      paid_enabled: runtimeConfigBool('plugin.market_paid_enabled', false),
-    });
+    return this.p2.memberGate(manifest, ownerType, ownerUserId);
   }
-
   /**
    * 本人接入状态行。无行 = 未安装（P0 收紧语义）：存量用户已在迁移
    * plugin_center_p0_v1 回填保现状，新用户须在插件中心安装启用才有行。
@@ -813,8 +814,9 @@ export class PluginService implements OnModuleInit {
 
   private async decorate(m: PluginManifest, ownerUserId = '', ownerType: 'user' | 'admin' = 'user', customRow: any = null) {
     const norm = this.normalizeManifest(m);
+    const sanitizedManifest = this.p2.sanitizeManifest(m);
     const base = {
-      ...m,
+      ...sanitizedManifest,
       manifest_version: norm.manifest_version,
       type: norm.type,
       category: norm.category,
@@ -839,6 +841,28 @@ export class PluginService implements OnModuleInit {
       source_hash: customRow ? customRow.source_hash : null,
       distribution_mark: customRow ? customRow.distribution_mark : null,
       is_custom: !!customRow,
+      grant_source: this.memberGate(m, ownerUserId, ownerType).grant_source,
+      market: (() => {
+        try {
+          const listing = this.db.get<any>(
+            'SELECT status,current_version,is_builtin FROM plugin_market_listings WHERE plugin_id=?', m.id,
+          );
+          if (!listing) return null;
+          const install = ownerUserId ? this.db.get<any>(
+            'SELECT version,status FROM plugin_market_installs WHERE owner_type=? AND owner_user_id=? AND plugin_id=?',
+            ownerType, ownerUserId, m.id,
+          ) : null;
+          return {
+            listed: listing.status === 'approved',
+            status: listing.status,
+            current_version: listing.current_version,
+            is_builtin: !!listing.is_builtin,
+            installed_version: install?.version ?? null,
+            update_available: !!install && install.status === 'installed'
+              && !!listing.current_version && install.version !== listing.current_version,
+          };
+        } catch { return null; }
+      })(),
     };
     if (this.isKnowledge(m)) {
       // 单一真相：启停/安装/连接状态/分级授权全部派生自知识连接器（knowledge_connectors），
@@ -910,9 +934,18 @@ export class PluginService implements OnModuleInit {
         // 自制 L1：配置齐 + 声明能力所需授权齐才就绪，未授权明示去授权
         const granted = this.grantedPermissions(m, storedPerms, true);
         const needPerms = new Set<string>();
-        for (const capKey of m.declarative?.system_capabilities ?? []) {
+        for (const capKey of m.declarative?.system_capabilities ?? m.script?.system_capabilities ?? []) {
           const cap = SYSTEM_CAPABILITIES.find((c) => c.key === capKey);
           if (cap?.permission_key) needPerms.add(cap.permission_key);
+        }
+        if (m.entry?.kind === 'script') {
+          if ((m.script?.network_domains ?? []).length) needPerms.add('network.fetch');
+          if ((m.script?.data_categories ?? []).length) needPerms.add('data.read');
+          if ((m.script?.file_scope_keys ?? []).length) {
+            if ((m.permissions ?? []).some((x) => x.key === 'file.read_scoped')) needPerms.add('file.read_scoped');
+            if ((m.permissions ?? []).some((x) => x.key === 'file.write_scoped')) needPerms.add('file.write_scoped');
+          }
+          if (m.script?.credits_cap_per_run != null || m.script?.credits_cap_per_day != null) needPerms.add('credits.spend');
         }
         const lacking = [...needPerms].filter((k) => !granted[k]);
         if (lacking.length) {
@@ -1031,6 +1064,13 @@ export class PluginService implements OnModuleInit {
     if (!resolved || (!resolved.custom && !this.visible(resolved.manifest, ownerType))) return null;
     const manifest = resolved.manifest;
     if (enabled) {
+      const marketBlock = this.p2.marketInvokeBlock(ownerType, ownerUserId, id, resolved.custom);
+      if (!marketBlock.ok) {
+        const plugin: any = await this.decorate(manifest, ownerUserId, ownerType, resolved.custom);
+        plugin.status_message = `未就绪 · ${marketBlock.message}`;
+        plugin.next_action = 'reconnect';
+        return plugin;
+      }
       // 会员门槛安装校验（§13.3）：未达标不启用，明示引导，不真扣积分
       const gate = this.memberGate(manifest, ownerUserId, ownerType);
       if (!gate.allowed) {
@@ -1504,7 +1544,7 @@ export class PluginService implements OnModuleInit {
 
   /** 自制模板（连接器/工具，§6.4；技能与插件分开）。 */
   templates() {
-    return PLUGIN_TEMPLATES;
+    return [...PLUGIN_TEMPLATES, PLUGIN_SCRIPT_TEMPLATE];
   }
 
   /**
@@ -1518,14 +1558,26 @@ export class PluginService implements OnModuleInit {
     const v = validateManifest(manifest);
     errors.push(...v.errors);
     if (manifest?.builtin === true) errors.push('自制插件不得声明 builtin=true（内置名保留）');
-    errors.push(...validateDeclarative(manifest as any, SYSTEM_CAPABILITIES));
+    if (manifest?.entry?.kind === 'script') {
+      errors.push(...validateScript(manifest as any, SYSTEM_CAPABILITIES));
+    } else {
+      errors.push(...validateDeclarative(manifest as any, SYSTEM_CAPABILITIES));
+      if ((input as any)?.script_source != null || (manifest as any)?.script_source != null) {
+        errors.push('声明式插件不得携带 script_source（脚本插件 entry.kind 须为 script）');
+      }
+    }
     // 作者身份查重：同 id 已被其他作者注册 -> 拒绝冒名；同名不同 id -> 警告
     if (manifest?.id) {
       try {
-        const others = this.db.all<any>(
-          'SELECT owner_type, owner_user_id, author_id, author_name FROM plugin_custom_manifests WHERE plugin_id=?',
+        const rows = this.db.all<any>(
+          'SELECT owner_type, owner_user_id, author_id, author_name, source_kind FROM plugin_custom_manifests WHERE plugin_id=?',
           manifest.id,
-        ).filter((r) => !(r.owner_type === ownerType && r.owner_user_id === ownerUserId)
+        );
+        const ownAuthorId = rows.find((r) => r.owner_type === ownerType && r.owner_user_id === ownerUserId && r.source_kind === 'custom')?.author_id;
+        const others = rows.filter((r) => !(r.owner_type === ownerType && r.owner_user_id === ownerUserId)
+          // 市场安装副本不是作者注册，不参与查重（否则作者更新自己插件会被买家副本拦）
+          && r.source_kind !== 'market'
+          && !(ownAuthorId && r.author_id === ownAuthorId)
           && !(opts.share_author_id && r.author_id === opts.share_author_id));
         if (others.length) {
           errors.push(`插件 id ${manifest.id} 已被其他作者使用（作者 ${others[0].author_id}），请换命名空间防冒名`);
@@ -1560,9 +1612,10 @@ export class PluginService implements OnModuleInit {
             pricing: normalizePricing(manifest.pricing),
             member_gate: this.memberGate(manifest, ownerUserId, ownerType),
             permissions_declared: manifest.permissions ?? [],
-            system_capabilities: (manifest.declarative?.system_capabilities ?? [])
+            system_capabilities: (manifest.declarative?.system_capabilities ?? manifest.script?.system_capabilities ?? [])
               .map((k) => SYSTEM_CAPABILITIES.find((c) => c.key === k) ?? { key: k }),
-            network_domains: manifest.declarative?.network_domains ?? [],
+            network_domains: manifest.declarative?.network_domains ?? manifest.script?.network_domains ?? [],
+            entry_kind: manifest.entry?.kind ?? null,
             config_basic: schema.filter((f) => (f.group ?? 'basic') === 'basic'),
             config_advanced: schema.filter((f) => f.group === 'advanced'),
             review_status: 'unreviewed',
@@ -1579,9 +1632,28 @@ export class PluginService implements OnModuleInit {
    * 落 plugin_custom_manifests + 安装记录（默认未启用、权限默认全关逐项授权）。
    */
   async importCustomManifest(input: any, ownerUserId: string, ownerType: PluginOwnerType = 'user') {
-    const manifest = (input?.manifest ?? input ?? {}) as PluginManifest;
-    const check = this.validateCustomManifest(manifest, ownerUserId, ownerType);
+    const rawManifest = (input?.manifest ?? input ?? {}) as PluginManifest;
+    const manifest = this.p2.sanitizeManifest(rawManifest) as PluginManifest;
+    const check = this.validateCustomManifest(rawManifest, ownerUserId, ownerType);
     if (!check.ok) return { ok: false as const, errors: check.errors, warnings: check.warnings, plugin: null };
+    // L2 脚本原文：独立字段提交、加密存储只在沙箱解密，不进 manifest/日志/前端
+    const scriptSource = typeof input?.script_source === 'string' ? input.script_source : '';
+    if (manifest.entry?.kind === 'script') {
+      this.p2.ensureTables();
+      const existingScript = this.db.get<any>(
+        'SELECT source_hash FROM plugin_scripts WHERE owner_type=? AND owner_user_id=? AND plugin_id=?',
+        ownerType, ownerUserId, manifest.id,
+      );
+      if (!scriptSource && !existingScript) {
+        return { ok: false as const, errors: ['脚本插件必须提供 script_source（脚本原文，服务端加密存储）'], warnings: check.warnings, plugin: null };
+      }
+      if (scriptSource && !process.env.CONFIG_MASTER_KEY) {
+        return { ok: false as const, errors: ['主密钥 CONFIG_MASTER_KEY 未配置，脚本不能加密存储，已明示拒绝导入'], warnings: check.warnings, plugin: null };
+      }
+      if (scriptSource && Buffer.byteLength(scriptSource) > 256 * 1024) {
+        return { ok: false as const, errors: ['脚本原文超过 256KB 上限'], warnings: check.warnings, plugin: null };
+      }
+    }
     const identity = check.author_identity;
     const hash = this.manifestHash(manifest);
     const existing = this.customRow(manifest.id, ownerUserId, ownerType);
@@ -1597,6 +1669,17 @@ export class PluginService implements OnModuleInit {
       identity.author_id, identity.display_name, 'self', hash, 'unreviewed', mark,
       existing?.created_at ?? ts, ts,
     );
+    if (manifest.entry?.kind === 'script' && scriptSource) {
+      this.db.run(
+        `INSERT INTO plugin_scripts(owner_type,owner_user_id,plugin_id,version,source_encrypted,source_hash,updated_at)
+         VALUES(?,?,?,?,?,?,?)
+         ON CONFLICT(owner_type,owner_user_id,plugin_id) DO UPDATE SET
+           version=excluded.version, source_encrypted=excluded.source_encrypted,
+           source_hash=excluded.source_hash, updated_at=excluded.updated_at`,
+        ownerType, ownerUserId, manifest.id, manifest.version,
+        encryptValue(scriptSource), sha256(scriptSource), ts,
+      );
+    }
     if (!this.row(manifest.id, ownerUserId, ownerType)) {
       this.upsertUserState(ownerUserId, manifest.id, { enabled: false, permissions: {} }, ownerType);
     }
@@ -1619,6 +1702,10 @@ export class PluginService implements OnModuleInit {
     if (!row) return { ok: false as const, message: '自制插件不存在或不属于你' };
     this.db.run('DELETE FROM plugin_custom_manifests WHERE owner_type=? AND owner_user_id=? AND plugin_id=?', ownerType, ownerUserId, id);
     this.db.run('DELETE FROM plugin_user_state WHERE owner_type=? AND owner_user_id=? AND plugin_id=?', ownerType, ownerUserId, id);
+    try {
+      this.db.run('DELETE FROM plugin_scripts WHERE owner_type=? AND owner_user_id=? AND plugin_id=?', ownerType, ownerUserId, id);
+      this.db.run('DELETE FROM plugin_data WHERE owner_type=? AND owner_user_id=? AND plugin_id=?', ownerType, ownerUserId, id);
+    } catch { /* P2 表未就绪 */ }
     this.audit({
       plugin_id: id, action: 'delete', actor_owner_type: ownerType, actor_owner_id: ownerUserId,
       author_owner_type: ownerType, author_owner_id: ownerUserId, detail: {},
@@ -1650,6 +1737,12 @@ export class PluginService implements OnModuleInit {
     const row = this.customRow(id, ownerUserId, ownerType);
     if (!row) return { ok: false as const, message: '只有本人自制插件可以生成分享' };
     const manifest = this.parse(row.manifest_json) as PluginManifest;
+    if (manifest.entry?.kind === 'script') {
+      return { ok: false as const, message: '脚本插件不能生成分享包（原文不下发，保护作者知识产权）；请走插件市场上架分发' };
+    }
+    if (row.source_kind === 'market') {
+      return { ok: false as const, message: '市场安装的插件不能转分享（作者权利归原作者）' };
+    }
     const hash = this.manifestHash(manifest);
     const shareCode = `share_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
     const mark = `wm_${sha256(`${shareCode}:${hash}`).slice(0, 24)}`;
@@ -1770,59 +1863,110 @@ export class PluginService implements OnModuleInit {
   }
 
   /**
-   * 声明式调用（服务端强制）：已安装+已启用+会员门槛+能力已声明+权限已授权
-   * 五关全过才执行；connector 走域名白名单 https 公网请求（DNS 解析再查私网，
-   * 防 rebinding），凭证宿主解密注入不进日志；未接通能力明示不假成功。
+   * 插件调用（服务端强制，P1 声明式 + P2 脚本沙箱统一入口）：
+   * 已安装+已启用+会员/授权门槛+市场吊销下架+能力已声明+权限已授权
+   * 全过才执行；按次插件成功才扣分、失败不扣；使用记录供会员池/
+   * 退款判定/异常共享检测。未接通能力明示不假成功。
+   * capability 可为声明的系统能力，或脚本插件的 'script.run'。
    */
   async invoke(id: string, capability: string, params: any, ownerUserId: string, ownerType: PluginOwnerType = 'user'): Promise<any> {
-    const fail = (code: string, message: string) => {
+    const resolved = this.resolveManifest(id, ownerUserId, ownerType);
+    const listing = (() => {
+      try { return this.db.get<any>('SELECT author_owner_type,author_owner_id FROM plugin_market_listings WHERE plugin_id=?', id); }
+      catch { return null; }
+    })();
+    const authorType = listing?.author_owner_id ? listing.author_owner_type : (resolved?.custom?.owner_type ?? '');
+    const authorId = listing?.author_owner_id ? listing.author_owner_id : (resolved?.custom?.owner_user_id ?? '');
+    const fail = (code: string, message: string, grantSource = '') => {
+      this.p2.recordUsage(ownerType, ownerUserId, id, grantSource, false, authorType, authorId);
       this.audit({
         plugin_id: id, action: 'invoke', ok: false, capability,
-        actor_owner_type: ownerType, actor_owner_id: ownerUserId, detail: { code },
+        actor_owner_type: ownerType, actor_owner_id: ownerUserId,
+        author_owner_type: authorType, author_owner_id: authorId, detail: { code },
       });
       return { ok: false as const, code, message };
     };
-    const resolved = this.resolveManifest(id, ownerUserId, ownerType);
     if (!resolved) return fail('not_found', '插件不存在或不属于你');
     const manifest = resolved.manifest;
-    if (!resolved.custom || manifest.entry?.kind !== 'declarative') {
-      return fail('not_declarative', '该插件不是自制声明式插件，不能走声明式调用');
+    const kind = manifest.entry?.kind;
+    if (!resolved.custom || (kind !== 'declarative' && kind !== 'script')) {
+      return fail('not_invocable', '该插件不是自制声明式/脚本插件，不能走插件调用');
     }
+    // 市场吊销/下架优先于启停提示：吊销会强制停用，用户应先看到吊销原因
+    const marketBlock = this.p2.marketInvokeBlock(ownerType, ownerUserId, id, resolved.custom);
+    if (!marketBlock.ok) return fail(marketBlock.code, marketBlock.message);
     const gate = this.isEnabledFor(id, ownerUserId, ownerType);
     if (!gate.ok) return fail(gate.state, gate.message);
     const member = this.memberGate(manifest, ownerUserId, ownerType);
     if (!member.allowed) return fail('member_required', member.guidance.message);
-    const declared = manifest.declarative?.system_capabilities ?? [];
-    if (!declared.includes(capability)) {
-      return fail('capability_not_declared', `插件未声明能力 ${capability}，已拒绝`);
+    const abnormal = this.p2.abnormalSharingCheck(ownerType, ownerUserId, id);
+    if (!abnormal.ok) return fail('rate_limited', abnormal.message, member.grant_source);
+    const perUseCheck = this.p2.perUsePrecheck(manifest, ownerType, ownerUserId, member.grant_source);
+    if (!perUseCheck.ok) return fail('per_use_blocked', perUseCheck.message, member.grant_source);
+
+    const declared = kind === 'script'
+      ? (manifest.script?.system_capabilities ?? [])
+      : (manifest.declarative?.system_capabilities ?? []);
+    const effectiveCapability = capability || (kind === 'script' ? 'script.run' : '');
+    if (kind === 'script' && effectiveCapability !== 'script.run' && !declared.includes(effectiveCapability)) {
+      return fail('capability_not_declared', `插件未声明能力 ${effectiveCapability}，已拒绝`, member.grant_source);
     }
-    const cap = SYSTEM_CAPABILITIES.find((c) => c.key === capability);
-    if (!cap) return fail('capability_unknown', `系统能力 ${capability} 不在开放清单内`);
-    const storedPerms = this.parse(this.row(id, ownerUserId, ownerType)?.permissions_json);
-    const granted = this.grantedPermissions(manifest, storedPerms, true);
-    if (cap.permission_key && !granted[cap.permission_key]) {
-      return fail('permission_denied', `能力 ${capability} 需要授权 ${cap.permission_key}，请先在插件详情逐项开启`);
+    if (kind === 'declarative' && !declared.includes(effectiveCapability)) {
+      return fail('capability_not_declared', `插件未声明能力 ${effectiveCapability}，已拒绝`, member.grant_source);
     }
-    if (!cap.executable) {
-      return fail('capability_not_connected', `能力「${cap.label}」尚未接通执行，已明示不假成功`);
+    if (effectiveCapability !== 'script.run') {
+      const cap = SYSTEM_CAPABILITIES.find((c) => c.key === effectiveCapability);
+      if (!cap) return fail('capability_unknown', `系统能力 ${effectiveCapability} 不在开放清单内`, member.grant_source);
+      const storedPerms = this.parse(this.row(id, ownerUserId, ownerType)?.permissions_json);
+      const granted = this.grantedPermissions(manifest, storedPerms, true);
+      if (cap.permission_key && !granted[cap.permission_key]) {
+        return fail('permission_denied', `能力 ${effectiveCapability} 需要授权 ${cap.permission_key}，请先在插件详情逐项开启`, member.grant_source);
+      }
+      if (kind === 'declarative' && !cap.executable) {
+        return fail('capability_not_connected', `能力「${cap.label}」尚未接通执行，已明示不假成功`, member.grant_source);
+      }
     }
 
     try {
-      let data: any;
-      if (capability === 'knowledge.read' && manifest.declarative?.connector) {
-        data = await this.invokeConnector(manifest, params ?? {}, ownerUserId, ownerType);
+      let result: any;
+      if (kind === 'script') {
+        result = await this.p2.invokeScript(manifest, resolved.custom, effectiveCapability, params ?? {}, ownerType, ownerUserId);
+        if (!result.ok) {
+          // invokeScript 已记 usage/audit，避免重复记失败
+          return result;
+        }
+      } else if (effectiveCapability === 'knowledge.read' && manifest.declarative?.connector) {
+        const data = await this.invokeConnector(manifest, params ?? {}, ownerUserId, ownerType);
+        result = { ok: true as const, capability: effectiveCapability, data };
       } else {
-        return fail('capability_not_connected', `能力「${cap.label}」在此插件形态下尚未接通`);
+        const cap = SYSTEM_CAPABILITIES.find((c) => c.key === effectiveCapability);
+        return fail('capability_not_connected', `能力「${cap?.label ?? effectiveCapability}」在此插件形态下尚未接通`, member.grant_source);
       }
+      // 按次扣分：成功才扣，幂等键防重放
+      const charge = await this.p2.chargePerUseAfterSuccess(
+        manifest, ownerType, ownerUserId, member.grant_source,
+        String(params?.idempotency_key ?? ''),
+      );
+      this.p2.recordUsage(ownerType, ownerUserId, id, member.grant_source, true, authorType, authorId);
       this.audit({
-        plugin_id: id, action: 'invoke', ok: true, capability,
+        plugin_id: id, action: 'invoke', ok: true, capability: effectiveCapability,
         actor_owner_type: ownerType, actor_owner_id: ownerUserId,
-        author_owner_type: resolved.custom.owner_type, author_owner_id: resolved.custom.owner_user_id,
-        detail: { host: manifest.declarative?.connector ? new URL(manifest.declarative.connector.base_url).hostname : '' },
+        author_owner_type: authorType, author_owner_id: authorId,
+        detail: {
+          grant_source: member.grant_source,
+          per_use_charged: charge.charged,
+          script_credits_charged: result.credits_charged ?? 0,
+          host: manifest.declarative?.connector ? new URL(manifest.declarative.connector.base_url).hostname : '',
+        },
       });
-      return { ok: true as const, capability, data };
+      return {
+        ...result,
+        grant_source: member.grant_source,
+        per_use_charged: charge.charged,
+        credits_charged: (result.credits_charged ?? 0) + charge.charged,
+      };
     } catch (e) {
-      return fail('invoke_failed', (e as Error).message);
+      return fail('invoke_failed', (e as Error).message, member.grant_source);
     }
   }
 
@@ -1910,6 +2054,70 @@ export class PluginService implements OnModuleInit {
       role: r.author_owner_id === ownerUserId && r.author_owner_type === ownerType ? 'author' : 'recipient',
     }));
   }
+
+  // ───────────────────────── P2 市场/付费委托 ─────────────────────────
+
+  marketConfig() { return this.p2.marketConfig(); }
+  submitToMarket(ownerType: PluginOwnerType, ownerId: string, pluginId: string, body: any = {}) {
+    return this.p2.submitToMarket(ownerType, ownerId, pluginId, body);
+  }
+  myMarketSubmissions(ownerType: PluginOwnerType, ownerId: string) { return this.p2.mySubmissions(ownerType, ownerId); }
+  marketList(ownerType: PluginOwnerType, ownerId: string, query: any = {}) { return this.p2.marketList(ownerType, ownerId, query); }
+  marketDetail(ownerType: PluginOwnerType, ownerId: string, pluginId: string) { return this.p2.marketDetail(ownerType, ownerId, pluginId); }
+  installFromMarket(ownerType: PluginOwnerType, ownerId: string, pluginId: string, body: any = {}) {
+    return this.p2.installFromMarket(ownerType, ownerId, pluginId, body);
+  }
+  uninstallFromMarket(ownerType: PluginOwnerType, ownerId: string, pluginId: string) {
+    return this.p2.uninstallFromMarket(ownerType, ownerId, pluginId);
+  }
+  ownedLibrary(ownerType: PluginOwnerType, ownerId: string) { return this.p2.ownedLibrary(ownerType, ownerId); }
+  rateMarketPlugin(ownerType: PluginOwnerType, ownerId: string, pluginId: string, rating: any, comment = '') {
+    return this.p2.rate(ownerType, ownerId, pluginId, rating, comment);
+  }
+  reportMarketPlugin(ownerType: PluginOwnerType, ownerId: string, pluginId: string, body: any = {}) {
+    return this.p2.report(ownerType, ownerId, pluginId, body);
+  }
+  appealMarketReport(ownerType: PluginOwnerType, ownerId: string, reportId: string, body: any = {}) {
+    return this.p2.appealReport(ownerType, ownerId, reportId, body);
+  }
+  marketQuote(ownerType: PluginOwnerType, ownerId: string, items: any[]) { return this.p2.quote(ownerType, ownerId, items); }
+  marketCheckout(ownerType: PluginOwnerType, ownerId: string, body: any = {}) { return this.p2.checkout(ownerType, ownerId, body); }
+  myPluginOrders(ownerType: PluginOwnerType, ownerId: string) { return this.p2.myOrders(ownerType, ownerId); }
+  refundPluginOrder(ownerType: PluginOwnerType, ownerId: string, orderId: string, reason = '') {
+    return this.p2.refund(ownerType, ownerId, orderId, reason);
+  }
+  startPluginTrial(ownerType: PluginOwnerType, ownerId: string, pluginId: string) {
+    return this.p2.startTrial(ownerType, ownerId, pluginId);
+  }
+  authorAccount(ownerType: PluginOwnerType, ownerId: string) { return this.p2.authorAccountView(ownerType, ownerId); }
+  // 管理端市场运营（审核/下架/吊销/投诉结论/结算/会员池）
+  marketReviewQueue() { return this.p2.reviewQueue(); }
+  reviewMarketVersion(adminId: string, versionId: string, decision: string, note = '') {
+    return this.p2.reviewVersion(adminId, versionId, decision, note);
+  }
+  revokeMarketVersion(adminId: string, pluginId: string, version: string, reason = '') {
+    return this.p2.revokeVersion(adminId, pluginId, version, reason);
+  }
+  setMarketListingStatus(adminId: string, pluginId: string, status: string, reason = '') {
+    return this.p2.setListingStatus(adminId, pluginId, status, reason);
+  }
+  marketReports(status = '') { return this.p2.listReports(status); }
+  decideMarketReport(adminId: string, reportId: string, decision: string, note = '') {
+    return this.p2.decideReport(adminId, reportId, decision, note);
+  }
+  settlePluginAuthors(adminId: string, month?: string) { return this.p2.settleAuthors(adminId, month); }
+  runPluginMemberPool(adminId: string, month?: string, poolPoints?: number) {
+    return this.p2.runMemberPool(adminId, month, poolPoints);
+  }
+  marketMyReports(ownerType: PluginOwnerType, ownerId: string) { return this.p2.myReports(ownerType, ownerId); }
+  authorComplaints(ownerType: PluginOwnerType, ownerId: string) { return this.p2.authorComplaints(ownerType, ownerId); }
+  authorMine(ownerType: PluginOwnerType, ownerId: string) { return this.p2.authorMine(ownerType, ownerId); }
+  authorEarnings(ownerType: PluginOwnerType, ownerId: string) { return this.p2.authorEarnings(ownerType, ownerId); }
+  debugScript(ownerType: PluginOwnerType, ownerId: string, pluginId: string, input: any) {
+    return this.p2.debugScript(ownerType, ownerId, pluginId, input);
+  }
+  adminMarketProducts() { return this.p2.adminProducts(); }
+  adminMarketSettlements() { return this.p2.adminSettlements(); }
 
   // ───────────────────────── P0 真市场 ─────────────────────────
 

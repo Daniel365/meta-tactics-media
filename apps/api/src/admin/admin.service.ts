@@ -157,6 +157,8 @@ const SEED_MENUS = [
   { id: 'menu_plugin_center_entry', parent_id: null, type: 'menu', name: '我的插件', path: '/plugin-center', permission: 'my-plugins:read', sort_order: 29, visible: 1 },
   // 我的模型：管理员自己的 BYOK + 本地桥接组 + 平台供给只读
   { id: 'menu_my_models', parent_id: null, type: 'menu', name: '我的模型', path: '/my-models', permission: 'my-plugins:read', sort_order: 30, visible: 1 },
+  // 插件市场运营（P2）：审核/举报侵权/吊销下架/抽成结算，接口守卫 system:read/write，与「我的插件」分离
+  { id: 'menu_plugin_market', parent_id: null, type: 'menu', name: '插件市场运营', path: '/plugin-market', permission: 'system:read', sort_order: 31, visible: 1 },
   // ---- 旧目录（保留兼容，visible=0） ----
   { id: 'dir_system', parent_id: null, type: 'directory', name: '系统管理', path: null, permission: null, sort_order: 110, visible: 0 },
   { id: 'dir_orders', parent_id: null, type: 'directory', name: '订单管理', path: null, permission: null, sort_order: 120, visible: 0 },
