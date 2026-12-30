@@ -298,6 +298,110 @@ export class AdminOpsController {
     return { events: this.plugins.events(id, this.admin(req).id, 'admin') };
   }
 
+  /* ---- P1 自制 L1 / 分享 / 审计 / 会员（管理员独立中心同构，owner=管理员本人） ---- */
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/system-capabilities')
+  mySystemCapabilities() {
+    return { capabilities: this.plugins.systemCapabilities() };
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/templates')
+  myTemplates() {
+    return { templates: this.plugins.templates() };
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/audit-logs')
+  myAuditLogs(@Req() req: any, @Query('view') view?: string, @Query('plugin_id') pluginId?: string, @Query('limit') limit?: string) {
+    return { logs: this.plugins.auditLogs(this.admin(req).id, 'admin', view === 'author' ? 'author' : 'user', pluginId ?? '', Number(limit ?? 100)) };
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/distribution-marks')
+  myDistributionMarks(@Req() req: any, @Query('mark') mark?: string) {
+    return { marks: this.plugins.distributionMarks(this.admin(req).id, 'admin', mark ?? '') };
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Post('plugin-center/validate')
+  validateMyCustom(@Req() req: any, @Body() body: any) {
+    return this.plugins.validateCustomManifest(body, this.admin(req).id, 'admin');
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Post('plugin-center/preview')
+  previewMyCustom(@Req() req: any, @Body() body: any) {
+    return this.plugins.previewCustomManifest(body, this.admin(req).id, 'admin');
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/import')
+  async importMyCustom(@Req() req: any, @Body() body: any) {
+    const result = await this.plugins.importCustomManifest(body, this.admin(req).id, 'admin');
+    if (!result.ok) throw new BadRequestException(result.errors.join('；'));
+    this.auditPlugin(req, 'plugin_center:custom_import', result.plugin?.id ?? '', {});
+    return result;
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/shares/:code')
+  previewMyShare(@Req() req: any, @Param('code') code: string) {
+    const result = this.plugins.previewShare(code, this.admin(req).id, 'admin');
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/shares/import')
+  async importMyShare(@Req() req: any, @Body() body: any) {
+    const result = await this.plugins.importShare(body, this.admin(req).id, 'admin');
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.auditPlugin(req, 'plugin_center:share_import', result.plugin?.id ?? '', {});
+    return result;
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Delete('plugin-center/custom/:id')
+  async deleteMyCustom(@Req() req: any, @Param('id') id: string) {
+    const result = await this.plugins.deleteCustomManifest(id, this.admin(req).id, 'admin');
+    if (!result.ok) throw new NotFoundException(result.message);
+    this.auditPlugin(req, 'plugin_center:custom_delete', id, {});
+    return result;
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/plugins/:id')
+  async myPluginDetail(@Req() req: any, @Param('id') id: string) {
+    const plugin = await this.myPluginOr404(req, id);
+    return { plugin };
+  }
+
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/plugins/:id/member-gate')
+  async myMemberGate(@Req() req: any, @Param('id') id: string) {
+    const plugin: any = await this.myPluginOr404(req, id);
+    return { member_gate: plugin.member_gate, price_types: plugin.price_types, pricing: plugin.pricing };
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/plugins/:id/share')
+  createMyShare(@Req() req: any, @Param('id') id: string) {
+    const result = this.plugins.createShare(id, this.admin(req).id, 'admin');
+    if (!result.ok) throw new BadRequestException(result.message);
+    this.auditPlugin(req, 'plugin_center:share_create', id, {});
+    return result;
+  }
+
+  @RequirePermission('my-plugins:write')
+  @Post('plugin-center/plugins/:id/invoke')
+  async invokeMyPlugin(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const result = await this.plugins.invoke(id, String(body?.capability ?? ''), body?.params ?? {}, this.admin(req).id, 'admin');
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
   @RequirePermission('my-plugins:read')
   @Get('plugin-center/plugins/:id/engines')
   async myEngines(@Req() req: any, @Param('id') id: string, @Query('refresh') refresh?: string) {

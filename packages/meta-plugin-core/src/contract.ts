@@ -60,6 +60,14 @@ export interface PluginConfigField {
   options_from?: string;
   min?: number;
   max?: number;
+  /** number 字段是否必须为整数 */
+  integer?: boolean;
+  /** text/secret 校验正则（服务端强制，长度受限防滥用） */
+  pattern?: string;
+  min_length?: number;
+  max_length?: number;
+  /** url 字段是否允许内网地址（仅内置本地类插件；自制插件恒拒绝内网） */
+  allow_private_url?: boolean;
   /** 联动显隐：{ key, equals } 宿主统一实现 */
   visible_when?: { key: string; equals: string | number | boolean };
 }
@@ -143,6 +151,8 @@ export interface PluginManifestV1 {
   homepage?: string;
   license?: string;
   min_app_version?: string;
+  /** L1 声明式声明块（entry.kind='declarative' 时必填，见 declarative.ts） */
+  declarative?: import('./declarative').PluginDeclarative;
   /** 知识连接器插件对应的连接器 provider（宿主扩展字段，单一真相在连接器） */
   knowledge_provider?: string;
   /** admin=管理端运维插件，不进用户插件中心（宿主扩展字段） */

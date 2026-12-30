@@ -6,6 +6,7 @@
       description="列表只看状态和下一步，配置只在插件详情里改。一个插件、一处配置、一个状态。"
     >
       <template #actions>
+        <Button size="sm" variant="primary" @click="createOpen = true">自制插件</Button>
         <Button size="sm" :disabled="center.loading.value" @click="host.refreshAll">重新检测</Button>
       </template>
     </PageHeader>
@@ -31,38 +32,19 @@
         插件目录读取异常：{{ center.marketError.value }}（已接入插件仍正常显示）
       </div>
 
-      <div class="mb-3 grid gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="relative min-w-[200px] flex-1 sm:max-w-xs">
-            <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <input
-              v-model="query"
-              type="search"
-              placeholder="搜索插件名称、提供方、用途…"
-              class="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2.5 text-[12.5px] outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-primary/40"
-            />
-          </div>
-          <div class="flex flex-wrap items-center gap-1" aria-label="分类筛选">
-            <button v-for="c in categories" :key="c.key" type="button" :class="chipClass(category === c.key)" @click="category = c.key">
-              {{ c.label }} {{ c.count }}
-            </button>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-          <div class="flex flex-wrap items-center gap-1" aria-label="状态筛选">
-            <span class="text-[11px] text-muted-foreground">状态</span>
-            <button v-for="f in stateFilters" :key="f.key" type="button" :class="chipClass(stateFilter === f.key)" @click="stateFilter = f.key">
-              {{ f.label }} {{ f.count }}
-            </button>
-          </div>
-          <div class="flex flex-wrap items-center gap-1" aria-label="价格类型筛选">
-            <span class="text-[11px] text-muted-foreground">价格</span>
-            <button v-for="f in priceFilters" :key="f.key" type="button" :class="chipClass(priceFilter === f.key)" @click="priceFilter = f.key">
-              {{ f.label }} {{ f.count }}
-            </button>
-          </div>
-        </div>
-      </div>
+      <PluginFilterBar
+        class="mb-3"
+        v-model:query="query"
+        v-model:category="category"
+        v-model:state="stateFilter"
+        v-model:price="priceFilter"
+        :categories="categories"
+        :states="stateFilters"
+        :prices="priceFilters"
+        :total="rows.length"
+        :shown="filteredRows.length"
+        @clear="clearFilters"
+      />
 
       <div v-if="!filteredRows.length" class="py-10 text-center text-[13px] text-muted-foreground">
         {{ rows.length ? '没有符合条件的插件，换个筛选试试。' : '暂无插件。' }}
@@ -90,6 +72,7 @@
                   <span class="truncate text-[13px] font-medium leading-tight">{{ row.name }}</span>
                   <PluginStatusBadge :state="row.state" />
                   <PluginPriceBadges :price-types="row.priceTypes" :pricing="row.pricing" />
+                  <span v-if="!row.reviewed && !row.builtin" class="rounded-md border border-amber-500/40 bg-amber-400/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">未经审核</span>
                 </span>
                 <span class="truncate text-[11px] leading-tight text-muted-foreground">
                   {{ row.statusMessage || row.description }}
@@ -102,9 +85,9 @@
               size="sm"
               variant="primary"
               class="shrink-0"
-              @click="navigateTo(`/plugins/${encodeURIComponent(row.id)}`)"
+              @click="onInstall(row)"
             >
-              <Download class="size-3.5" />安装
+              <Download class="size-3.5" />{{ installLabel(row) }}
             </Button>
             <Button
               v-else-if="row.state === 'not_ready'"
@@ -157,6 +140,9 @@
       </template>
     </Panel>
 
+    <PluginAuditPanel />
+    <PluginCreateDialog v-model="createOpen" @created="onCreated" />
+    <PluginMemberGateDialog v-model="gateOpen" :view="gateView" :ctx="pricingCtx" @done="host.refreshAll" />
     <PublishExtensionGuideDialog v-model="host.guideOpen.value" />
   </div>
 </template>
@@ -167,11 +153,13 @@
  * 行只露状态徽标 + 价格标识 + 主操作，默认收起、不内嵌配置，第一屏 ≤6 行；
  * 分支按 manifest type/runtime 派生（usePluginHost），不按插件 id 硬编码。
  */
-import { BookOpen, Download, FileText, NotebookText, PlugZap, Puzzle, Radio, Search, Send } from 'lucide-vue-next';
+import { BookOpen, Download, FileText, NotebookText, PlugZap, Puzzle, Radio, Send } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import type { PluginPriceType, PluginState } from '~/types/plugin';
 import { PLUGIN_STATE_LABEL } from '~/types/plugin';
 import type { PluginView } from '~/composables/usePluginHost';
+import { needsMemberGate } from '~/components/plugin-core/model';
+import type { PluginPricingContext } from '~/types/plugin';
 
 definePageMeta({ title: '插件中心' });
 
@@ -182,6 +170,10 @@ const query = ref('');
 const category = ref<string>(typeof route.query.category === 'string' ? route.query.category : 'all');
 const stateFilter = ref<'all' | PluginState>('all');
 const priceFilter = ref<'all' | PluginPriceType>('all');
+const createOpen = ref(false);
+const gateOpen = ref(false);
+const gateView = ref<PluginView | null>(null);
+const pricingCtx = ref<PluginPricingContext | null>(null);
 
 const rows = host.rows;
 const readyCount = computed(() => rows.value.filter((r) => r.state === 'ready').length);
@@ -225,14 +217,6 @@ const filteredRows = computed(() => {
   });
 });
 
-const chipClass = (active: boolean) =>
-  cn(
-    'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
-    active
-      ? 'border-primary/40 bg-primary/10 font-medium text-primary'
-      : 'border-border text-muted-foreground hover:bg-secondary hover:text-foreground',
-  );
-
 const iconMap: Record<string, any> = {
   'book-open': BookOpen,
   notebook: NotebookText,
@@ -247,7 +231,6 @@ const typeIcon: Record<string, any> = {
   connector: BookOpen,
   extension_guide: Send,
   local_bridge: Radio,
-  skill: Puzzle,
   tool: PlugZap,
 };
 const rowIcon = (row: PluginView) =>
@@ -263,5 +246,30 @@ const onNextAction = (row: PluginView) => {
   return navigateTo(`/plugins/${encodeURIComponent(row.id)}`);
 };
 
-onMounted(() => void host.refreshAll());
+const clearFilters = () => { query.value = ''; category.value = 'all'; stateFilter.value = 'all'; priceFilter.value = 'all'; };
+const installLabel = (row: PluginView) =>
+  row.priceTypes.includes('member') ? '会员免费装' : row.priceTypes.includes('points') ? '积分获得' : '安装';
+const onInstall = async (row: PluginView) => {
+  pricingCtx.value = row.memberGate
+    ? { paid_enabled: !!row.memberGate.paid_enabled, member_tier: row.memberGate.current_tier, member_active: row.memberGate.current_tier !== 'none', member_gate: row.memberGate }
+    : await center.loadPricingContext(row.id);
+  if (row.memberGate ? !row.memberGate.allowed : needsMemberGate(row, pricingCtx.value)) {
+    gateView.value = row;
+    gateOpen.value = true;
+    return;
+  }
+  navigateTo(`/plugins/${encodeURIComponent(row.id)}`);
+};
+const onCreated = (id: string) => {
+  createOpen.value = false;
+  void host.refreshAll().then(() => navigateTo(`/plugins/${encodeURIComponent(id)}`));
+};
+onMounted(async () => {
+  await host.refreshAll();
+  const shareCode = typeof route.query.share_code === 'string' ? route.query.share_code : '';
+  if (shareCode) {
+    const r = await center.importShare(shareCode);
+    if (r.ok && r.plugin) navigateTo(`/plugins/${encodeURIComponent(r.plugin.id)}`);
+  }
+});
 </script>

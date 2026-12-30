@@ -24,6 +24,13 @@
         />
       </div>
     </details>
+    <p v-if="basicOverflow" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-400">
+      常用配置超过 5 项，超出的已收进高级折叠；作者应把低频字段挪到 advanced（规范 basic≤5）。
+    </p>
+    <div v-if="serverErrors?.length" class="grid gap-1 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12px] text-destructive" data-server-errors>
+      <p v-for="(e, i) in serverErrors" :key="i">{{ e.message }}</p>
+      <p class="text-destructive/80">服务端校验未通过，输入已保留，改完再保存。</p>
+    </div>
     <p v-if="!schema.length" class="text-[12.5px] text-muted-foreground">这个插件没有需要填的配置。</p>
     <div v-if="schema.length" class="flex flex-wrap items-center gap-2">
       <span v-if="dirty" class="inline-flex items-center gap-1 text-[12px] font-medium text-amber-700 dark:text-amber-400" data-unsaved>
@@ -55,8 +62,9 @@ const props = withDefaults(
     modelValue: Record<string, any>;
     disabled?: boolean;
     saving?: boolean;
+    serverErrors?: Array<{ key: string; message: string }>;
   }>(),
-  { disabled: false, saving: false },
+  { disabled: false, saving: false, serverErrors: () => [] },
 );
 const emit = defineEmits<{
   'update:modelValue': [Record<string, any>];
@@ -68,6 +76,8 @@ const visible = (s: PluginSetting, draft: Record<string, any>) => {
   const vw = s.visible_when;
   if (!vw) return true;
   if (typeof vw === 'string') return !!draft[vw];
+  if (Array.isArray((vw as any).in)) return (vw as any).in.includes(draft[vw.key]);
+  if ((vw as any).truthy !== undefined) return !!draft[vw.key] === !!(vw as any).truthy;
   return draft[vw.key] === vw.equals;
 };
 
@@ -91,6 +101,7 @@ const advancedFields = computed(() => {
   return [...basic.slice(5), ...fields.value.filter((s) => s.group === 'advanced')];
 });
 
+const basicOverflow = computed(() => fields.value.filter((x) => x.group !== 'advanced').length > 5);
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(props.modelValue));
 watch(dirty, (v) => emit('dirty', v), { immediate: true });
 
@@ -102,6 +113,9 @@ const onDraft = (v: Record<string, any>) => {
   draft.value = { ...draft.value, ...v };
   emit('update:modelValue', { ...draft.value });
 };
+const onBeforeUnload = (e: BeforeUnloadEvent) => { if (dirty.value) e.preventDefault(); };
+onMounted(() => window.addEventListener('beforeunload', onBeforeUnload));
+onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload));
 const discard = () => {
   draft.value = { ...props.modelValue };
   emit('update:modelValue', { ...draft.value });

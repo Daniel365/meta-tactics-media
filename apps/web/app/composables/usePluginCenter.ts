@@ -11,7 +11,12 @@
 import { loadPluginSlots, usePluginSlots } from '~/composables/usePlugins';
 import { notify } from '~/composables/useSession';
 import type {
+  PluginAuditItem,
+  PluginAuthorStats,
   PluginBridgeProbe,
+  PluginCapabilityDecl,
+  PluginManifestDraft,
+  PluginPricingContext,
   PluginEvent,
   PluginItem,
   PluginMarketItem,
@@ -71,7 +76,7 @@ export const usePluginCenter = () => {
     loading.value = true;
     error.value = '';
     try {
-      const data = await api.get<{ plugins: PluginItem[] }>('/plugins');
+      const data = await api.get<{ plugins: PluginItem[] }>('/plugins?include_skills=0'); // 技能与插件分开：插件中心只管插件
       plugins.value = data?.plugins ?? [];
       loaded.value = true;
     } catch (e: any) {
@@ -264,6 +269,126 @@ export const usePluginCenter = () => {
     }
   };
 
+  /* ── P1 契约（与后端 plugin.controller 对齐，全下划线）──
+   * GET  /plugins?include_skills=0        插件中心只管插件，技能分开
+   * GET  /plugins/system-capabilities     -> { capabilities }
+   * POST /plugins/validate { manifest }   -> { ok, errors:string[], warnings }
+   * POST /plugins/import   { manifest }   -> { ok, plugin }
+   * POST /plugins/:id/share               -> { share:{ share_code, review_status } }
+   * POST /plugins/shares/import { share_code }
+   * GET  /plugins/:id/member-gate         -> { member_gate, price_types, pricing }
+   * GET  /plugins/audit-logs?view=user|author&plugin_id=  -> { logs }
+   * 购买/试用无端点（付费开关关）：明示不假装可买
+   */
+  const p1Fail = (e: any, fallback: string) => {
+    const msg = e?.data?.message ?? e?.message ?? fallback;
+    const notReady = e?.status === 404 || e?.statusCode === 404;
+    return { ok: false as const, message: notReady ? `${fallback}：接口尚未就绪（联调点），没有假装成功。` : msg };
+  };
+  const loadCapabilities = async (): Promise<PluginCapabilityDecl[] | null> => {
+    try {
+      const data = await api.get<{ capabilities: PluginCapabilityDecl[] }>('/plugins/system-capabilities');
+      return data?.capabilities ?? [];
+    } catch { return null; }
+  };
+  const validateDeclarative = async (manifest: PluginManifestDraft) => {
+    try {
+      const data = await api.post<{ ok: boolean; errors?: string[]; warnings?: string[] }>(
+        '/plugins/validate', { manifest });
+      return { ok: !!data?.ok, errors: (data?.errors ?? []).map((message) => ({ field: '', message })), warnings: data?.warnings ?? [], message: '' };
+    } catch (e: any) { return { ...p1Fail(e, '校验失败'), errors: [] as Array<{ field: string; message: string }>, warnings: [] as string[] }; }
+  };
+  const createDeclarative = async (manifest: PluginManifestDraft, imported = false) => {
+    try {
+      const data = await api.post<{ plugin: PluginItem | null }>(
+        '/plugins/import', { manifest });
+      if (data?.plugin) plugins.value = [...plugins.value.filter((x) => x.id !== data.plugin!.id), data.plugin];
+      notify(`插件「${manifest.name}」已创建，只对你自己可见`);
+      return { ok: true as const, plugin: data?.plugin ?? null, message: '' };
+    } catch (e: any) { const r = p1Fail(e, '创建失败'); notify(r.message); return { ...r, plugin: null }; }
+  };
+  const sharePlugin = async (id: string) => {
+    try {
+      const data = await api.post<{ share?: { share_code: string; review_status?: string } }>(
+        `/plugins/${encodeId(id)}/share`, {});
+      const code = data?.share?.share_code ?? '';
+      return { ok: true as const, share_url: code ? `/plugins?share_code=${encodeURIComponent(code)}` : '', share_code: code, reviewed: false, message: '' };
+    } catch (e: any) { const r = p1Fail(e, '生成分享链接失败'); notify(r.message); return { ...r, share_url: '', share_code: '', reviewed: false }; }
+  };
+  const loadPricingContext = async (id?: string): Promise<PluginPricingContext | null> => {
+    if (!id) return null;
+    try {
+      const data = await api.get<{ member_gate?: any }>(`/plugins/${encodeId(id)}/member-gate`);
+      const g = data?.member_gate;
+      if (!g) return null;
+      return {
+        paid_enabled: !!g.paid_enabled,
+        member_tier: g.current_tier,
+        member_active: g.current_tier && g.current_tier !== 'none',
+        member_gate: g,
+      } as PluginPricingContext;
+    } catch { return null; }
+  };
+  const purchasePlugin = async (_id: string) => {
+    // 后端无购买端点（付费开关关、P2b 才开）：明示不假装可买
+    const message = '积分付费通道尚未开通，暂不能买断（已买断授权不受影响）。';
+    notify(message);
+    return { ok: false as const, message };
+  };
+  const startTrial = async (_id: string) => {
+    const message = '试用通道尚未开通，暂不能开始试用。';
+    notify(message);
+    return { ok: false as const, message };
+  };
+  const mapAudit = (logs: any[] | undefined): PluginAuditItem[] => (logs ?? []).map((r) => ({
+    id: String(r.id ?? ''), plugin_id: r.plugin_id, action: r.action,
+    result: r.ok === undefined ? undefined : r.ok ? '成功' : '失败',
+    detail: typeof r.detail === 'string' ? r.detail : r.capability ?? undefined,
+    created_at: r.created_at,
+  }));
+  const authorStats = (items: PluginAuditItem[]): PluginAuthorStats[] => {
+    const by = new Map<string, PluginAuthorStats>();
+    for (const it of items) {
+      const cur = by.get(it.plugin_id) ?? { plugin_id: it.plugin_id, install_count: 0, call_count: 0, success_count: 0, failure_count: 0 };
+      if (it.action === 'install' || it.action === 'import' || it.action === 'share_import') cur.install_count = (cur.install_count ?? 0) + 1;
+      if (it.action === 'invoke' || it.action === 'call') {
+        cur.call_count = (cur.call_count ?? 0) + 1;
+        if (it.result === '成功') cur.success_count = (cur.success_count ?? 0) + 1;
+        else if (it.result === '失败') cur.failure_count = (cur.failure_count ?? 0) + 1;
+      }
+      by.set(it.plugin_id, cur);
+    }
+    return [...by.values()];
+  };
+  const loadAuditMine = async (): Promise<{ items: PluginAuditItem[]; message: string }> => {
+    try {
+      const data = await api.get<{ logs: any[] }>('/plugins/audit-logs?view=user');
+      return { items: mapAudit(data?.logs), message: '' };
+    } catch (e: any) { return { items: [], message: p1Fail(e, '授权记录读取失败').message }; }
+  };
+  const loadAuditAuthor = async (): Promise<{ items: PluginAuditItem[]; stats: PluginAuthorStats[]; message: string }> => {
+    try {
+      const data = await api.get<{ logs: any[] }>('/plugins/audit-logs?view=author');
+      const items = mapAudit(data?.logs);
+      return { items, stats: authorStats(items), message: '' };
+    } catch (e: any) { return { items: [], stats: [], message: p1Fail(e, '作者统计读取失败').message }; }
+  };
+  const loadPluginAudit = async (id: string): Promise<{ items: PluginAuditItem[]; message: string }> => {
+    try {
+      const data = await api.get<{ logs: any[] }>(`/plugins/audit-logs?view=user&plugin_id=${encodeURIComponent(id)}`);
+      return { items: mapAudit(data?.logs), message: '' };
+    } catch (e: any) { return { items: [], message: p1Fail(e, '插件记录读取失败').message }; }
+  };
+
+  const importShare = async (shareCode: string) => {
+    try {
+      const data = await api.post<{ plugin: PluginItem | null }>('/plugins/shares/import', { share_code: shareCode });
+      if (data?.plugin) plugins.value = [...plugins.value.filter((x) => x.id !== data.plugin!.id), data.plugin];
+      notify('分享插件已导入（未经审核，默认未启用，请逐项授权）');
+      return { ok: true as const, plugin: data?.plugin ?? null, message: '' };
+    } catch (e: any) { const r = p1Fail(e, '导入分享失败'); notify(r.message); return { ...r, plugin: null }; }
+  };
+
   return {
     plugins,
     probes,
@@ -285,5 +410,16 @@ export const usePluginCenter = () => {
     saveConfig,
     saveSettings,
     savePermissions,
+    loadCapabilities,
+    validateDeclarative,
+    createDeclarative,
+    sharePlugin,
+    loadPricingContext,
+    purchasePlugin,
+    startTrial,
+    loadAuditMine,
+    loadAuditAuthor,
+    loadPluginAudit,
+    importShare,
   };
 };

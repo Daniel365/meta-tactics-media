@@ -57,7 +57,7 @@ const stateFilter = ref<'all' | PluginState>('all')
 const priceFilter = ref<'all' | PluginPriceType>('all')
 
 const rows = computed<AdminPluginView[]>(() =>
-  plugins.value.map((p) => toAdminPluginView(p, probes.value[p.id])),
+  plugins.value.filter((p) => p.type !== 'skill').map((p) => toAdminPluginView(p, probes.value[p.id])), // 技能与插件分开
 )
 const readyCount = computed(() => rows.value.filter((r) => r.state === 'ready').length)
 
@@ -98,18 +98,11 @@ const filteredRows = computed(() => {
       .includes(q)
   })
 })
-const chipClass = (active: boolean) =>
-  [
-    'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
-    active
-      ? 'border-primary/40 bg-primary/10 font-medium text-primary'
-      : 'border-border text-muted-foreground hover:bg-secondary hover:text-foreground',
-  ].join(' ')
+const clearFilters = () => { query.value = ''; category.value = 'all'; stateFilter.value = 'all'; priceFilter.value = 'all' }
 const typeIcon: Record<string, any> = {
   connector: BookOpen,
   extension_guide: Send,
   local_bridge: Radio,
-  skill: Puzzle,
   tool: PlugZap,
 }
 const rowIcon = (row: AdminPluginView) => typeIcon[row.type] ?? Puzzle
@@ -299,35 +292,18 @@ const probeTime = (row: AdminPluginView) =>
         </p>
       </CardHeader>
       <CardContent class="grid gap-3">
-        <div class="grid gap-2">
-          <div class="flex flex-wrap items-center gap-2">
-            <SearchBox
-              v-model="query"
-              size="sm"
-              placeholder="搜索插件名称、提供方、用途…"
-              class="min-w-[200px] flex-1 sm:max-w-xs"
-            />
-            <div class="flex flex-wrap items-center gap-1" aria-label="分类筛选">
-              <button v-for="c in categories" :key="c.key" type="button" :class="chipClass(category === c.key)" @click="category = c.key">
-                {{ c.label }} {{ c.count }}
-              </button>
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-            <div class="flex flex-wrap items-center gap-1" aria-label="状态筛选">
-              <span class="text-[11px] text-muted-foreground">状态</span>
-              <button v-for="f in stateFilters" :key="f.key" type="button" :class="chipClass(stateFilter === f.key)" @click="stateFilter = f.key">
-                {{ f.label }} {{ f.count }}
-              </button>
-            </div>
-            <div class="flex flex-wrap items-center gap-1" aria-label="价格类型筛选">
-              <span class="text-[11px] text-muted-foreground">价格</span>
-              <button v-for="f in priceFilters" :key="f.key" type="button" :class="chipClass(priceFilter === f.key)" @click="priceFilter = f.key">
-                {{ f.label }} {{ f.count }}
-              </button>
-            </div>
-          </div>
-        </div>
+        <PluginFilterBar
+          v-model:query="query"
+          v-model:category="category"
+          v-model:state="stateFilter"
+          v-model:price="priceFilter"
+          :categories="categories"
+          :states="stateFilters"
+          :prices="priceFilters"
+          :total="rows.length"
+          :shown="filteredRows.length"
+          @clear="clearFilters"
+        />
 
         <p v-if="loading" class="py-8 text-center text-[13px] text-muted-foreground">加载中…</p>
         <p v-else-if="!filteredRows.length && !error" class="py-8 text-center text-[13px] text-muted-foreground">

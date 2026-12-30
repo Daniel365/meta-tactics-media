@@ -41,20 +41,22 @@ export interface PluginSetting {
   label: string;
   /** 未知类型（manifest 写了宿主不认识的 type）降级成只读展示，不炸表单 */
   type: PluginSettingType | string;
-  default?: string | number | boolean;
+  default?: string | number | boolean | string[];
   options?: Array<string | PluginSettingOption>;
   /**
    * 动态选项来源（select）：'installed-engines' = 本机已安装且可调用的本地引擎。
    * 后端下发 schema 时已把动态选项解析进 options；这里保留字段标记便于识别。
    */
   optionsFrom?: string;
+  /** 契约全下划线别名（P1）：动态选项来源 */
+  options_from?: string;
   help?: string;
   placeholder?: string;
   required?: boolean;
   /** basic=常用（默认展开，≤5 项）/ advanced=高级（折叠）；缺省由宿主按顺序派生 */
   group?: 'basic' | 'advanced' | string;
   /** 联动显隐：{ key, equals } 或字段名，宿主统一实现（P0 只做 equals） */
-  visible_when?: { key: string; equals?: unknown } | string;
+  visible_when?: { key: string; equals?: unknown; in?: unknown[]; truthy?: boolean } | string;
   /** number 类型的边界 */
   min?: number;
   max?: number;
@@ -70,7 +72,9 @@ export const normalizeSettingOptions = (options?: Array<string | PluginSettingOp
     .filter((o): o is PluginSettingOption => !!o && typeof o.value === 'string');
 
 /** 表单初值：boolean 缺省 false，number 缺省空串（不擅自给 0），其余缺省空串。 */
-export const settingDefaultValue = (s: PluginSetting): string | number | boolean => {
+export const settingDefaultValue = (s: PluginSetting): string | number | boolean | string[] => {
+  if (s.type === 'multi_select' || s.type === 'folder_scope')
+    return Array.isArray(s.default) ? [...s.default] : typeof s.default === 'string' && s.default ? [s.default] : [];
   if (s.type === 'boolean') return typeof s.default === 'boolean' ? s.default : false;
   if (s.type === 'number') {
     if (typeof s.default === 'number') return s.default;
@@ -145,6 +149,12 @@ export interface PluginDecorate {
   runtime?: string;
   category?: string;
   install_steps?: string[];
+  /** P1 来源与审核：builtin|declarative|shared|market；shared 未审核必须明示 */
+  source_kind?: string;
+  reviewed?: boolean;
+  author_id?: string;
+  is_author?: boolean;
+  share_url?: string;
 }
 
 export interface PluginSlot {
@@ -200,6 +210,12 @@ export interface PluginRegistryItem {
   pricing?: PluginPricing;
   price_types?: PluginPriceType[];
   install_steps?: string[];
+  /** P1 来源与审核：builtin|declarative|shared|market；shared 未审核必须明示 */
+  source_kind?: string;
+  reviewed?: boolean;
+  author_id?: string;
+  is_author?: boolean;
+  share_url?: string;
 }
 
 /** 生态条目 = registry 条目 + 接入状态（installed 指 manifest 已接入生态，不代表用户已在本机/浏览器装好插件本体；本体连接状态另行真实检测）。 */
@@ -304,3 +320,68 @@ export const pluginNeedsBridge = (plugin: { capabilities?: string[] } | null | u
   (plugin?.capabilities ?? []).some(
     (c) => c === 'local.agent' || c === 'offline' || /^local\./i.test(c) || /bridge/i.test(c),
   );
+
+/** ── P1 契约（全下划线，后端并行提供；缺失时前端明示未就绪不假成功）── */
+export interface PluginCapabilityDecl {
+  key: string;
+  label: string;
+  description?: string;
+  permission_key?: string;
+  permission_reason?: string;
+  executable?: boolean;
+}
+export interface PluginPricingContext {
+  /** 付费开关 plugin_market_paid_enabled；false 时不假装可买 */
+  paid_enabled: boolean;
+  member_tier?: string;
+  member_active?: boolean;
+  member_expires_at?: string | null;
+  points_balance?: number;
+  member_gate?: any;
+}
+export interface PluginAuditItem {
+  id?: string;
+  plugin_id: string;
+  plugin_name?: string;
+  action: string;
+  action_label?: string;
+  result?: string;
+  detail?: string;
+  actor_label?: string;
+  created_at: string;
+  points_delta?: number;
+}
+export interface PluginAuthorStats {
+  plugin_id: string;
+  plugin_name?: string;
+  install_count?: number;
+  call_count?: number;
+  success_count?: number;
+  failure_count?: number;
+  active_user_count?: number;
+  points_earned?: number;
+}
+export interface PluginManifestDraft {
+  manifest_version: 1;
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author?: { name: string; homepage?: string };
+  type: string;
+  category: string;
+  icon?: string;
+  capabilities: string[];
+  permissions: Array<{ key: string; reason: string }>;
+  config_schema: PluginSetting[];
+  pricing: PluginPricing & { mode: string };
+  entry: { kind: 'declarative'; handler?: string };
+  lifecycle: { install: string; uninstall: string };
+  declarative?: {
+    system_capabilities: string[];
+    network_domains?: string[];
+    connector?: { base_url: string; auth_type?: string; auth_config_key?: string; auth_header?: string; field_mapping?: Record<string, string> };
+    tool?: { steps: Array<{ capability: string; label?: string }> };
+  };
+  [key: string]: any;
+}

@@ -1,6 +1,8 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   GoneException,
@@ -56,10 +58,124 @@ export class PluginController {
     );
   }
 
+  /** 校验工作台成员资格（技能 skill 类型按工作台隔离，与技能中心同一口径） */
+  private verifiedWorkspace(req: Request, claimed?: string): string {
+    const candidates = sessionCandidates(req, 'user');
+    if (!candidates.length) return '';
+    try {
+      const me: any = this.auth.me(candidates, claimed || undefined);
+      const wsId = me?.workspace?.id ?? '';
+      if (claimed && wsId !== claimed) throw new ForbiddenException('只能访问本工作台的技能');
+      return wsId;
+    } catch (e) {
+      if (e instanceof ForbiddenException) throw e;
+      return '';
+    }
+  }
+
+  /**
+   * 统一列表（P1）：内置 + 本人自制 L1。技能与插件分开（George 定版），技能中心独立保留。
+   * ?type=connector|tool|... 筛选（workspace_id/include_skills 兼容保留不生效，include_skills 默认 0 不含技能）
+   */
   @Get()
-  async list(@Req() req: Request) {
+  async list(
+    @Req() req: Request,
+    @Query('workspace_id') workspaceId?: string,
+    @Query('type') type?: string,
+    @Query('include_skills') includeSkills?: string,
+  ) {
     const uid = this.requireUser(req);
-    return { plugins: await this.svc.list(uid) };
+    const ws = this.verifiedWorkspace(req, workspaceId);
+    return {
+      plugins: await this.svc.list(uid, 'user', {
+        workspace_id: ws,
+        type: type || undefined,
+        include_skills: includeSkills === '1', // 默认 0：技能与插件分开，默认不含技能
+      }),
+    };
+  }
+
+  /** 系统能力清单（L1 声明式只能声明清单内能力，逐项授权） */
+  @Get('system-capabilities')
+  systemCapabilities(@Req() req: Request) {
+    this.requireUser(req);
+    return { capabilities: this.svc.systemCapabilities() };
+  }
+
+  /** 自制模板：连接器/工具（技能与插件分开） */
+  @Get('templates')
+  templates(@Req() req: Request) {
+    this.requireUser(req);
+    return { templates: this.svc.templates() };
+  }
+
+  /** 审计双视图：?view=user|author&plugin_id=&limit=（不含凭证正文） */
+  @Get('audit-logs')
+  auditLogs(
+    @Req() req: Request,
+    @Query('view') view?: string,
+    @Query('plugin_id') pluginId?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const uid = this.requireUser(req);
+    return { logs: this.svc.auditLogs(uid, 'user', view === 'author' ? 'author' : 'user', pluginId ?? '', Number(limit ?? 100)) };
+  }
+
+  /** 水印溯源标记查询：?mark= 精确查本人相关标记 */
+  @Get('distribution-marks')
+  distributionMarks(@Req() req: Request, @Query('mark') mark?: string) {
+    const uid = this.requireUser(req);
+    return { marks: this.svc.distributionMarks(uid, 'user', mark ?? '') };
+  }
+
+  /** 自制 manifest 校验（不落库）：basic>5/内网地址/冒名/未开放能力逐项报错 */
+  @Post('validate')
+  validateCustom(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    return this.svc.validateCustomManifest(body, uid, 'user');
+  }
+
+  /** 自制 manifest 预览（不落库）：详情派生/价格标识/会员引导/配置分组 */
+  @Post('preview')
+  previewCustom(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    return this.svc.previewCustomManifest(body, uid, 'user');
+  }
+
+  /** 导入自制 manifest 自用（owner 隔离，默认未启用、权限逐项授权） */
+  @Post('import')
+  async importCustom(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.importCustomManifest(body, uid, 'user');
+    if (!result.ok) throw new BadRequestException(result.errors.join('；'));
+    return result;
+  }
+
+  /** 分享预览：未审核标识 + 权限清单 + 来源哈希（不落库） */
+  @Get('shares/:code')
+  previewShare(@Req() req: Request, @Param('code') code: string) {
+    const uid = this.requireUser(req);
+    const result = this.svc.previewShare(code, uid, 'user');
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  /** 导入分享包：{share_code} 或 {share:{manifest,manifest_hash,author}}，篡改拒绝 */
+  @Post('shares/import')
+  async importShare(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.importShare(body, uid, 'user');
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  /** 删除本人自制插件 */
+  @Delete('custom/:id')
+  async deleteCustom(@Req() req: Request, @Param('id') id: string) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.deleteCustomManifest(id, uid, 'user');
+    if (!result.ok) throw new NotFoundException(result.message);
+    return result;
   }
 
   /** 侧栏聚合：?section=flow|studio|resources，缺省返回全部 */
@@ -93,9 +209,38 @@ export class PluginController {
 
   /** 单插件详情（含 manifest、enabled、config、installed_at）；不存在返回 plugin: null */
   @Get(':id')
-  async detail(@Req() req: Request, @Param('id') id: string) {
+  async detail(@Req() req: Request, @Param('id') id: string, @Query('workspace_id') workspaceId?: string) {
     const uid = this.requireUser(req);
-    return { plugin: await this.svc.detail(id, uid) };
+    const ws = this.verifiedWorkspace(req, workspaceId);
+    return { plugin: await this.svc.detail(id, uid, 'user', ws) };
+  }
+
+  /** 会员等级校验与引导（标识派生同源；付费开关关不真扣积分） */
+  @Get(':id/member-gate')
+  async memberGate(@Req() req: Request, @Param('id') id: string, @Query('workspace_id') workspaceId?: string) {
+    const uid = this.requireUser(req);
+    const ws = this.verifiedWorkspace(req, workspaceId);
+    const plugin: any = await this.svc.detail(id, uid, 'user', ws);
+    if (!plugin) throw new NotFoundException(`插件不存在：${id}`);
+    return { member_gate: plugin.member_gate, price_types: plugin.price_types, pricing: plugin.pricing };
+  }
+
+  /** 生成分享包（仅本人自制）：未审核标识 + 来源哈希 + 水印标记 */
+  @Post(':id/share')
+  createShare(@Req() req: Request, @Param('id') id: string) {
+    const uid = this.requireUser(req);
+    const result = this.svc.createShare(id, uid, 'user');
+    if (!result.ok) throw new BadRequestException(result.message);
+    return result;
+  }
+
+  /** 声明式调用：能力/权限/会员服务端强制，未授权拒绝明示 */
+  @Post(':id/invoke')
+  async invoke(@Req() req: Request, @Param('id') id: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.invoke(id, String(body?.capability ?? ''), body?.params ?? {}, uid, 'user');
+    if (!result.ok) throw new ForbiddenException(result.message);
+    return result;
   }
 
   /**
@@ -226,11 +371,12 @@ export class PluginController {
 
   /** 用户自己的接入开关：启用/停用该插件在本系统的接入（不安装/卸载插件本体）。 */
   @Post(':id/toggle')
-  async toggle(@Req() req: Request, @Param('id') id: string, @Body() body: { enabled: boolean }) {
+  async toggle(@Req() req: Request, @Param('id') id: string, @Body() body: { enabled: boolean; workspace_id?: string }) {
     const uid = this.requireUser(req);
     const enabled = !!body?.enabled;
+    const ws = this.verifiedWorkspace(req, body?.workspace_id);
     // 停用 = 真停用（可逆，不删组/模型）；断开整组走 detach / detach-all 独立危险动作
-    const plugin = await this.svc.toggle(id, enabled, uid);
+    const plugin = await this.svc.toggle(id, enabled, uid, 'user', ws);
     return { plugin };
   }
 

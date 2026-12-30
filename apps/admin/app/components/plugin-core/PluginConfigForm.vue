@@ -23,6 +23,12 @@
           :disabled="disabled || saving || !optionsOf(f).length"
           @update:model-value="(v: string) => setValue(f.key, v)"
         />
+        <div v-else-if="f.type === 'multi_select' && optionsOf(f).length" class="flex flex-wrap gap-1.5">
+          <button v-for="o in optionsOf(f)" :key="o.value" type="button" :disabled="disabled || saving"
+            class="rounded-full border px-2.5 py-1 text-[12px] disabled:opacity-60"
+            :class="(Array.isArray(draft[f.key]) ? draft[f.key] : []).includes(o.value) ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-muted-foreground'"
+            @click="toggleMulti(f.key, o.value)">{{ o.label }}</button>
+        </div>
         <PasswordInput
           v-else-if="isSecret(f)"
           :id="`admin-psf-${f.key}`"
@@ -60,6 +66,8 @@
           {{ asText(draft[f.key]) || '—' }}
         </div>
         <p v-if="f.help" class="text-[11.5px] leading-relaxed text-muted-foreground">{{ f.help }}</p>
+        <p v-if="isSecret(f)" class="text-[11.5px] text-muted-foreground">敏感字段加密保存、只显示掩码；留空表示不修改。</p>
+        <p v-else-if="f.default !== undefined && f.default !== ''" class="text-[11.5px] text-muted-foreground">默认值：{{ Array.isArray(f.default) ? f.default.join('、') : f.default }}</p>
         <p v-if="!isKnownType(f)" class="text-[11px] text-muted-foreground">该类型暂不支持编辑</p>
         <p v-if="errorOf(f)" class="text-[12px] text-destructive">{{ errorOf(f) }}</p>
       </div>
@@ -213,6 +221,8 @@ const visible = (f: AdminPluginConfigField) => {
   const vw: any = f.visible_when;
   if (!vw) return true;
   if (typeof vw === 'string') return !!draft.value[vw];
+  if (Array.isArray(vw.in)) return vw.in.includes(draft.value[vw.key]);
+  if (vw.truthy !== undefined) return !!draft.value[vw.key] === !!vw.truthy;
   return draft.value[vw.key] === vw.equals;
 };
 const fields = computed(() => (props.schema ?? []).filter((f) => f && f.key && visible(f)));
@@ -244,6 +254,10 @@ const onInput = (f: AdminPluginConfigField, value: string | number) => {
   }
   setValue(f.key, String(value));
 };
+const toggleMulti = (key: string, value: string) => {
+  const cur: string[] = Array.isArray(draft.value[key]) ? draft.value[key] : [];
+  setValue(key, cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value]);
+};
 const discard = () => {
   draft.value = { ...props.modelValue };
   touched.value = {};
@@ -263,6 +277,10 @@ const fieldError = (f: AdminPluginConfigField): string => {
   if (f.type === 'url' && !/^https?:\/\/[^\s]+$/i.test(asText(v).trim()))
     return '请输入 http:// 或 https:// 开头的地址';
   if (f.type === 'file_path' && /\s/.test(asText(v).trim())) return '路径中不能包含空格';
+  if (f.type === 'multi_select') {
+    const opts = optionsOf(f).map((o) => o.value);
+    if (opts.length && Array.isArray(v) && v.some((x) => !opts.includes(String(x)))) return '含无效选项，请重新勾选';
+  }
   if (f.type === 'select') {
     const opts = optionsOf(f).map((o) => o.value);
     if (opts.length && !opts.includes(asText(v))) return '请选择有效选项';

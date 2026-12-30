@@ -1,11 +1,14 @@
 import {
   BUILTIN_PLUGIN_IDS,
-  PLUGIN_CONFIG_FIELD_TYPES,
   PLUGIN_TYPES,
   RESERVED_PLUGIN_NAMESPACES,
   type PluginManifestV1,
   type PluginPricing,
 } from './contract';
+import { validateConfigSchemaDefinition } from './config';
+import { isReservedPluginName } from './share';
+
+export { MAX_BASIC_CONFIG_FIELDS } from './config';
 
 export interface ManifestValidation {
   ok: boolean;
@@ -22,10 +25,6 @@ export interface ValidateManifestOptions {
 
 const ID_SEGMENT = /^[a-z0-9][a-z0-9-]*$/;
 const PERMISSION_KEY = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
-const CONFIG_KEY = /^[a-z][a-z0-9_]*$/;
-
-/** basic 组字段上限（§4.2）：超过的 manifest 审核不通过，逼作者做减法。 */
-export const MAX_BASIC_CONFIG_FIELDS = 5;
 
 /**
  * pricing 校验（§13.2 服务端强制口径，包内同一份）：
@@ -119,7 +118,11 @@ export function validateManifest(input: unknown, options: ValidateManifestOption
     }
   }
 
-  if (!m.name || typeof m.name !== 'string') errors.push('manifest.name 缺失');
+  if (!m.name || typeof m.name !== 'string') {
+    errors.push('manifest.name 缺失');
+  } else if (m.builtin !== true && isReservedPluginName(m.name)) {
+    errors.push(`manifest.name「${m.name}」与内置插件同名或冒充官方，已拒绝（内置名保留）`);
+  }
   if (!m.version || typeof m.version !== 'string') errors.push('manifest.version 缺失');
 
   if (options.allowLegacy && m.manifest_version == null) {
@@ -157,34 +160,18 @@ export function validateManifest(input: unknown, options: ValidateManifestOption
     }
   }
 
-  // ── config_schema ──
-  if (m.config_schema != null) {
-    if (!Array.isArray(m.config_schema)) {
-      errors.push('manifest.config_schema 必须为数组');
+  // ── config_schema 全量校验（§4.2：类型收口/basic≤5/options/default/visible_when） ──
+  errors.push(...validateConfigSchemaDefinition(m.config_schema));
+
+  // ── capabilities 形态（能力声明与权限拆开，key 全下划线点分） ──
+  if (m.capabilities != null) {
+    if (!Array.isArray(m.capabilities)) {
+      errors.push('manifest.capabilities 必须为数组');
     } else {
-      const seen = new Set<string>();
-      let basic = 0;
-      for (const f of m.config_schema) {
-        if (!f?.key || !CONFIG_KEY.test(String(f.key))) {
-          errors.push(`config_schema 含不合法 key：${String(f?.key ?? '缺失')}（全下划线小写）`);
-          continue;
+      for (const c of m.capabilities) {
+        if (!/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$/.test(String(c))) {
+          errors.push(`manifest.capabilities 含不合法 key：${String(c)}`);
         }
-        if (seen.has(f.key)) errors.push(`config_schema key 重复：${f.key}`);
-        seen.add(f.key);
-        if (!PLUGIN_CONFIG_FIELD_TYPES.includes(f.type)) {
-          errors.push(`config_schema[${f.key}].type 不合法：${String(f.type)}（新类型先加进规范）`);
-        }
-        const group = f.group ?? 'basic';
-        if (group !== 'basic' && group !== 'advanced') {
-          errors.push(`config_schema[${f.key}].group 不合法：${String(f.group)}（只允许 basic/advanced）`);
-        }
-        if (group === 'basic') basic += 1;
-        if (f.type === 'select' && !f.options?.length && !f.options_from) {
-          errors.push(`config_schema[${f.key}] 是 select 但缺 options/options_from`);
-        }
-      }
-      if (basic > MAX_BASIC_CONFIG_FIELDS) {
-        errors.push(`config_schema basic 组 ${basic} 个字段超过上限 ${MAX_BASIC_CONFIG_FIELDS}（常用配置做减法，其余进 advanced）`);
       }
     }
   }

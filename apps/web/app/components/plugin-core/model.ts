@@ -64,6 +64,12 @@ export interface PluginView {
   knowledgeProvider: string;
   /** 知识连接器索引条数（有才带） */
   indexEntryCount?: number;
+  /** P1：来源与审核（shared=用户分享未审核，必须明示） */
+  sourceKind: string;
+  reviewed: boolean;
+  isAuthor: boolean;
+  shareUrl?: string;
+  memberGate?: any;
 }
 
 export const CATEGORY_LABEL: Record<string, string> = {
@@ -71,6 +77,7 @@ export const CATEGORY_LABEL: Record<string, string> = {
   publish: '发布',
   model: '模型',
   collect: '采集',
+  tool: '工具',
   other: '其他',
 };
 
@@ -86,6 +93,13 @@ const CAPABILITY_LABEL: Record<string, string> = {
   'publish.video': '发布视频',
   'publish.article': '发布图文/长文',
   'publish.dynamic': '发布动态',
+  'knowledge.search': '检索你的知识库',
+  'material.create': '把结果存进素材库',
+  'ai.text': '生成文本（消耗积分需确认）',
+  'ai.image': '生成图片（消耗积分需确认）',
+  'notify.send': '给你发站内通知',
+  'skill.run': '在创作环节运行技能',
+  'http.request': '访问你声明的接口地址',
 };
 export const capabilityLabel = (cap: string): string =>
   CAPABILITY_LABEL[cap] ?? '扩展功能';
@@ -371,6 +385,13 @@ export function toPluginView(
     installSteps: [],
     knowledgeProvider,
     indexEntryCount: plugin?.knowledge?.index_entry_count,
+    sourceKind: String((plugin as any)?.source_kind ?? (market as any)?.source_kind ?? (plugin?.builtin ?? market?.builtin ? 'builtin' : 'declarative')),
+    reviewed: (plugin as any)?.review_status
+      ? (plugin as any).review_status !== 'unreviewed'
+      : (plugin as any)?.reviewed ?? (market as any)?.reviewed ?? !!(plugin?.builtin ?? market?.builtin),
+    isAuthor: !!((plugin as any)?.is_custom ?? (plugin as any)?.is_author ?? (market as any)?.is_author),
+    memberGate: (plugin as any)?.member_gate,
+    shareUrl: (plugin as any)?.share_url ?? (market as any)?.share_url,
   };
   view.grantSourceLabel = grantSourceLabel({
     grant_source: plugin?.grant_source,
@@ -384,3 +405,19 @@ export function toPluginView(
   });
   return view;
 }
+
+/** 会员未达标判定：需要引导一屏（开通/买断/试用）时返回 true。 */
+export const needsMemberGate = (
+  view: Pick<PluginView, 'priceTypes' | 'pricing' | 'state'>,
+  ctx?: { member_tier?: string; member_active?: boolean } | null,
+): boolean => {
+  if (!view.priceTypes.includes('member') && !view.priceTypes.includes('points')) return false;
+  if (view.state === 'ready') return false;
+  const need = view.pricing?.member_tier;
+  if (view.priceTypes.includes('member') && need && need !== 'none') {
+    if (!ctx?.member_active) return true;
+    if (need === 'pro' && ctx.member_tier !== 'pro') return true;
+    return false;
+  }
+  return view.priceTypes.includes('points');
+};

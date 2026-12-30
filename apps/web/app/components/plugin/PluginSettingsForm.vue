@@ -39,16 +39,27 @@ const draft = reactive<Record<string, any>>({})
 const touched = reactive<Record<string, boolean>>({})
 const submitted = ref(false)
 
-const fields = computed<PluginSetting[]>(() =>
+const allFields = computed<PluginSetting[]>(() =>
   (props.schema ?? []).filter((s): s is PluginSetting => !!s && typeof s.key === 'string' && s.key.length > 0),
 )
+/** visible_when 联动（P1 全量）：字符串=真值；equals=相等；in=包含；truthy=真值判断 */
+const isVisible = (s: PluginSetting): boolean => {
+  const vw: any = s.visible_when
+  if (!vw) return true
+  if (typeof vw === 'string') return !!draft[vw]
+  const cur = draft[vw.key]
+  if (Array.isArray(vw.in)) return vw.in.includes(cur)
+  if (vw.truthy !== undefined) return !!cur === !!vw.truthy
+  return cur === vw.equals
+}
+const fields = computed<PluginSetting[]>(() => allFields.value.filter(isVisible))
 
 const asText = (v: unknown): string => (v === null || v === undefined ? '' : String(v))
 
 /** schema 或外部值变化时重建 draft；不覆盖用户还在编辑的相同值 */
 const syncFromProps = () => {
   const next: Record<string, any> = {}
-  for (const s of fields.value) {
+  for (const s of allFields.value) {
     const raw = props.modelValue?.[s.key]
     next[s.key] = raw === undefined || raw === null ? settingDefaultValue(s) : raw
   }
@@ -78,6 +89,17 @@ const setValue = (key: string, value: any) => {
 }
 
 const onText = (key: string, value: string | number) => setValue(key, value)
+const asArray = (key: string): string[] => (Array.isArray(draft[key]) ? draft[key].map(String) : draft[key] ? [String(draft[key])] : [])
+const toggleMulti = (key: string, value: string) => {
+  const cur = asArray(key)
+  setValue(key, cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value])
+}
+const removeChip = (key: string, value: string) => setValue(key, asArray(key).filter((x) => x !== value))
+const defaultHint = (s: PluginSetting): string => {
+  if (s.default === undefined || s.default === '' || isPasswordSetting(s)) return ''
+  const d = Array.isArray(s.default) ? s.default.join('、') : String(s.default)
+  return d ? `默认值：${d}` : ''
+}
 const onBool = (key: string, value: boolean) => setValue(key, value)
 
 const onNumber = (key: string, value: string | number) => {
@@ -95,7 +117,7 @@ const urlPattern = /^https?:\/\/[^\s/$.?#].[^\s]*$/i
 /** 返回错误文案；空串表示通过 */
 const fieldError = (s: PluginSetting): string => {
   const v = draft[s.key]
-  const empty = v === undefined || v === null || asText(v).trim() === ''
+  const empty = v === undefined || v === null || (Array.isArray(v) ? !v.length : asText(v).trim() === '')
 
   if (s.required && s.type !== 'boolean' && empty) return `${s.label || s.key} 为必填项`
 
@@ -120,6 +142,12 @@ const fieldError = (s: PluginSetting): string => {
     const opts = normalizeSettingOptions(s.options).map((o) => o.value)
     if (opts.length && !opts.includes(asText(v))) return '请选择有效选项'
   }
+  if (s.type === 'multi_select') {
+    const opts = normalizeSettingOptions(s.options).map((o) => o.value)
+    const arr = Array.isArray(v) ? v : []
+    if (opts.length && arr.some((x) => !opts.includes(String(x)))) return '含无效选项，请重新勾选'
+  }
+  if (s.type === 'folder_scope' && Array.isArray(v) && v.some((x) => /\s/.test(String(x).trim()))) return '文件夹路径中不能包含空格'
 
   return ''
 }
@@ -148,6 +176,8 @@ defineExpose({ revealAllErrors, hasError })
   >
     <div
       v-for="s in fields"
+      :data-config-field="s.key"
+      :data-config-type="s.type"
       :key="s.key"
       class="grid gap-1.5"
       :class="layout === 'grid' && (s.type === 'text' || s.type === 'boolean') ? 'sm:col-span-2' : ''"
@@ -210,7 +240,7 @@ defineExpose({ revealAllErrors, hasError })
         :id="`psf-${s.key}`"
         size="sm"
         :model-value="asText(draft[s.key])"
-        :placeholder="s.placeholder"
+        :placeholder="s.placeholder ?? '已保存的密钥不回显，留空表示不修改'"
         :disabled="disabled"
         autocomplete="off"
         @update:model-value="(v: string) => onText(s.key, v)"
@@ -254,16 +284,25 @@ defineExpose({ revealAllErrors, hasError })
         </option>
       </Select>
 
-      <!-- folder_scope / multi_select：逗号分隔编辑，保存为数组 -->
-      <Input
-        v-else-if="s.type === 'folder_scope' || s.type === 'multi_select'"
-        :id="`psf-${s.key}`"
-        size="sm"
-        :model-value="Array.isArray(draft[s.key]) ? draft[s.key].join(', ') : asText(draft[s.key])"
-        :placeholder="s.placeholder ?? '多个用逗号分隔'"
-        :disabled="disabled"
-        @update:model-value="(v: string | number) => setValue(s.key, String(v).split(',').map((x) => x.trim()).filter(Boolean))"
-      />
+      <!-- multi_select 有候选：勾选 chips；无候选/ folder_scope：已选 chips + 逗号输入 -->
+      <div v-else-if="s.type === 'multi_select' && normalizeSettingOptions(s.options).length" class="flex flex-wrap gap-1.5" :id="`psf-${s.key}`">
+        <button v-for="o in normalizeSettingOptions(s.options)" :key="o.value" type="button" :disabled="disabled"
+          class="rounded-full border px-2.5 py-1 text-[12px] transition-colors disabled:opacity-60"
+          :class="asArray(s.key).includes(o.value) ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-muted-foreground hover:bg-secondary'"
+          @click="toggleMulti(s.key, o.value)">{{ o.label }}</button>
+      </div>
+      <div v-else-if="s.type === 'folder_scope' || s.type === 'multi_select'" class="grid gap-1.5">
+        <div v-if="asArray(s.key).length" class="flex flex-wrap gap-1.5">
+          <span v-for="v in asArray(s.key)" :key="v" class="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/60 px-2 py-0.5 font-mono text-[11.5px]">
+            {{ v }}<button type="button" class="text-muted-foreground hover:text-destructive" :disabled="disabled" :aria-label="`移除 ${v}`" @click="removeChip(s.key, v)">×</button>
+          </span>
+        </div>
+        <Input :id="`psf-${s.key}`" size="sm" :class="s.type === 'folder_scope' ? 'font-mono text-[12.5px]' : ''"
+          :model-value="Array.isArray(draft[s.key]) ? draft[s.key].join(', ') : asText(draft[s.key])"
+          :placeholder="s.placeholder ?? (s.type === 'folder_scope' ? '勾选范围内的文件夹，多个用逗号分隔' : '多个用逗号分隔')"
+          :disabled="disabled"
+          @update:model-value="(v: string | number) => setValue(s.key, String(v).split(',').map((x) => x.trim()).filter(Boolean))" />
+      </div>
 
       <!-- string 与未知类型 -->
       <Input
@@ -286,6 +325,8 @@ defineExpose({ revealAllErrors, hasError })
 
       <!-- help + 错误行 -->
       <p v-if="s.help" class="text-[11.5px] text-muted-foreground">{{ s.help }}</p>
+      <p v-if="isPasswordSetting(s)" class="text-[11.5px] text-muted-foreground">敏感字段加密保存、只显示掩码；留空保存表示不修改已存密钥。</p>
+      <p v-else-if="defaultHint(s)" class="text-[11.5px] text-muted-foreground">{{ defaultHint(s) }}</p>
       <p v-if="s.type === 'path' || s.type === 'file_path'" class="text-[11.5px] text-muted-foreground">本机绝对路径</p>
       <p v-if="errorOf(s)" class="text-[12px] text-destructive">{{ errorOf(s) }}</p>
       <p v-if="!isKnownSettingType(String(s.type))" class="text-[11px] text-muted-foreground">

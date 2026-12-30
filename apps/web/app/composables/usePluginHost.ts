@@ -63,7 +63,7 @@ export const usePluginHost = () => {
     );
     const rank = (v: PluginView) =>
       v.state === 'ready' ? 0 : v.state === 'not_ready' ? 1 : v.state === 'not_enabled' ? 2 : 3;
-    return list.sort(
+    return list.filter((v) => v.type !== 'skill').sort(
       (a, b) =>
         rank(a) - rank(b) ||
         a.categoryLabel.localeCompare(b.categoryLabel, 'zh') ||

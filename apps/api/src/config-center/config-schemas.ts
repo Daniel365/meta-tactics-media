@@ -192,6 +192,7 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   { key: 'system.ytdlp_bin', component: 'system', label: 'yt-dlp 路径', desc: '链接解析下载器；填命令名则走 PATH', type: 'string', defaultValue: 'yt-dlp', env: 'YTDLP_BIN' },
   { key: 'system.plugins_dir', component: 'system', label: '插件目录', desc: '插件扫描根目录；留空按候选路径自动探测。改后重新扫描/重启生效', type: 'string', defaultValue: '', env: 'PLUGINS_DIR', restartRequired: true },
   { key: 'system.plugin_registry_url', component: 'system', label: '插件市场 Registry 地址', desc: '远端插件市场目录 URL（白名单校验）；留空用本地 plugins/registry.json', type: 'string', defaultValue: '', env: 'PLUGIN_REGISTRY_URL' },
+  { key: 'plugin.market_paid_enabled', component: 'system', label: '插件付费生态开关', desc: '插件中心规范 P1 先行：默认关闭，只展示免费/积分/会员标识与会员引导，不真扣积分不开单；量到再开（§11.1/§13）', type: 'boolean', defaultValue: false },
 
   // 发布 / 数字人 / 技能
   { key: 'publish.media_secret', component: 'publish', label: '发布媒体签名密钥', desc: '发布链路媒体 URL 签名密钥；留空按既有回落逻辑处理', type: 'string', defaultValue: '', secret: true, env: 'PUBLISH_MEDIA_SECRET' },

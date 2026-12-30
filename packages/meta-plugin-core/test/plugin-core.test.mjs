@@ -10,6 +10,13 @@ import {
   normalizePricing,
   legacySettingsToConfigSchema,
   configSchemaToLegacySettings,
+  validateConfigValues,
+  validateDeclarative,
+  isPrivateHostname,
+  evaluateMemberGate,
+  canonicalizeManifest,
+  isReservedPluginName,
+  PLUGIN_TEMPLATES,
 } from '../dist/index.js';
 
 const base = {
@@ -45,7 +52,7 @@ test('自制插件缺命名空间被拦，带命名空间通过', () => {
   const bare = validateManifest({ ...base, id: 'my-tool', builtin: false, type: 'tool' });
   assert.equal(bare.ok, false);
   assert.match(bare.errors.join(' '), /命名空间/);
-  const ns = validateManifest({ ...base, id: 'zhangsan.my-tool', builtin: false, type: 'tool' });
+  const ns = validateManifest({ ...base, id: 'zhangsan.my-tool', name: '张三工具', builtin: false, type: 'tool' });
   assert.equal(ns.ok, true, ns.errors.join('; '));
 });
 
@@ -193,4 +200,133 @@ test('旧 manifest 双读一版：allowLegacy 只查 id 安全', () => {
   assert.equal(validateManifest(legacyBare).ok, false);
   const impersonate = { id: 'knowledge-ima', name: '假 ima', version: '0.1.0' };
   assert.equal(validateManifest(impersonate, { allowLegacy: true }).ok, false);
+});
+
+
+// ───────────────────────── P1 ─────────────────────────
+
+test('P1 basic 组超过 5 个字段被拦（§4.2）', () => {
+  const schema = Array.from({ length: 6 }, (_, i) => ({
+    key: `field_${i}`, label: `字段${i}`, type: 'text', group: 'basic',
+  }));
+  const r = validateManifest({ ...base, id: 'zhangsan.many', name: '多字段', builtin: false, type: 'tool', config_schema: schema });
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /basic 组 6 个字段超过上限 5/);
+});
+
+test('P1 config_schema 定义自洽：visible_when 引用不存在/default 不合法被拦', () => {
+  const r = validateManifest({
+    ...base, id: 'zhangsan.bad', name: '坏 schema', builtin: false, type: 'tool',
+    config_schema: [
+      { key: 'mode', label: '模式', type: 'select', options: [{ label: '甲', value: 'a' }], default: 'zzz' },
+      { key: 'extra', label: '额外', type: 'text', visible_when: { key: 'nope', equals: 'a' } },
+    ],
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /default 不合法/);
+  assert.match(r.errors.join(' '), /visible_when 引用了不存在/);
+});
+
+test('P1 保存校验：必填/类型/范围/选项/默认值/未知键剔除', () => {
+  const schema = [
+    { key: 'api_key', label: 'API Key', type: 'secret', required: true, sensitive: true },
+    { key: 'count', label: '条数', type: 'number', default: 20, min: 1, max: 100, integer: true },
+    { key: 'style', label: '风格', type: 'select', options: [{ label: '简', value: 'brief' }] },
+    { key: 'tags', label: '标签', type: 'multi_select', options: [{ label: '甲', value: 'a' }, { label: '乙', value: 'b' }] },
+    { key: 'folders', label: '范围', type: 'folder_scope' },
+    { key: 'endpoint', label: '地址', type: 'url' },
+    { key: 'enabled_flag', label: '开关', type: 'boolean', default: true },
+  ];
+  const bad = validateConfigValues(schema, { count: 0, style: 'nope', tags: ['a', 'x'], endpoint: 'http://127.0.0.1:3101/x', hacker: 'y' });
+  assert.equal(bad.ok, false);
+  assert.deepEqual(bad.unknown_keys, ['hacker']);
+  assert.match(bad.errors.map((e) => e.message).join(' '), /必填/);
+  assert.match(bad.errors.map((e) => e.message).join(' '), /不能小于/);
+  assert.match(bad.errors.map((e) => e.message).join(' '), /内网/);
+  const good = validateConfigValues(schema, {
+    api_key: 'sk-test', count: '30', style: 'brief', tags: 'a,b', folders: ['AutoCut'], endpoint: 'https://api.example.com/v1',
+  });
+  assert.equal(good.ok, true, JSON.stringify(good.errors));
+  assert.equal(good.values.count, 30);
+  assert.deepEqual(good.values.tags, ['a', 'b']);
+  assert.equal(good.values.enabled_flag, true);
+});
+
+test('P1 visible_when：隐藏必填不卡保存、隐藏字段新值不接受', () => {
+  const schema = [
+    { key: 'channel', label: '通道', type: 'select', default: 'builtin', options: [{ label: '内置', value: 'builtin' }, { label: '独立', value: 'custom' }] },
+    { key: 'custom_url', label: '独立地址', type: 'url', required: true, visible_when: { key: 'channel', equals: 'custom' } },
+  ];
+  const hidden = validateConfigValues(schema, { channel: 'builtin', custom_url: 'https://evil.example.com' });
+  assert.equal(hidden.ok, true, JSON.stringify(hidden.errors));
+  assert.equal(hidden.values.custom_url, undefined);
+  assert.deepEqual(hidden.visible_keys, ['channel']);
+  const shown = validateConfigValues(schema, { channel: 'custom' });
+  assert.equal(shown.ok, false);
+  assert.match(shown.errors[0].message, /必填/);
+});
+
+test('P1 内网判定：回环/私网/元数据/整数 IP/短名全拒，公网放行', () => {
+  for (const h of ['127.0.0.1', '10.0.0.5', '192.168.1.1', '172.16.0.1', '169.254.169.254', 'localhost', 'foo.local', '2130706433', '0x7f000001', '[::1]', 'intranet']) {
+    assert.equal(isPrivateHostname(h), true, h);
+  }
+  for (const h of ['api.example.com', '8.8.8.8', 'raw.githubusercontent.com']) {
+    assert.equal(isPrivateHostname(h), false, h);
+  }
+});
+
+const catalog = [
+  { key: 'knowledge.read', label: '读知识', description: '', permission_key: 'data.read', executable: true },
+  { key: 'skill.prompt', label: '技能提示词', description: '', permission_key: null, executable: true },
+];
+
+test('P1 声明式校验：未开放能力/缺权限声明/内网域名/白名单外地址被拦，模板通过', () => {
+  for (const t of PLUGIN_TEMPLATES) {
+    const errs = validateDeclarative(t.manifest, [
+      ...catalog,
+      { key: 'material.read', label: '', description: '', permission_key: 'data.read', executable: false },
+      { key: 'text.generate', label: '', description: '', permission_key: 'credits.spend', executable: false },
+    ]);
+    assert.deepEqual(errs, [], `${t.key}: ${errs.join('; ')}`);
+    assert.equal(validateManifest(t.manifest).ok, true, t.key);
+  }
+  const evil = {
+    ...PLUGIN_TEMPLATES[0].manifest,
+    declarative: {
+      system_capabilities: ['knowledge.read', 'system.shell'],
+      network_domains: ['127.0.0.1'],
+      connector: { base_url: 'https://169.254.169.254/latest/meta-data', auth_type: 'none' },
+    },
+  };
+  const errs = validateDeclarative(evil, catalog).join(' ');
+  assert.match(errs, /不在开放清单/);
+  assert.match(errs, /内网/);
+});
+
+test('P1 会员门槛：未达标引导三条路、达标放行、买断优先、付费开关关不假开单', () => {
+  const pricing = { mode: 'buyout', points_price: 600, member_tier: 'member', member_access: 'included', trial_days: 7 };
+  const guest = evaluateMemberGate({ pricing, current_tier: 'none', paid_enabled: false });
+  assert.equal(guest.allowed, false);
+  assert.deepEqual(guest.price_types, ['member', 'points']);
+  assert.equal(guest.guidance.action, 'open_member');
+  assert.equal(guest.guidance.options.find((o) => o.kind === 'points').available, false);
+  assert.equal(guest.guidance.options.length, 3);
+  const member = evaluateMemberGate({ pricing, current_tier: 'member' });
+  assert.equal(member.allowed, true);
+  assert.equal(member.grant_source, 'member');
+  const bought = evaluateMemberGate({ pricing, current_tier: 'none', has_buyout_grant: true });
+  assert.equal(bought.allowed, true);
+  assert.equal(bought.grant_source, 'buyout');
+  const free = evaluateMemberGate({ pricing: { mode: 'free' }, current_tier: 'none' });
+  assert.equal(free.allowed, true);
+  assert.deepEqual(free.price_types, ['free']);
+});
+
+test('P1 分享规范化：键序不影响哈希输入、内置名冒名判定', () => {
+  assert.equal(
+    canonicalizeManifest({ b: 1, a: { d: 4, c: 3 } }),
+    canonicalizeManifest({ a: { c: 3, d: 4 }, b: 1 }),
+  );
+  assert.equal(isReservedPluginName('Obsidian '), true);
+  assert.equal(isReservedPluginName('我的笔记助手'), false);
 });

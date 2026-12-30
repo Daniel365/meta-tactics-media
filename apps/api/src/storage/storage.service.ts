@@ -1752,6 +1752,68 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       this.logger.warn(`migrate plugin_center_p0 failed: ${(e as Error).message}`);
     }
+    // 插件中心 P1（2026-12-30）：自制 L1/分享/审计/水印/授权表 + 技能对账。
+    // 只加表不改既有数据：应用层不动、Obsidian 配置索引不迁移、技能不复制
+    // （统一列表同源映射）；迁移前已整库备份，计数 before/after 记日志对账。
+    try {
+      const countOf = (sql: string) => {
+        try { return Number((this.db.prepare(sql).get() as any)?.n ?? 0); } catch { return 0; }
+      };
+      const before = {
+        skills: countOf('SELECT COUNT(*) AS n FROM skills'),
+        skill_mounts: countOf('SELECT COUNT(*) AS n FROM skill_mounts'),
+        state_rows: countOf('SELECT COUNT(*) AS n FROM plugin_user_state'),
+        state_with_config: countOf("SELECT COUNT(*) AS n FROM plugin_user_state WHERE config IS NOT NULL AND config NOT IN ('','{}')"),
+        obsidian_rows: countOf("SELECT COUNT(*) AS n FROM knowledge_connectors WHERE provider='obsidian'"),
+        obsidian_index: countOf("SELECT COUNT(*) AS n FROM knowledge_index_entries WHERE provider='obsidian'"),
+      };
+      this.db.exec(`CREATE TABLE IF NOT EXISTS plugin_custom_manifests (
+        owner_type TEXT NOT NULL, owner_user_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
+        manifest_json TEXT NOT NULL, author_id TEXT NOT NULL, author_name TEXT NOT NULL DEFAULT '',
+        source_kind TEXT NOT NULL DEFAULT 'self', source_hash TEXT NOT NULL DEFAULT '',
+        review_status TEXT NOT NULL DEFAULT 'unreviewed', distribution_mark TEXT NOT NULL DEFAULT '',
+        created_at TEXT, updated_at TEXT,
+        PRIMARY KEY (owner_type, owner_user_id, plugin_id))`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS plugin_shares (
+        share_code TEXT PRIMARY KEY, author_owner_type TEXT NOT NULL, author_owner_id TEXT NOT NULL,
+        plugin_id TEXT NOT NULL, manifest_json TEXT NOT NULL, manifest_hash TEXT NOT NULL,
+        author_id TEXT NOT NULL, author_name TEXT NOT NULL DEFAULT '',
+        review_status TEXT NOT NULL DEFAULT 'unreviewed', distribution_mark TEXT NOT NULL DEFAULT '',
+        created_at TEXT, revoked INTEGER NOT NULL DEFAULT 0)`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS plugin_audit_logs (
+        id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
+        author_owner_type TEXT NOT NULL DEFAULT '', author_owner_id TEXT NOT NULL DEFAULT '',
+        actor_owner_type TEXT NOT NULL DEFAULT '', actor_owner_id TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL, capability TEXT NOT NULL DEFAULT '', ok INTEGER NOT NULL DEFAULT 1,
+        detail_json TEXT NOT NULL DEFAULT '{}', created_at TEXT)`);
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_plugin_audit_actor ON plugin_audit_logs(actor_owner_type, actor_owner_id, created_at)');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_plugin_audit_author ON plugin_audit_logs(author_owner_type, author_owner_id, created_at)');
+      this.db.exec(`CREATE TABLE IF NOT EXISTS plugin_distribution_marks (
+        mark TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
+        author_owner_type TEXT NOT NULL DEFAULT '', author_owner_id TEXT NOT NULL DEFAULT '',
+        distributed_to_owner_type TEXT NOT NULL DEFAULT '', distributed_to_owner_id TEXT NOT NULL DEFAULT '',
+        channel TEXT NOT NULL DEFAULT 'share', source_hash TEXT NOT NULL DEFAULT '', created_at TEXT)`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS plugin_grants (
+        owner_type TEXT NOT NULL, owner_user_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
+        grant_source TEXT NOT NULL, created_at TEXT,
+        PRIMARY KEY (owner_type, owner_user_id, plugin_id, grant_source))`);
+      this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (key TEXT PRIMARY KEY, applied_at TEXT)');
+      const marker = this.db.prepare("SELECT key FROM schema_migrations WHERE key='plugin_center_p1_v1'").get() as any;
+      if (!marker) {
+        this.db.prepare("INSERT OR IGNORE INTO schema_migrations (key, applied_at) VALUES ('plugin_center_p1_v1', ?)").run(now());
+        const after = {
+          skills: countOf('SELECT COUNT(*) AS n FROM skills'),
+          skill_mounts: countOf('SELECT COUNT(*) AS n FROM skill_mounts'),
+          state_rows: countOf('SELECT COUNT(*) AS n FROM plugin_user_state'),
+          state_with_config: countOf("SELECT COUNT(*) AS n FROM plugin_user_state WHERE config IS NOT NULL AND config NOT IN ('','{}')"),
+          obsidian_rows: countOf("SELECT COUNT(*) AS n FROM knowledge_connectors WHERE provider='obsidian'"),
+          obsidian_index: countOf("SELECT COUNT(*) AS n FROM knowledge_index_entries WHERE provider='obsidian'"),
+        };
+        this.logger.log('migrate: plugin_center_p1_v1 before=' + JSON.stringify(before) + ' after=' + JSON.stringify(after));
+      }
+    } catch (e) {
+      this.logger.warn(`migrate plugin_center_p1 failed: ${(e as Error).message}`);
+    }
     // 素材库 P0 迁移（saved_at/saved_from + 存量回填）见 migrateSourcesSaved
     this.migrateSourcesSaved(cols);
     // 平台内容统一模型：老库补 form/digest/作者/reads/watch/视频/话题/块/完整度列，

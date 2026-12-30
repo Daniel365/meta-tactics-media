@@ -72,6 +72,8 @@
         <span v-if="view.state !== 'ready'" class="text-[12px] text-muted-foreground">
           {{ view.nextActionLabel ? `下一步：${view.nextActionLabel}` : '就绪后功能入口可用。' }}
         </span>
+        <span v-if="!view.reviewed && !view.builtin" class="rounded-md border border-amber-500/40 bg-amber-400/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">用户分享 · 未经审核</span>
+        <Button v-if="view.isAuthor" size="sm" :disabled="sharing" @click="makeShare">{{ sharing ? '生成中…' : '分享链接' }}</Button>
         <Button
           v-if="view.plugin"
           size="sm"
@@ -83,6 +85,14 @@
 
       <template #basic>
         <div class="grid gap-3.5">
+          <div v-if="shareUrl" class="grid gap-1.5 rounded-lg border border-amber-500/40 bg-amber-400/10 px-3 py-2 text-[12.5px]">
+            <p><b>分享链接</b>（未经审核标识会展示给对方，安装前看权限清单）</p>
+            <div class="flex gap-2"><Input :model-value="shareUrl" size="sm" readonly class="font-mono text-[11.5px]" /><Button size="sm" @click="copyShare">复制</Button></div>
+          </div>
+          <div v-if="gateNeeded" class="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-400/10 px-3 py-2 text-[12.5px]">
+            <span>这个插件需要会员或积分才能安装使用。</span>
+            <Button size="sm" variant="primary" @click="gateOpen = true">看开通 / 买断 / 试用</Button>
+          </div>
           <div v-if="view.state !== 'ready'" class="grid gap-1.5">
             <p class="text-[12px] font-medium text-muted-foreground">安装步骤</p>
             <ol class="grid list-decimal gap-1 pl-5 text-[13px] leading-relaxed text-muted-foreground">
@@ -122,6 +132,7 @@
             :schema="view.configSchema"
             :model-value="configDraft"
             :saving="savingConfig"
+            :server-errors="configErrors"
             @update:model-value="(v) => (configDraft = v)"
             @save="saveConfig"
           />
@@ -139,6 +150,13 @@
       </template>
 
       <template #records>
+        <p v-if="auditMessage" class="mb-2 text-[12px] text-amber-700 dark:text-amber-400">{{ auditMessage }}</p>
+        <ul v-if="auditItems.length" class="mb-2 grid gap-1.5" data-plugin-audit>
+          <li v-for="(it, i) in auditItems" :key="it.id ?? i" class="flex flex-wrap gap-x-2 text-[12px] text-muted-foreground">
+            <span>{{ formatTime(it.created_at) }}</span><span>{{ it.action_label || it.action }}</span>
+            <span v-if="it.result">{{ it.result }}</span><span v-if="it.detail" class="break-words">{{ it.detail }}</span>
+          </li>
+        </ul>
         <ul v-if="events.length" class="grid gap-1.5">
           <li v-for="(e, i) in events" :key="i" class="flex flex-wrap gap-x-2 text-[12px] leading-relaxed text-muted-foreground">
             <span>{{ formatTime(e.at) }}</span>
@@ -146,7 +164,7 @@
             <span v-if="e.detail" class="min-w-0 break-words">{{ e.detail }}</span>
           </li>
         </ul>
-        <p v-else class="text-[12.5px] text-muted-foreground">暂无记录。检测、启停与保存配置后会在这里留下真实记录。</p>
+        <p v-else-if="!auditItems.length" class="text-[12.5px] text-muted-foreground">暂无记录。检测、启停、授权与调用后会在这里留下真实记录（不含凭证）。</p>
       </template>
 
       <template #footer>
@@ -165,6 +183,7 @@
       @keep="confirmUninstall(false)"
       @purge="confirmUninstall(true)"
     />
+    <PluginMemberGateDialog v-model="gateOpen" :view="view" :ctx="pricingCtx" @done="reload(false)" />
     <PublishExtensionGuideDialog v-model="host.guideOpen.value" />
   </div>
 </template>
@@ -174,7 +193,8 @@
  * 插件详情（P0 五层重建，规范 §5）：状态一句话→主操作→常用配置→高级折叠→记录。
  * 知识/本地桥/浏览器扩展同构；分支按 type/runtime 派生，安装步骤数据驱动。
  */
-import { settingDefaultValue } from '~/types/plugin';
+import { settingDefaultValue, type PluginAuditItem, type PluginPricingContext } from '~/types/plugin';
+import { needsMemberGate } from '~/components/plugin-core/model';
 
 definePageMeta({ title: '插件详情' });
 
@@ -187,6 +207,14 @@ const uninstalling = ref(false);
 const savingConfig = ref(false);
 const permBusyKey = ref('');
 const configDraft = ref<Record<string, any>>({});
+const configErrors = ref<Array<{ key: string; message: string }>>([]);
+const gateOpen = ref(false);
+const pricingCtx = ref<PluginPricingContext | null>(null);
+const shareUrl = ref('');
+const sharing = ref(false);
+const auditItems = ref<PluginAuditItem[]>([]);
+const auditMessage = ref('');
+const gateNeeded = computed(() => !!view.value && (view.value.memberGate ? !view.value.memberGate.allowed : needsMemberGate(view.value, pricingCtx.value)));
 
 const pluginId = computed(() => String(route.params.id ?? ''));
 const view = computed(() => host.viewOf(pluginId.value));
@@ -233,6 +261,12 @@ const reload = async (detect = true) => {
     syncConfigDraft();
     if (detect && view.value) await host.detect(view.value);
     await center.loadEvents(pluginId.value);
+    const audit = await center.loadPluginAudit(pluginId.value);
+    auditItems.value = audit.items;
+    auditMessage.value = audit.message;
+    pricingCtx.value = view.value?.memberGate
+      ? { paid_enabled: !!view.value.memberGate.paid_enabled, member_tier: view.value.memberGate.current_tier, member_active: view.value.memberGate.current_tier !== 'none', member_gate: view.value.memberGate }
+      : await center.loadPricingContext(pluginId.value);
     syncConfigDraft();
   } finally {
     loading.value = false;
@@ -244,6 +278,7 @@ const saveConfig = async (values: Record<string, any>) => {
   savingConfig.value = true;
   try {
     const result = await center.saveSettings(view.value.id, values);
+    configErrors.value = result.errors ?? [];
     if (result.ok) {
       await center.refresh(true);
       syncConfigDraft();
@@ -274,6 +309,18 @@ const confirmUninstall = async (purge: boolean) => {
   }
 };
 
+const makeShare = async () => {
+  if (!view.value || sharing.value) return;
+  sharing.value = true;
+  try {
+    const r = await center.sharePlugin(view.value.id);
+    if (r.ok) shareUrl.value = r.share_url.startsWith('http') ? r.share_url : `${location.origin}${r.share_url}`;
+  } finally { sharing.value = false; }
+};
+const copyShare = async () => {
+  try { await navigator.clipboard.writeText(shareUrl.value); notify('分享链接已复制'); }
+  catch { notify('复制失败，请手动选中链接复制'); }
+};
 const eventLabel = (kind: string) =>
   ({ scan: '扫描', toggle: '启停', settings: '保存配置', probe: '检测', engine: '引擎' })[kind] ?? '事件';
 const formatTime = (raw: string) => String(raw).slice(0, 16).replace('T', ' ');
