@@ -148,14 +148,15 @@
         <div class="grid content-start gap-2.5">
           <!--
             批选操作条。参考站在批选后给的是「批量提取 N 条」，我们原来只有「批量加入收藏」，
-            而提取全文恰恰是最常批量的动作（一屏十条，逐条点太慢）。两个都保留。
+            而提取全文恰恰是最常批量的动作（一屏十条，逐条点太慢）。两个都保留；
+            加入素材库走 batch-save 幂等置 1，已加入的不会被 toggle 反向取消。
           -->
           <div v-if="batchIds.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5 text-[11.5px]" data-batch-bar>
             已批选 {{ batchIds.length }} 条
             <Button size="sm" variant="dark" class="h-7 text-[11.5px]" :disabled="batchBusy" @click="batchExtract">
-              {{ batchBusy ? '排队中…' : `批量提取 ${batchIds.length} 条` }}
+              {{ batchBusyKind === 'extract' ? '排队中…' : `批量提取 ${batchIds.length} 条` }}
             </Button>
-            <Button size="sm" class="h-7 text-[11.5px]" :disabled="batchBusy" @click="batchSave">{{ batchBusy ? '处理中…' : '批量加入收藏' }}</Button>
+            <Button size="sm" class="h-7 text-[11.5px]" :disabled="batchBusy" data-batch-save-to-library @click="batchSave">{{ batchBusyKind === 'save' ? '加入中…' : '批量加入素材库' }}</Button>
             <Button size="sm" variant="ghost" class="h-7 text-[11.5px]" @click="batchIds = []">清空选择</Button>
           </div>
 
@@ -176,6 +177,7 @@
                 :item="item"
                 :platform-label="platformLabel(item.platform || 'other')"
                 :checked="batchIds.includes(item.id)"
+                :saving="savingIds.includes(String(item.id))"
                 @open="openPreview('radar', i)"
                 @action="onCardAction"
                 @save="toggleSave"
@@ -243,7 +245,7 @@
 
     <!-- 素材库：与选题雷达/对标账号平级的切换组件（复用 LibraryBrowser） -->
     <template v-else-if="tab === 'library'">
-      <LibraryBrowser />
+      <LibraryBrowser embedded @go-sources="tab = 'radar'" />
     </template>
 
     <!-- 视频情报（能力保留，入口降级） -->
@@ -344,6 +346,7 @@
       v-model:index="previewIndex"
       :items="previewItems"
       :workspace-id="workspace?.id"
+      @saved-change="syncSavedChange"
     />
 
     <LibraryImportDrawer v-model="importOpen" @imported="onImported" />
@@ -365,6 +368,7 @@
       @write="onCardAngle"
       @rewrite="onCardRewrite"
       @extract="extractTranscript"
+      @saved-change="syncSavedChange"
     />
 
     <!-- 右侧筛选抽屉：与页面共享 useSourcesFilter 的 filters ref（P0 红线：单一状态源） -->
@@ -424,6 +428,11 @@ import ContentCard from '~/components/platform-content/ContentCard.vue';
 import { fmtStat } from '~/components/platform-content/types';
 import BenchmarkPanel from '~/components/sources/BenchmarkPanel.vue';
 import TopicTrendDrawer from '~/components/sources/TopicTrendDrawer.vue';
+import { applySavedState, useLibrarySave, type SavedChange } from '~/composables/useLibrarySave';
+
+const { setSaved, batchSetSaved, ensureSavedForWrite } = useLibrarySave();
+/** 加入/移出在飞的卡片 id：原按钮 loading，防连点 */
+const savingIds = ref<string[]>([]);
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -578,8 +587,8 @@ const ENTRY_DESC = {
   radar: '发现热点与采集结果，挑一条素材进入成稿。',
   topics: '按你的赛道看这期变化，挑一条直接写稿。',
   accounts: '看同类账号的爆款作品，学他们怎么选题。',
-  import: '贴链接、解析文章、粘文案或上传文件，把自己的素材收进库。',
-  library: '按账号整理已入库素材，复用全文与知识。',
+  import: '贴链接、解析文章、粘文案或上传文件，把自己的素材收进素材库。',
+  library: '你挑中的素材都在这里，复用全文与知识。',
   videoIntel: '抓今日热榜、关键词与账号作品做视频情报。',
 } as const;
 const sourceCards = computed(() => [
@@ -679,9 +688,10 @@ const { filters, filtered, activeChips, activeCount, platformLabel, countByPlatf
 const boardItems = computed(() => filtered.value);
 
 
-/** 批选：落到后端已有的 /save 接口，等价于批量收藏 */
+/** 批选：批量加入走 batch-save 幂等置 1（已加入的不会被反向取消） */
 const batchIds = ref<string[]>([]);
 const batchBusy = ref(false);
+const batchBusyKind = ref<'' | 'save' | 'extract'>('');
 /** 手动重新补采结果合并回列表行（保留列表专属的分析字段，不整表刷新） */
 const onEnriched = (res: any) => {
   const idx = items.value.findIndex((it) => String(it.id) === String(res?.id));
@@ -701,17 +711,27 @@ const toggleBatch = (item: any) => {
 };
 const batchSave = async () => {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
-  if (!id || !batchIds.value.length) return;
+  if (!id || !batchIds.value.length || batchBusy.value) return;
+  const ids = [...batchIds.value];
   batchBusy.value = true;
+  batchBusyKind.value = 'save';
   try {
-    await Promise.all(batchIds.value.map((sid) => api.post(`/workspaces/${id}/sources/${sid}/save`, {})));
-    notify(`已收藏 ${batchIds.value.length} 条选题`);
+    const updated = await batchSetSaved({ workspaceId: id, ids, saved: true, saved_from: 'batch' });
+    // 状态即时同步回列表行，不整表刷新（刷新会丢批选与滚动位置）
+    const now = new Date().toISOString();
+    for (const item of items.value) {
+      if (!ids.includes(item.id)) continue;
+      if (!item.saved) item.saved_at = now;
+      item.saved = true;
+      item.saved_from = item.saved_from ?? 'batch';
+    }
+    notify(updated > 0 ? `已加入素材库 ${updated} 条` : '所选素材已在素材库');
     batchIds.value = [];
-    await load();
   } catch (e: any) {
-    notify(e.message ?? '批量收藏失败');
+    notify(e.message ?? '批量加入素材库失败');
   } finally {
     batchBusy.value = false;
+    batchBusyKind.value = '';
   }
 };
 
@@ -724,6 +744,7 @@ const batchExtract = async () => {
   if (!id || !batchIds.value.length) return;
   const ids = [...batchIds.value];
   batchBusy.value = true;
+  batchBusyKind.value = 'extract';
   try {
     const res = await api.post(`/workspaces/${id}/sources/extract/batch`, { source_ids: ids, seconds: 1800 });
     const queued = Number(res?.queued ?? 0);
@@ -744,6 +765,7 @@ const batchExtract = async () => {
     notify(e.message ?? '批量提取失败');
   } finally {
     batchBusy.value = false;
+    batchBusyKind.value = '';
   }
 };
 
@@ -904,12 +926,35 @@ const collect = async (mode: 'rules' | 'hot' = 'rules') => {
 
 const onImported = () => { importOpen.value = false; notify('导入完成'); void load(); };
 
+/** 详情/抽屉里加入移出后，同步回选题列表与预览列表同一条，不刷新丢状态 */
+const syncSavedChange = (change: SavedChange) => {
+  for (const list of [items.value, previewItems.value]) {
+    const hit = list.find((i) => String(i.source_id ?? i.id) === change.id);
+    if (hit) applySavedState(hit, change);
+  }
+  if (actionItem.value && String(actionItem.value.id) === change.id) applySavedState(actionItem.value, change);
+};
+
+/** 选题卡加入/移出素材库：幂等设定（saved_from=topic_card），状态即时同步 */
 const toggleSave = async (item: any) => {
+  const wsId = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  const sid = String(item?.id ?? '');
+  if (!wsId || !sid || savingIds.value.includes(sid)) return;
+  savingIds.value = [...savingIds.value, sid];
   try {
-    await api.post(`/workspaces/${workspace.value?.id}/sources/${item.id}/save`, {});
-    item.saved = !item.saved;
+    const change = await setSaved({
+      workspaceId: wsId,
+      id: sid,
+      saved: !item.saved,
+      saved_from: 'topic_card',
+      item,
+    });
+    syncSavedChange(change);
+    notify(change.saved ? '已加入素材库' : '已移出素材库');
   } catch (e: any) {
     notify(e.message ?? '操作失败');
+  } finally {
+    savingIds.value = savingIds.value.filter((x) => x !== sid);
   }
 };
 
@@ -987,7 +1032,12 @@ const onCardAction = ({ kind, item }: { kind: SourceActionKind; item: any }) => 
  * theme/audience/contents/rules。上一版只带 borrowed/how/hook，成稿页拿不到
  * 「具体做法 / 主拍法 / 镜头内容」，补出来的稿子和切口对不上。
  */
-const onCardAngle = ({ item, topic }: { item: any; topic: any }) => {
+const onCardAngle = async ({ item, topic }: { item: any; topic: any }) => {
+  // 写动作自动加入明示：未加入先加入素材库并 toast，再进成稿
+  const wsId = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (await ensureSavedForWrite({ workspaceId: wsId, item })) {
+    syncSavedChange({ id: String(item.id), saved: true, saved_at: item.saved_at ?? null, saved_from: item.saved_from ?? 'write_action' });
+  }
   const title = topic?.title || item?.title || '';
   const pkg = encodeURIComponent(JSON.stringify({
     title,
@@ -1027,6 +1077,11 @@ const markSourceDone = async (item: any, titleOverride?: string): Promise<string
 };
 
 const onCardRewrite = async (item: any) => {
+  // 写动作自动加入明示：未加入先加入素材库并 toast，再带入成稿
+  const wsId = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (await ensureSavedForWrite({ workspaceId: wsId, item })) {
+    syncSavedChange({ id: String(item.id), saved: true, saved_at: item.saved_at ?? null, saved_from: item.saved_from ?? 'write_action' });
+  }
   actionDrawerOpen.value = false;
   const sourceId = String(item?.id ?? '');
   const title = String(item?.title ?? '');

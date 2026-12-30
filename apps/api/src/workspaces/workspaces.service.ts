@@ -446,8 +446,10 @@ export class WorkspacesService {
         const srcs = this.db.all('SELECT * FROM sources WHERE workspace_id = ?', id);
         for (const r of srcs as any[]) {
           this.db.run(
-            'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            uid(), nid, r.platform, r.title, r.author, r.url, r.kind, r.fans, r.likes, r.published_at, r.fulltext, r.saved, r.created_at,
+            'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,saved_at,saved_from,library_favorite,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            uid(), nid, r.platform, r.title, r.author, r.url, r.kind, r.fans, r.likes, r.published_at, r.fulltext, r.saved,
+            r.saved ? (r.saved_at ?? r.created_at) : null, r.saved ? (r.saved_from ?? 'migration') : null,
+            r.library_favorite ?? 0, r.created_at,
           );
         }
       }

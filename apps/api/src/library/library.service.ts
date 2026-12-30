@@ -1,4 +1,6 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException, ConflictException, Injectable, Logger, NotFoundException,
+} from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { SourcesService } from '../sources/sources.service';
 import { isRealTranscript } from '../sources/source-analysis.service';
@@ -30,7 +32,12 @@ export interface LibraryItem {
   type: LibraryItemType;
   author: string;
   cover: string;
+  /** 库内精选（星标）旧字段名，兼容保留；新代码读 library_favorite */
   favorite: boolean;
+  library_favorite: boolean;
+  saved: boolean;
+  saved_at: string | null;
+  saved_from: string | null;
   createdAt: string;
   /** 真实语料行的 sources.id（TEXT 主键）：有值说明这条素材能反查到原视频，预览层可走视频情报 */
   source_id?: string;
@@ -54,11 +61,12 @@ export interface LibraryTask {
 }
 
 /**
- * 素材库 = 当前工作台 sources 的视图。
+ * 素材库 = 当前工作台 sources 中 saved=1 的子集（选题池 = 全部 sources）。
+ * library_favorite = 库内精选（星标，置顶排序 P1 再做）。
  *
  * 以前这里是进程级内存 Map，启动时还从全库抓了任意工作台的前 14 条语料，
  * 结果所有账号看到同一份列表、收藏/删除互相影响、导入落不到自己的台。
- * 现在列表/详情/收藏/删除/导入全部按 workspace_id 查 sources 行，
+ * 现在列表/详情/精选/删除/导入全部按 workspace_id 查 sources 行，
  * 不再有内存态或跨台兜底；控制器挂在 /workspaces/:id 下由守卫校验成员归属。
  */
 @Injectable()
@@ -134,6 +142,10 @@ export class LibraryService {
       // 走本工作台的封面代理（服务端补 Referer 并缓存，浏览器不直连会过期的签名直链）
       cover: hasCover ? `/api/workspaces/${ws}/library/${encodeURIComponent(id)}/cover` : '',
       favorite: Number(r.library_favorite ?? 0) === 1,
+      library_favorite: Number(r.library_favorite ?? 0) === 1,
+      saved: Number(r.saved ?? 0) === 1,
+      saved_at: r.saved_at ? String(r.saved_at) : null,
+      saved_from: r.saved_from ? String(r.saved_from) : null,
       createdAt: String(r.created_at ?? now()),
       source_id: id,
       cover_source_url: String(r.cover_url ?? ''),
@@ -177,8 +189,10 @@ export class LibraryService {
     pageSize?: string | number;
   }) {
     if (!this.db?.db) return { items: [], total: 0, page: 1, pageSize: 12 };
+    // 素材库只列 saved=1；默认按加入时间倒序（saved_at 空靠后），再按创建时间倒序
     const rows = this.db.all(
-      'SELECT * FROM sources WHERE workspace_id=? ORDER BY created_at DESC',
+      `SELECT * FROM sources WHERE workspace_id=? AND saved=1
+        ORDER BY (saved_at IS NULL OR saved_at='') ASC, saved_at DESC, created_at DESC`,
       workspaceId,
     ) as any[];
 
@@ -205,12 +219,8 @@ export class LibraryService {
     const page = Math.max(1, Number(query?.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(query?.pageSize) || 12));
 
-    // 排序：可播的真实素材 > 有封面 > 新。
-    // 演示文案没有封面、签名直链作品不能播，都压在后面，首屏才不会全是色块或死链。
-    const score = (i: LibraryItem) => (i.video_ready ? 2 : 0) + (i.cover ? 1 : 0);
-    let list = rows.map((r) => this.toItem(r, workspaceId)).sort(
-      (a, b) => score(b) - score(a) || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
-    );
+    // 排序以 SQL 的 saved_at DESC 为准（最近加入在前），这里不再二次打分重排
+    let list = rows.map((r) => this.toItem(r, workspaceId));
     if (q) list = list.filter((item) =>
       item.title.toLowerCase().includes(q) ||
       item.author.toLowerCase().includes(q) ||
@@ -268,6 +278,7 @@ export class LibraryService {
           cover_url: String(meta?.cover_url ?? '').trim(),
           kind: 'work',
           saved: 1,
+          saved_from: 'import',
         });
       } else if (meta) {
         // 解析出的元信息补进 sources 行：只补缺失/占位项，不覆盖平台返回的有效值
@@ -399,6 +410,10 @@ export class LibraryService {
       source: item.source,
       type: item.type,
       favorite: item.favorite,
+      library_favorite: item.library_favorite,
+      saved: item.saved,
+      saved_at: item.saved_at,
+      saved_from: item.saved_from,
       createdAt: item.createdAt,
       published_at: String(src?.published_at ?? ''),
       source_id: sid,
@@ -439,8 +454,30 @@ export class LibraryService {
     return task;
   }
 
+  /** 是否被流水线/一稿多吃引用（content_threads）；表/列缺失时防御式返回 false */
+  private isReferenced(workspaceId: string, id: string): boolean {
+    try {
+      const cols = (this.db.all('PRAGMA table_info(content_threads)') as any[])
+        .map((c) => String(c.name));
+      if (!cols.includes('source_id')) return false;
+      const hasRepurpose = cols.includes('repurpose');
+      const sql = 'SELECT 1 AS x FROM content_threads WHERE workspace_id=?'
+        + ' AND (source_id=? OR id=?'
+        + (hasRepurpose ? " OR instr(COALESCE(repurpose,''), ?) > 0" : '')
+        + ') LIMIT 1';
+      const args: any[] = [workspaceId, id, id];
+      if (hasRepurpose) args.push('"source_id":"' + id + '"');
+      return Boolean(this.db.get(sql, ...args));
+    } catch {
+      return false;
+    }
+  }
+
   remove(workspaceId: string, id: string) {
     this.rowOf(workspaceId, id);
+    if (this.isReferenced(workspaceId, id)) {
+      throw new ConflictException('已被流水线/一稿多吃引用，不能删除，可先移出素材库');
+    }
     // 配图单独成表，没有外键级联；先删图再删素材行（均已校验归属）
     try { this.db.run('DELETE FROM source_images WHERE source_id=?', id); } catch { /* 配图表缺失时忽略 */ }
     this.db.run('DELETE FROM sources WHERE id=? AND workspace_id=?', id, workspaceId);
@@ -451,5 +488,21 @@ export class LibraryService {
       }
     }
     return { ok: true, id };
+  }
+
+  /** 批量真删除：逐条删，被引用/不存在的跳过并回明原因，不整批失败 */
+  removeBatch(workspaceId: string, ids: string[]) {
+    const unique = [...new Set((ids ?? []).map((x) => String(x ?? '').trim()).filter(Boolean))];
+    const deleted: string[] = [];
+    const skipped: Array<{ id: string; reason: string }> = [];
+    for (const id of unique) {
+      try {
+        this.remove(workspaceId, id);
+        deleted.push(id);
+      } catch (e: any) {
+        skipped.push({ id, reason: String(e?.message ?? '删除失败') });
+      }
+    }
+    return { ok: true, deleted, skipped };
   }
 }

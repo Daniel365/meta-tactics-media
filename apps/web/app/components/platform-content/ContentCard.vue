@@ -8,7 +8,7 @@
         比例接近时 cover 轻裁且焦点偏上不切头），无图用 600×800 竖向
         平台底图整列撑满（见 CoverImage compact）。
       · 名次/平台徽标在文字区首行，不压封面；封面只留时长/图数小角标
-        与可选的收藏/选择钮，视频形态不再叠「视频」文字牌。
+        与可选的精选星标/选择钮，视频形态不再叠「视频」文字牌。
       · 文字区行高写死：徽标行 18 / 标题两行 / 作者行 20 / 指标行 18 /
         操作行 24，作者与指标单行不换行，同轨卡片等高、基线对齐。
       · 整卡点击（封面区 + 文字区）emit open 弹详情，卡内按钮 stop 冒泡；
@@ -94,8 +94,10 @@
         <button
           v-if="favorite !== undefined"
           type="button"
-          :aria-label="favorite ? '取消收藏' : '收藏'"
+          :aria-label="favorite ? `取消${favoriteLabel}` : favoriteLabel"
+          :title="favorite ? `取消${favoriteLabel}` : favoriteLabel"
           :aria-pressed="favorite"
+          data-card-favorite
           :class="cn(
             'grid h-5 w-5 place-items-center rounded-[5px] border border-white/50 bg-black/40 backdrop-blur-sm transition hover:bg-black/60',
             favorite ? 'opacity-100' : 'sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100',
@@ -171,7 +173,9 @@ const props = withDefaults(defineProps<{
   selectable?: boolean;
   selected?: boolean;
   favorite?: boolean;
-}>(), { layout: 'vertical', selectable: false, selected: false });
+  /** 星标语义文案：素材库内是「精选」，不再叫收藏（加入素材库走显式按钮，不用星标） */
+  favoriteLabel?: string;
+}>(), { layout: 'vertical', selectable: false, selected: false, favoriteLabel: '精选' });
 
 const emit = defineEmits<{
   open: [];

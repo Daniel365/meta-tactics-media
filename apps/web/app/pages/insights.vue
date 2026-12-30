@@ -336,7 +336,7 @@
                 <span class="truncate rounded-full bg-secondary px-1.5 py-0.5 text-[10px] font-medium leading-[14px] text-foreground/80">{{ item.rail_label }}</span>
               </template>
               <template #actions>
-                <Button size="sm" variant="ghost" class="h-6 px-2 text-[11.5px]" @click.stop="navigateTo(`/writing?source=${item.id}`)">写这条</Button>
+                <Button size="sm" variant="ghost" class="h-6 px-2 text-[11.5px]" @click.stop="writeItem(item)">写这条</Button>
               </template>
             </ContentCard>
           </div>
@@ -351,6 +351,7 @@
       v-model:index="topPreviewIndex"
       :items="topPreviewItems"
       :workspace-id="workspace?.id"
+      @saved-change="syncSavedChange"
     />
   </div>
 </template>
@@ -364,6 +365,9 @@ import SnapshotTrendSection from '~/components/sources/SnapshotTrendSection.vue'
 import { useBenchmark } from '~/composables/useBenchmark';
 import { fmtStat } from '~/components/platform-content/types';
 import { SOURCE_PLATFORMS } from '~/composables/useSourcesFilter';
+import { applySavedState, useLibrarySave, type SavedChange } from '~/composables/useLibrarySave';
+
+const { ensureSavedForWrite } = useLibrarySave();
 import { chartAxes, chartColors, chartLegend, chartTooltip, seriesColors } from '~/utils/chart-theme';
 
 const api = useApi();
@@ -536,6 +540,22 @@ const openTopPreview = (idx: number) => {
   topPreviewIndex.value = Math.min(Math.max(idx, 0), Math.max(topPreviewItems.value.length - 1, 0));
   topPreviewOpen.value = true;
 };
+/** 详情里加入/移出后同步回分析数据同一条 */
+const syncSavedChange = (change: SavedChange) => {
+  for (const list of [data.value?.top_items ?? [], topPreviewItems.value]) {
+    const hit = list.find((i: any) => String(i.source_id ?? i.id) === change.id);
+    if (hit) applySavedState(hit, change);
+  }
+};
+/** 写动作自动加入明示：未加入先加入素材库并 toast，再进成稿 */
+const writeItem = async (item: any) => {
+  if (!item?.id) return;
+  const wsId = await resolveWs();
+  if (await ensureSavedForWrite({ workspaceId: wsId, item })) {
+    syncSavedChange({ id: String(item.id), saved: true, saved_at: item.saved_at ?? null, saved_from: item.saved_from ?? 'write_action' });
+  }
+  await navigateTo(`/writing?source=${item.id}`);
+};
 /** 下钻协议：筛选参数经 URL query 交给选题页（platforms/keyword/kinds/forms/days/sort）；无平台不传 platforms，不让选题页归一出「其他」 */
 const drill = (d: any = {}) => {
   const query: Record<string, string> = {};
@@ -549,7 +569,10 @@ const drill = (d: any = {}) => {
   navigateTo({ path: '/sources', query });
 };
 const datumOf = (params: any) => params?.datum?.datum ?? params?.datum ?? {};
-const onScatterClick = (params: any) => { const id = datumOf(params).id; if (id) navigateTo(`/writing?source=${id}`); };
+const onScatterClick = (params: any) => {
+  const datum = datumOf(params);
+  if (datum.id) void writeItem(datum);
+};
 
 const collect = async () => {
   const id = await resolveWs();

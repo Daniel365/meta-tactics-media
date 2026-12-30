@@ -36,7 +36,7 @@ export const SOURCE_PLATFORMS = PLATFORMS.filter((p) =>
 ).map((p) => ({ key: p.key, label: p.shortLabel }));
 
 export const ANGLE_OPTIONS = ['全部', '低粉爆款', '上升热点', '今日热搜'] as const;
-export const SOURCE_OPTIONS = ['全部', '已采榜单', '我的收藏'] as const;
+export const SOURCE_OPTIONS = ['全部', '已采榜单', '已加入素材库'] as const;
 export const KIND_OPTIONS = ['全部', '视频', '图文'] as const;
 export const DAYS_OPTIONS = ['全部', '近 24 小时', '近 7 天', '近 30 天'] as const;
 
@@ -224,7 +224,8 @@ export function useSourcesFilter(items: Ref<any[]>) {
     else if (f.angle === '上升热点') list = list.filter((i) => i.kind === 'hot' || Number(i.growth) > 0);
     else if (f.angle === '今日热搜') list = list.filter((i) => i.kind === 'hot' || i.today_hot || Boolean(i.is_today));
 
-    if (f.source === '我的收藏') list = list.filter((i) => i.saved);
+    // 旧文案「我的收藏」兼容：副驾/旧链接可能还传旧值，口径同已加入素材库
+    if (f.source === '已加入素材库' || f.source === '我的收藏') list = list.filter((i) => i.saved);
     else if (f.source === '已采榜单') list = list.filter((i) => !i.saved && !i.imported);
 
     if (f.kind === '视频') list = list.filter((i) => i.kind !== 'image');
@@ -274,7 +275,7 @@ export function useSourcesFilter(items: Ref<any[]>) {
     const f = filters.value;
     const out: SourcesChip[] = [];
     for (const p of f.platforms) {
-      if (p === 'saved') out.push({ id: `platform:saved`, label: '我的收藏', group: 'platforms', value: p });
+      if (p === 'saved') out.push({ id: `platform:saved`, label: '已加入素材库', group: 'platforms', value: p });
       else out.push({ id: `platform:${p}`, label: platformLabel(p), group: 'platforms', value: p });
     }
     for (const k of f.topics) out.push({ id: `topic:${k}`, label: taxonomyLabel('topic', k), group: 'topics', value: k });
@@ -282,7 +283,7 @@ export function useSourcesFilter(items: Ref<any[]>) {
     for (const k of f.kinds) out.push({ id: `kind:${k}`, label: taxonomyLabel('kind', k), group: 'kinds', value: k });
     for (const k of f.forms) out.push({ id: `form:${k}`, label: FORM_OPTIONS.find((o) => o.key === k)?.label ?? k, group: 'forms', value: k });
     if (f.angle !== '全部') out.push({ id: `angle:${f.angle}`, label: f.angle, group: 'angle', value: f.angle });
-    if (f.source !== '全部') out.push({ id: `source:${f.source}`, label: f.source, group: 'source', value: f.source });
+    if (f.source !== '全部') out.push({ id: `source:${f.source}`, label: f.source === '我的收藏' ? '已加入素材库' : f.source, group: 'source', value: f.source });
     if (f.kind !== '全部') out.push({ id: `type:${f.kind}`, label: f.kind, group: 'kind', value: f.kind });
     if (f.days !== '全部') out.push({ id: `days:${f.days}`, label: f.days, group: 'days', value: f.days });
     const q = f.keyword.trim();

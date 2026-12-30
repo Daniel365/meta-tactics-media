@@ -6,7 +6,7 @@ import {
 const SET_FILTER_PLATFORM_DESCRIPTION = [
   `设置选题筛选（场景1核心）。平台用稳定 key：${PLATFORM_KEYS.join('/')}（共 ${PLATFORM_KEYS.length} 个）。`,
   `中文别名：${PLATFORMS.filter((p) => p.key !== 'other').map((p) => `${p.aliases.slice(0, 3).join('/')}→${p.key}`).join('；')}。`,
-  '「微信视频号 / 视频号」= wechat_channels，「微信公众号 / 微信」= wechat，不可混淆；「我的收藏」= saved（虚拟筛选项）。',
+  '「微信视频号 / 视频号」= wechat_channels，「微信公众号 / 微信」= wechat，不可混淆；「已加入素材库」（口语「我的收藏/收藏」）= saved（虚拟筛选项）。',
   `成片默认比例 ${RATIOS[0].key}（${ratioLabel(RATIOS[0].key)}）；「最近」归一化为「近 7 天」。`,
 ].join('');
 
@@ -170,7 +170,7 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
   },
   {
     name: 'saveSource',
-    description: '保存/收藏一条素材，复用 POST /sources/:sid/save。',
+    description: '把一条选题加入素材库（幂等），复用 POST /sources/:sid/save。',
     parameters: { type: 'object', required: ['sourceId'], properties: { sourceId: S('素材 id。') } },
     confirmRequired: false,
   },

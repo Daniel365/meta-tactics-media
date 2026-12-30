@@ -28,7 +28,7 @@
         <!-- 整卡点击弹详情；写稿走卡内显式按钮 -->
         <ContentCard v-if="pick" :item="pick" layout="horizontal" @open="openPickPreview">
           <template #actions>
-            <Button size="sm" variant="ghost" class="h-6 px-2 text-[11.5px]" @click.stop="navigateTo(`/writing?source=${pick.id}`)">写这条</Button>
+            <Button size="sm" variant="ghost" class="h-6 px-2 text-[11.5px]" @click.stop="writePick">写这条</Button>
           </template>
         </ContentCard>
         <div v-else class="rounded-[12px] border border-border bg-paper px-4 py-3.5 font-serif text-[15px] font-semibold leading-relaxed">
@@ -37,7 +37,7 @@
         <p v-if="!pick" class="text-[11.5px] text-muted">导入作品链接，或去选题雷达发现新内容。</p>
         <div class="mt-auto flex items-center justify-between gap-2 border-t border-border pt-3">
           <span class="font-mono text-[10.5px] uppercase tracking-wider text-muted">创作起点</span>
-          <Button variant="link" @click="navigateTo(pick ? `/writing?source=${pick.id}` : '/sources')">{{ pick ? '用这条写稿 →' : '去发现选题 →' }}</Button>
+          <Button variant="link" @click="pick ? writePick() : navigateTo('/sources')">{{ pick ? '用这条写稿 →' : '去发现选题 →' }}</Button>
         </div>
       </Card>
     </div>
@@ -97,6 +97,7 @@
       v-model:index="pickPreviewIndex"
       :items="pickPreviewItems"
       :workspace-id="wsId"
+      @saved-change="syncSavedChange"
     />
   </div>
 </template>
@@ -105,6 +106,9 @@
 import { Plus } from 'lucide-vue-next';
 import { usePipeline } from '~/composables/usePipeline';
 import ContentCard from '~/components/platform-content/ContentCard.vue';
+import { applySavedState, useLibrarySave, type SavedChange } from '~/composables/useLibrarySave';
+
+const { ensureSavedForWrite } = useLibrarySave();
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -140,6 +144,20 @@ const openPickPreview = () => {
   pickPreviewItems.value = sources.value.map((it) => ({ ...it, __preview_kind: 'source' }));
   pickPreviewIndex.value = pickIndex.value % sources.value.length;
   pickPreviewOpen.value = true;
+};
+/** 详情里加入/移出后同步回推荐池同一条 */
+const syncSavedChange = (change: SavedChange) => {
+  for (const list of [sources.value, pickPreviewItems.value]) {
+    const hit = list.find((i: any) => String(i.source_id ?? i.id) === change.id);
+    if (hit) applySavedState(hit, change);
+  }
+};
+/** 写动作自动加入明示：未加入先加入素材库并 toast，再进成稿 */
+const writePick = async () => {
+  const item = pick.value;
+  if (!item) return;
+  await ensureSavedForWrite({ workspaceId: wsId.value, item });
+  await navigateTo(`/writing?source=${item.id}`);
 };
 const doSearch = () => { if (keyword.value.trim()) navigateTo(`/sources?q=${encodeURIComponent(keyword.value.trim())}`); };
 

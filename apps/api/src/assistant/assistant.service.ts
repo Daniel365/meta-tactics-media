@@ -2639,7 +2639,7 @@ export class AssistantService implements OnModuleInit {
           ? this.db.get('SELECT id,saved,workspace_id FROM sources WHERE id=?', sourceId) : null;
         verified = !!row && Number(row.saved) === 1
           && (!run.workspace_id || String(row.workspace_id) === String(run.workspace_id));
-        verifyNote = verified ? '已回查 sources.saved=1' : '回查未确认收藏（sources.saved≠1 或不属本工作台）';
+        verifyNote = verified ? '已回查加入素材库（sources.saved=1）' : '回查未确认加入素材库（sources.saved≠1 或不属本工作台）';
       } else {
         verifyNote = '该 client 写操作无后端验真路径，不报成功';
       }

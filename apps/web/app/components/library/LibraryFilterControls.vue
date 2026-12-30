@@ -58,7 +58,7 @@
     </section>
 
     <section class="grid gap-1.5">
-      <Label label="收藏" />
+      <Label label="精选" />
       <div class="flex flex-wrap items-center gap-1.5">
         <button
           v-for="option in favoriteOptions"
@@ -75,7 +75,7 @@
     </section>
 
     <section class="grid gap-1.5">
-      <Label label="采集时间" />
+      <Label label="加入时间" />
       <div class="flex flex-wrap items-center gap-1.5">
         <button
           v-for="option in rangeOptions"
@@ -112,8 +112,8 @@ const emit = defineEmits<{
 
 const favoriteOptions: { value: FavoriteFilter; label: string }[] = [
   { value: 'all', label: '全部' },
-  { value: 'true', label: '已收藏' },
-  { value: 'false', label: '未收藏' },
+  { value: 'true', label: '已精选' },
+  { value: 'false', label: '未精选' },
 ];
 const rangeOptions: { value: RangeFilter; label: string }[] = [
   { value: 'all', label: '全部时间' },

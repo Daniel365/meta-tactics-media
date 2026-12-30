@@ -1,14 +1,12 @@
 <template>
-  <!-- 选题卡 = 平台内容卡 ContentCard + 雷达插槽（低粉徽标/⋯/完整度与手动重新补采）。 -->
+  <!-- 选题卡 = 平台内容卡 ContentCard + 雷达插槽（低粉徽标/⋯/加入素材库/完整度与手动重新补采）。 -->
   <ContentCard
     :item="item"
     selectable
     :selected="checked"
-    :favorite="Boolean(item.saved)"
     data-source-card
     :data-source-id="item.id"
     @update:selected="emit('batch', item)"
-    @favorite="emit('save', item)"
     @open="emit('open')"
   >
     <template #badges>
@@ -37,6 +35,26 @@
       </IconButton>
     </template>
     <template #footer>
+      <!-- 加入素材库是明确按钮态（不再用星标猜语义）：未加入描边、已加入实心打勾，一眼可辨；
+           点击幂等设定，loading 改原按钮，已加入再点是移出 -->
+      <button
+        type="button"
+        :aria-pressed="Boolean(item.saved)"
+        :title="item.saved ? '已在素材库，点击移出（选题池里还在）' : '把这条挑进素材库'"
+        :disabled="saving"
+        :class="cn(
+          'flex h-7 w-full items-center justify-center gap-1 rounded-lg border text-[12px] font-medium transition-colors disabled:opacity-60',
+          item.saved
+            ? 'border-primary bg-primary text-primary-foreground hover:bg-primary/90'
+            : 'border-border bg-background text-foreground hover:border-primary hover:text-primary',
+        )"
+        data-save-to-library
+        @click.stop="emit('save', item)"
+      >
+        <Check v-if="item.saved && !saving" class="h-3.5 w-3.5" />
+        <Plus v-else-if="!saving" class="h-3.5 w-3.5" />
+        {{ saving ? (item.saved ? '移出中…' : '加入中…') : item.saved ? '已加入素材库' : '加入素材库' }}
+      </button>
       <!-- 所有平台信息不全都可手动重新补采（force 绕自动冷却，loading 改原按钮） -->
       <CompletenessHint :content="content" :loading="enriching" @enrich="manualEnrich" />
       <p v-if="enrichNote" class="mt-1 text-[11px] leading-relaxed text-amber-600" data-enrich-note>{{ enrichNote }}</p>
@@ -45,7 +63,8 @@
 </template>
 
 <script setup lang="ts">
-import { MoreHorizontal } from 'lucide-vue-next';
+import { Check, MoreHorizontal, Plus } from 'lucide-vue-next';
+import { cn } from '~/lib/utils';
 import IconButton from '~/components/ui/IconButton.vue';
 import ContentCard from '~/components/platform-content/ContentCard.vue';
 import CompletenessHint from '~/components/platform-content/CompletenessHint.vue';
@@ -57,6 +76,8 @@ const props = defineProps<{
   item: any;
   checked?: boolean;
   platformLabel: string;
+  /** 加入/移出素材库请求在飞：原按钮 loading，防连点 */
+  saving?: boolean;
 }>();
 
 const emit = defineEmits<{

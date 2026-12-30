@@ -130,6 +130,8 @@ async function main() {
   assert.equal(rows[0].url, 'https://mp.weixin.qq.com/s/abc123');
   assert.equal(rows[0].author, '示例公众号');
   assert.equal(rows[0].saved, 1);
+  assert.equal(rows[0].saved_from, 'article_parse');
+  assert.ok(rows[0].saved_at);
   assert.ok(rows[0].fulltext.includes('正文内容'));
 
   // 防重复：同文带跟踪参数再存不建新行

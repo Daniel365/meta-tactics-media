@@ -445,6 +445,9 @@ import AuthorLine from '~/components/platform-content/AuthorLine.vue';
 import StatsLine from '~/components/platform-content/StatsLine.vue';
 import CompletenessHint from '~/components/platform-content/CompletenessHint.vue';
 import { FORM_LABEL, normalizeContent } from '~/components/platform-content/types';
+import { useLibrarySave, type SavedChange } from '~/composables/useLibrarySave';
+
+const { ensureSavedForWrite } = useLibrarySave();
 
 /**
  * 选题操作抽屉。
@@ -490,6 +493,8 @@ const emit = defineEmits<{
   rewrite: [item: any];
   /** 抽屉里点「先提取全文」 */
   extract: [item: any];
+  /** 写动作自动加入素材库后通知父列表同步 */
+  'saved-change': [change: SavedChange];
 }>();
 
 const api = useApi();
@@ -703,6 +708,18 @@ const freshnessLabel = computed(() => {
 
 const wsId = () => props.workspaceId || useWorkspace().value?.id || '';
 
+/** 拆解/分析是写动作：未加入先自动加入素材库明示，并通知父列表同步 */
+const ensureInLibrary = async () => {
+  if (await ensureSavedForWrite({ workspaceId: wsId(), item: props.item })) {
+    emit('saved-change', {
+      id: String(props.item.id),
+      saved: true,
+      saved_at: props.item.saved_at ?? null,
+      saved_from: props.item.saved_from ?? 'write_action',
+    });
+  }
+};
+
 /** GET 最近一份；mode 可选（angles 才有意义） */
 const fetchRecord = async (kind: 'angles' | 'copy', mode?: string) => {
   const id = wsId();
@@ -752,6 +769,7 @@ const generateAngles = async () => {
   busy.value = true;
   startClock();
   try {
+    await ensureInLibrary();
     const res = await api.post(`/workspaces/${id}/sources/${props.item.id}/analysis/angles`, {
       mode: angleMode.value,
       industry: angleMode.value === 'hotspot' ? industry.value.trim() : '',
@@ -772,6 +790,7 @@ const generateCopy = async () => {
   busy.value = true;
   startClock();
   try {
+    await ensureInLibrary();
     const res = await api.post(`/workspaces/${id}/sources/${props.item.id}/analysis/copy`, {});
     copyRecord.value = { payload: res, created_at: new Date().toISOString() };
   } catch (e: any) {

@@ -875,6 +875,8 @@ export class RepurposeService {
           blocks: [],
           source_ref: sourceRefOf(inherited, 0),
         };
+    // 写动作自动加入素材库：直达 source_id，或经 content 回源的原作 source_id
+    this.content.markSourceSaved(workspaceId, sourceId || String(content?.source_id ?? ''));
     // 先落 generating 占位：记录页立刻能看到状态，失败也留痕（status=failed）
     this.content.insertRepurpose({
       id: outId, workspace_id: workspaceId, content_id: contentId, source_id: sourceId,

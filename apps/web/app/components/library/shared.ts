@@ -15,7 +15,13 @@ export interface LibraryItem {
   source_id?: string;
   /** 是否有可播在线源：签名直链过期后不可播，只有上游稳定封面才可播 */
   video_ready?: boolean;
+  /** 库内精选星标（后端 library_favorite；favorite 是旧字段兼容） */
   favorite: boolean;
+  library_favorite?: boolean;
+  /** 素材库成员开关：库内列表只回 saved=1 */
+  saved?: boolean;
+  saved_at?: string | null;
+  saved_from?: string | null;
   createdAt: string;
   form?: string;
   kind?: string;
@@ -75,15 +81,21 @@ export interface TimelineGroup {
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
-/** createdAt 倒序分组：今天 / 昨天 / 近 7 天（按日） / 更早（按月）。 */
+/** 是否精选：认后端 library_favorite，旧 favorite 字段兜底 */
+export const isLibraryFavorite = (item: LibraryItem) => Boolean(item.library_favorite ?? item.favorite);
+
+/** 分组时间：优先加入时间 saved_at（素材库按加入倒序），没有才退回创建时间 */
+export const libraryItemTime = (item: LibraryItem) => item.saved_at || item.createdAt;
+
+/** 按加入时间倒序分组：今天 / 昨天 / 近 7 天（按日） / 更早（按月）。 */
 export const groupByTimeline = (items: LibraryItem[], now = new Date()): TimelineGroup[] => {
-  const sorted = [...items].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const sorted = [...items].sort((a, b) => new Date(libraryItemTime(b)).getTime() - new Date(libraryItemTime(a)).getTime());
   const today = startOfDay(now);
   const groups: TimelineGroup[] = [];
   const byKey = new Map<string, TimelineGroup>();
 
   for (const item of sorted) {
-    const date = new Date(item.createdAt);
+    const date = new Date(libraryItemTime(item));
     // 时间无效的条目不能丢：归到「时间未知」，否则封面卡按时间分组会少卡片
     if (Number.isNaN(date.getTime())) {
       let unknown = byKey.get('unknown');

@@ -453,7 +453,10 @@ CREATE TABLE IF NOT EXISTS sources (
   likes INTEGER DEFAULT 0,
   published_at TEXT,
   fulltext TEXT,
+  -- 定位：选题池 = 全部 sources；素材库 = saved=1 子集。saved_at/saved_from 记录加入素材库的时间与入口
   saved INTEGER DEFAULT 0,
+  saved_at TEXT,
+  saved_from TEXT,
   created_at TEXT,
   cover_url TEXT,
   aweme_id TEXT,
@@ -465,7 +468,7 @@ CREATE TABLE IF NOT EXISTS sources (
   plays INTEGER,
   -- 视频时长（秒，可带小数）。采集入库直接存，不再只靠 video_intel 按 aweme_id 回查
   duration REAL,
-  -- 素材库自己的收藏位：与选题页的 saved（采用/收藏选题）语义分开，互不影响
+  -- 库内精选（星标）：只对素材库内条目有意义，置顶排序 P1 再做；与 saved（是否在素材库）语义分开
   library_favorite INTEGER DEFAULT 0,
   -- 平台内容统一模型（规划 §2）：形态入库即定，摘要与正文分开，作者/指标真源
   form TEXT,
@@ -1206,6 +1209,89 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(`sqlite ready: ${file}`);
   }
 
+  /**
+   * 素材库 P0：选题池=全部 sources，素材库=saved=1 子集。
+   * 老库补 saved_at/saved_from；存量一次性回填：精选过（library_favorite=1）或已被
+   * 流水线/一稿多吃引用（content_threads.source_id / 线 id / repurpose JSON 内的
+   * source_id）的行补进素材库。回填只跑一次（schema_migrations 标记），否则用户
+   * 主动移出素材库后重启会被反复加回。已 saved=1 但时间/来源为空的补齐每次启动
+   * 都跑（不复活已移出的行，幂等）。
+   */
+  private backfillSourcesSaved(
+    cols: (table: string) => Array<{ name: string }>,
+    srcCols: string[],
+  ) {
+    const ctCols = cols('content_threads').map((c) => c.name);
+    const hasThreads = ctCols.includes('source_id');
+    let favorite = 0;
+    let referenced = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (srcCols.includes('library_favorite')) {
+        favorite = Number((this.db.prepare(
+          "UPDATE sources SET saved=1, saved_from='migration'," +
+          " saved_at=COALESCE(NULLIF(saved_at,''), created_at)" +
+          ' WHERE COALESCE(saved,0)=0 AND COALESCE(library_favorite,0)=1',
+        ).run() as any)?.changes ?? 0);
+      }
+      if (hasThreads) {
+        const repurposeHit = ctCols.includes('repurpose')
+          ? " OR instr(COALESCE(ct.repurpose,''), '\"source_id\":\"' || sources.id || '\"') > 0"
+          : '';
+        referenced = Number((this.db.prepare(
+          "UPDATE sources SET saved=1, saved_from='migration'," +
+          " saved_at=COALESCE(NULLIF(saved_at,''), created_at)" +
+          ' WHERE COALESCE(saved,0)=0 AND EXISTS (' +
+          ' SELECT 1 FROM content_threads ct' +
+          ' WHERE ct.source_id = sources.id OR ct.id = sources.id' + repurposeHit + ')',
+        ).run() as any)?.changes ?? 0);
+      }
+      // content_threads 尚不存在时不落标记，下次启动再补引用回填
+      if (hasThreads) {
+        this.db.prepare(
+          "INSERT OR IGNORE INTO schema_migrations (key, applied_at) VALUES ('sources_saved_backfill_v1', ?)",
+        ).run(new Date().toISOString());
+      }
+      this.db.exec('COMMIT');
+    } catch (e) {
+      try { this.db.exec('ROLLBACK'); } catch { /* 已回滚 */ }
+      throw e;
+    }
+    if (favorite || referenced) {
+      this.logger.log(
+        'migrate: sources saved backfill favorite=' + favorite + ' referenced=' + referenced,
+      );
+    }
+  }
+
+  private migrateSourcesSaved(cols: (table: string) => Array<{ name: string }>) {
+    try {
+      const srcCols = cols('sources').map((c) => c.name);
+      if (!srcCols.length) return;
+      for (const col of ['saved_at', 'saved_from']) {
+        if (!srcCols.includes(col)) {
+          this.db.exec('ALTER TABLE sources ADD COLUMN ' + col + ' TEXT');
+          this.logger.log('migrate: sources.' + col + ' added');
+        }
+      }
+      this.db.exec(
+        'CREATE TABLE IF NOT EXISTS schema_migrations (key TEXT PRIMARY KEY, applied_at TEXT)',
+      );
+      const marker = this.db.prepare(
+        "SELECT key FROM schema_migrations WHERE key='sources_saved_backfill_v1'",
+      ).get() as any;
+      if (!marker) this.backfillSourcesSaved(cols, srcCols);
+      const filled = Number((this.db.prepare(
+        "UPDATE sources SET saved_at=COALESCE(NULLIF(saved_at,''), created_at)," +
+        " saved_from=COALESCE(NULLIF(saved_from,''), 'migration')" +
+        " WHERE saved=1 AND (saved_at IS NULL OR saved_at='' OR saved_from IS NULL OR saved_from='')",
+      ).run() as any)?.changes ?? 0);
+      if (filled) this.logger.log('migrate: sources saved_at/saved_from filled rows=' + filled);
+    } catch (e) {
+      this.logger.warn('migrate sources saved failed: ' + (e as Error).message);
+    }
+  }
+
   /** 轻量迁移：给老库补列，避免 CREATE TABLE IF NOT EXISTS 不生效 */
   private migrate() {
     const cols = (table: string) =>
@@ -1553,6 +1639,8 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       this.logger.warn(`migrate sources metrics failed: ${(e as Error).message}`);
     }
+    // 素材库 P0 迁移（saved_at/saved_from + 存量回填）见 migrateSourcesSaved
+    this.migrateSourcesSaved(cols);
     // 平台内容统一模型：老库补 form/digest/作者/reads/watch/视频/话题/块/完整度列，
     // 并一次性回填存量行（cover_url→cover 读时归一、source_images→images、
     // author 字符串→nickname、kind+platform→form、kind 写形态），不要求用户重采。

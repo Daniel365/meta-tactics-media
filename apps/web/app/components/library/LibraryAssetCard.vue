@@ -1,11 +1,12 @@
 <template>
-  <!-- 素材库卡 = 平台内容卡 ContentCard + 素材动作（打开/原作/删除），与选题同一形态组件 -->
+  <!-- 素材库卡 = 平台内容卡 ContentCard + 素材动作（打开/原作/移出素材库，星标=精选，真删除在更多菜单），与选题同一形态组件 -->
   <ContentCard
     :item="item"
     :layout="layout"
     selectable
     :selected="selected"
-    :favorite="Boolean(item.favorite)"
+    :favorite="isLibraryFavorite(item)"
+    favorite-label="精选"
     data-library-card
     @update:selected="emit('update:selected', $event)"
     @favorite="emit('toggle-favorite', item)"
@@ -30,28 +31,58 @@
         class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         @click.stop
       >原作 ↗</a>
+      <!-- 移出只是不再收录（只改标记不删行），选题池里还在 -->
+      <button
+        type="button"
+        class="rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        title="移出后选题池里还在，可随时再加入"
+        data-remove-from-library
+        @click.stop="emit('remove-from-library', item)"
+      >移出素材库</button>
     </template>
     <template #actions-right>
-      <IconButton class="hover:text-destructive" aria-label="删除" title="删除" @click.stop="emit('remove', item.id)">
-        <Trash2 />
-      </IconButton>
+      <!-- 真删除收进更多菜单：删了选题池里也没了，不与移出混在一个图标上 -->
+      <div class="relative">
+        <IconButton aria-label="更多操作" title="更多操作" :aria-expanded="menuOpen" data-card-more @click.stop="menuOpen = !menuOpen">
+          <MoreHorizontal />
+        </IconButton>
+        <div
+          v-if="menuOpen"
+          class="absolute bottom-full right-0 z-20 mb-1 w-40 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+          role="menu"
+          @click.stop
+        >
+          <button
+            type="button"
+            class="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12px] text-destructive transition-colors hover:bg-destructive/10"
+            role="menuitem"
+            data-delete-material
+            @click="menuOpen = false; emit('remove', item)"
+          ><Trash2 class="h-3.5 w-3.5" />删除素材</button>
+          <p class="px-2 pb-1 text-[10.5px] leading-relaxed text-muted-foreground">删了选题池里也没了</p>
+        </div>
+      </div>
     </template>
-    <template v-if="(item as any).completeness" #footer>
-      <!-- 所有平台信息不全都可手动重新补采（force，loading 改原按钮） -->
-      <CompletenessHint :content="content" :loading="enriching" @enrich="manualEnrich" />
-      <p v-if="enrichNote" class="mt-1 text-[11px] leading-relaxed text-amber-600" data-enrich-note>{{ enrichNote }}</p>
+    <template v-if="savedLabel || (item as any).completeness" #footer>
+      <p v-if="savedLabel" class="text-[10.5px] leading-none text-muted-foreground/80" data-saved-at>{{ savedLabel }}</p>
+      <template v-if="(item as any).completeness">
+        <!-- 所有平台信息不全都可手动重新补采（force，loading 改原按钮） -->
+        <CompletenessHint :content="content" :loading="enriching" @enrich="manualEnrich" />
+        <p v-if="enrichNote" class="mt-1 text-[11px] leading-relaxed text-amber-600" data-enrich-note>{{ enrichNote }}</p>
+      </template>
     </template>
   </ContentCard>
 </template>
 
 <script setup lang="ts">
-import { ExternalLink, Trash2 } from 'lucide-vue-next';
+import { ExternalLink, MoreHorizontal, Trash2 } from 'lucide-vue-next';
 import IconButton from '~/components/ui/IconButton.vue';
 import ContentCard from '~/components/platform-content/ContentCard.vue';
 import CompletenessHint from '~/components/platform-content/CompletenessHint.vue';
 import { normalizeContent } from '~/components/platform-content/types';
+import { savedAtLabel } from '~/composables/useLibrarySave';
 import type { LibraryItem } from './shared';
-import { sourceLabel } from './shared';
+import { isLibraryFavorite, sourceLabel } from './shared';
 
 const props = withDefaults(defineProps<{
   item: LibraryItem;
@@ -61,10 +92,18 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   'update:selected': [boolean];
   'toggle-favorite': [LibraryItem];
-  remove: [number];
+  /** 移出素材库：只改标记不删行 */
+  'remove-from-library': [LibraryItem];
+  /** 真删除：父层二次确认后删行 */
+  remove: [LibraryItem];
   open: [LibraryItem];
   enriched: [item: any];
 }>();
+const menuOpen = ref(false);
+const closeMenu = () => { menuOpen.value = false; };
+onMounted(() => window.addEventListener('click', closeMenu));
+onBeforeUnmount(() => window.removeEventListener('click', closeMenu));
+const savedLabel = computed(() => savedAtLabel(props.item.saved_at));
 const isHttp = computed(() => /^https?:\/\//i.test(props.item.url ?? ''));
 const content = computed(() => normalizeContent(props.item));
 const api = useApi();

@@ -1,5 +1,10 @@
 <template>
   <div class="grid gap-3" data-library-browser>
+    <!-- 定位文案：素材库是你挑中的素材，不是采集结果的另一个列表 -->
+    <p class="text-[12.5px] leading-relaxed text-muted-foreground" data-library-intro>
+      <b class="font-semibold text-foreground">素材库是你挑中的素材。</b>
+      在选题池点「加入素材库」，或写稿、拆解时自动加入的，都会收在这里；移出只是不再收录，选题池里还在。
+    </p>
     <!-- 吸顶结果条：条数 + 已选筛选 chips + 排序切换；滚动时筛选由左侧栏承接 -->
     <div ref="filterBarRef" class="sticky top-0 z-20 -mx-1 bg-background/95 px-1 py-1 backdrop-blur supports-[backdrop-filter]:bg-background/80">
       <div class="grid gap-1.5">
@@ -37,7 +42,6 @@
               aria-label="封面卡形态"
               @update:model-value="setLayout"
             />
-            <Button size="sm" variant="ghost" :disabled="busy" @click="reload">刷新</Button>
             <Button size="sm" variant="primary" @click="importOpen = true"><Plus class="h-3 w-3" />导入素材</Button>
           </div>
         </div>
@@ -113,16 +117,17 @@
         </div>
 
         <template v-if="items.length">
+          <!-- 批选条两视图共用：批量移出只改标记不删行，真删除只在单条更多菜单里 -->
+          <div class="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <button
+              type="button"
+              class="rounded-md border border-border px-1.5 py-0.5 transition-colors hover:border-ring/60 hover:text-foreground"
+              :disabled="!items.length"
+              @click="togglePageSelection"
+            >{{ pageAllSelected ? '取消本页全选' : '全选本页' }}</button>
+            <Button v-if="selectedIds.length" size="sm" variant="outline" class="h-6 px-2 text-[11px]" :disabled="batchBusy" data-batch-remove-from-library @click="batchRemoveFromLibrary">{{ batchBusy ? '移出中…' : `批量移出素材库 ${selectedIds.length}` }}</Button>
+          </div>
           <template v-if="view === 'cards'">
-            <div class="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-              <button
-                type="button"
-                class="rounded-md border border-border px-1.5 py-0.5 transition-colors hover:border-ring/60 hover:text-foreground"
-                :disabled="!items.length"
-                @click="togglePageSelection"
-              >{{ pageAllSelected ? '取消本页全选' : '全选本页' }}</button>
-              <Button v-if="selectedIds.length" size="sm" variant="outline" class="h-6 px-2 text-[11px]" @click="batchRemove">批量删除 {{ selectedIds.length }}</Button>
-            </div>
             <!-- 封面卡也走时间轴分组：分组头 + 组内卡片网格，和列表视图口径一致 -->
             <div class="grid gap-4">
               <section v-for="group in timelineGroups" :key="group.key" class="grid gap-1.5">
@@ -141,8 +146,10 @@
                     :selected="selectedIds.includes(item.id)"
                     @update:selected="setSelected(item.id, $event)"
                     @toggle-favorite="toggleFavorite"
-                    @remove="remove"
+                    @remove-from-library="removeFromLibrary"
+                    @remove="askDelete"
                     @open="openItem"
+                    @enriched="onEnriched"
                   />
                 </div>
               </section>
@@ -154,11 +161,28 @@
             :selected-ids="selectedIds"
             @update:selected="setSelected"
             @toggle-favorite="toggleFavorite"
-            @remove="remove"
+            @remove-from-library="removeFromLibrary"
+            @remove="askDelete"
           />
         </template>
-        <Empty v-else-if="!busy" mark="材" title="没有符合条件的素材" description="调整筛选条件，或点右上角「导入素材」粘贴链接，也可以在选题雷达采集内容。">
-          <Button size="sm" variant="primary" @click="importOpen = true">导入素材</Button>
+        <!-- 真空态（没挑过任何素材）与筛选空态分开：前者教去选题池挑，后者教清筛选 -->
+        <Empty
+          v-else-if="!busy && !total && !activeCount && !keyword.trim()"
+          mark="材"
+          title="素材库还是空的"
+          description="素材库是你挑中的素材。去选题池点「加入素材库」，挑中的就会收在这里；写稿、拆解时也会自动加入。"
+          data-library-empty
+        >
+          <div class="flex flex-wrap justify-center gap-2">
+            <Button size="sm" variant="primary" @click="goSources">去选题池挑素材</Button>
+            <Button size="sm" variant="outline" @click="importOpen = true">导入素材</Button>
+          </div>
+        </Empty>
+        <Empty v-else-if="!busy" mark="材" title="没有符合条件的素材" description="素材库是你挑中的素材，这里是被当前筛选排除了。调整筛选条件，或去选题池再挑几条加入。">
+          <div class="flex flex-wrap justify-center gap-2">
+            <Button size="sm" variant="primary" @click="resetFilters">清除筛选</Button>
+            <Button size="sm" variant="outline" @click="goSources">去选题池</Button>
+          </div>
         </Empty>
         <div v-else class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
           <div v-for="n in pageSize" :key="n" class="grid gap-1.5">
@@ -191,23 +215,56 @@
       v-model:index="previewIndex"
       :items="previewItems"
       :workspace-id="workspace?.id"
+      @saved-change="onPreviewSavedChange"
     />
+
+    <!-- 真删除二次确认：与移出分开说清，删了选题池里也没了；被引用后端 409 原样 toast -->
+    <Dialog
+      :model-value="Boolean(deleteTarget)"
+      title="删除这条素材？"
+      :description="deleteTarget ? `「${deleteTarget.title || '未命名素材'}」删了选题池里也没了，无法恢复。只是不想收在素材库里，用「移出素材库」就好，选题池里还在。` : ''"
+      @update:model-value="onDeleteDialogUpdate"
+    >
+      <template #footer>
+        <Button size="sm" variant="ghost" :disabled="deleteBusy" @click="deleteTarget = null">取消</Button>
+        <Button size="sm" variant="destructive" :disabled="deleteBusy" data-confirm-delete @click="confirmDelete">{{ deleteBusy ? '删除中…' : '删除素材' }}</Button>
+      </template>
+    </Dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ChevronLeft, ChevronRight, FolderOpen, Plus, SlidersHorizontal, X } from 'lucide-vue-next';
 import type { LibraryFilters, LibraryItem, SideTreeGroup } from '~/components/library/shared';
-import { groupByTimeline, sourceLabel } from '~/components/library/shared';
+import { groupByTimeline, isLibraryFavorite, sourceLabel } from '~/components/library/shared';
 import { useStickySentinel } from '~/composables/useStickySentinel';
+import { useLibrarySave, type SavedChange } from '~/composables/useLibrarySave';
 import { cn } from '~/lib/utils';
+
+/** embedded = 选题页 tab 内嵌：空态去选题池切 tab，不整页跳；独立 /library 页跳 /sources */
+const props = defineProps<{ embedded?: boolean }>();
+const emit = defineEmits<{ 'go-sources': [] }>();
+const goSources = () => {
+  if (props.embedded) emit('go-sources');
+  else navigateTo('/sources');
+};
 
 const VIEW_STORAGE_KEY = 'metadream-library-view';
 const LAYOUT_STORAGE_KEY = 'metadream-library-card-layout';
 const FACET_PAGE_SIZE = 200;
 
 const api = useApi();
+const { setSaved, batchSetSaved } = useLibrarySave();
 const workspace = useWorkspace();
+/** 库内行归一：精选认 library_favorite，saved 缺省按库内成员 true（列表只回 saved=1） */
+const normalizeLibraryItem = (i: LibraryItem): LibraryItem => ({
+  ...i,
+  favorite: isLibraryFavorite(i),
+  library_favorite: isLibraryFavorite(i),
+  saved: i.saved ?? true,
+});
+const normalizeLibraryItems = (list: unknown): LibraryItem[] =>
+  Array.isArray(list) ? list.map((i) => normalizeLibraryItem(i as LibraryItem)) : [];
 /** 素材库接口一律带当前工作台：切换/重建工作台时旧请求必须作废 */
 const wsId = computed(() => String(workspace.value?.id ?? ''));
 const libBase = (wid: string) => `/workspaces/${encodeURIComponent(wid)}/library`;
@@ -297,7 +354,7 @@ const typeGroups = computed<SideTreeGroup[]>(() => {
   };
   return countBy((i) => i.type || 'other').map((g) => ({ ...g, label: labelOf[g.value] ?? g.value }));
 });
-const favoriteCount = computed(() => facetItems.value.filter((i) => i.favorite).length);
+const favoriteCount = computed(() => facetItems.value.filter((i) => isLibraryFavorite(i)).length);
 
 const typeLabel = (value: string) => typeGroups.value.find((g) => g.value === value)?.label ?? value;
 
@@ -305,7 +362,7 @@ const typeLabel = (value: string) => typeGroups.value.find((g) => g.value === va
 const activeTags = computed(() => [
   ...filters.value.sources.map((value) => ({ key: `s-${value}`, label: sourceLabel(value), field: 'sources' as const, value })),
   ...filters.value.types.map((value) => ({ key: `t-${value}`, label: typeLabel(value), field: 'types' as const, value })),
-  ...(filters.value.favorite === 'all' ? [] : [{ key: 'favorite', label: filters.value.favorite === 'true' ? '已收藏' : '未收藏', field: 'favorite' as const, value: 'all' }]),
+  ...(filters.value.favorite === 'all' ? [] : [{ key: 'favorite', label: filters.value.favorite === 'true' ? '已精选' : '未精选', field: 'favorite' as const, value: 'all' }]),
   ...(filters.value.range === 'all' ? [] : [{ key: 'range', label: filters.value.range === '7d' ? '近 7 天' : '近 30 天', field: 'range' as const, value: 'all' }]),
   ...(keyword.value.trim() ? [{ key: 'keyword', label: `“${keyword.value.trim()}”`, field: 'keyword' as const, value: '' }] : []),
 ]);
@@ -353,7 +410,7 @@ const loadFacets = async () => {
   try {
     const res = await api.get<{ items: LibraryItem[]; total: number }>(`${libBase(wid)}?page=1&pageSize=${FACET_PAGE_SIZE}`);
     if (seq !== facetSeq || wid !== wsId.value) return;
-    facetItems.value = Array.isArray(res?.items) ? res.items : [];
+    facetItems.value = normalizeLibraryItems(res?.items);
   } catch {
     if (seq !== facetSeq || wid !== wsId.value) return;
     facetItems.value = [];
@@ -391,7 +448,7 @@ const load = async () => {
 
     const res = await api.get<{ items: LibraryItem[]; total: number }>(`${libBase(wid)}?${params}`);
     if (seq !== loadSeq || wid !== wsId.value) return;
-    items.value = Array.isArray(res?.items) ? res.items : [];
+    items.value = normalizeLibraryItems(res?.items);
     total.value = Number(res?.total ?? 0);
     selectedIds.value = selectedIds.value.filter((id) => items.value.some((i) => i.id === id));
   } catch (e: any) {
@@ -417,43 +474,104 @@ const resetFilters = () => {
   if (!hadFilter) reload();
 };
 
+/** 库内星标 = 精选（library_favorite），与加入素材库是两件事 */
 const toggleFavorite = async (item: LibraryItem) => {
   const wid = wsId.value;
   if (!wid) return;
   try {
     const updated = await api.post(`${libBase(wid)}/${encodeURIComponent(item.id)}/favorite`, {});
     if (wid !== wsId.value) return;
-    item.favorite = !!updated?.favorite;
+    const next = Boolean(updated?.library_favorite ?? updated?.favorite);
+    item.favorite = next;
+    item.library_favorite = next;
     const facet = facetItems.value.find((i) => i.id === item.id);
-    if (facet) facet.favorite = item.favorite;
-    notify(item.favorite ? '已收藏' : '已取消收藏');
+    if (facet) { facet.favorite = next; facet.library_favorite = next; }
+    notify(next ? '已设为精选' : '已取消精选');
   } catch (e: any) { notify(e.message ?? '操作失败'); }
 };
 
-const remove = async (id: string) => {
+/** 移出素材库：幂等设定 saved=false，只改标记不删行，选题池里还在 */
+const removeFromLibrary = async (item: LibraryItem) => {
   const wid = wsId.value;
   if (!wid) return;
   try {
-    await api.del(`${libBase(wid)}/${encodeURIComponent(id)}`);
+    await setSaved({ workspaceId: wid, id: String(item.source_id ?? item.id), saved: false, saved_from: 'detail', item });
     if (wid !== wsId.value) return;
-    notify('已删除');
-    await load();
-    await loadFacets();
-  } catch (e: any) { notify(e.message ?? '删除失败'); }
+    items.value = items.value.filter((i) => i.id !== item.id);
+    facetItems.value = facetItems.value.filter((i) => i.id !== item.id);
+    selectedIds.value = selectedIds.value.filter((id) => id !== item.id);
+    total.value = Math.max(0, total.value - 1);
+    notify('已移出素材库，选题池里还在');
+  } catch (e: any) { notify(e.message ?? '移出失败'); }
 };
 
-const batchRemove = async () => {
+const batchBusy = ref(false);
+/** 批量移出：走 batch-save 幂等置 0，不逐条 toggle */
+const batchRemoveFromLibrary = async () => {
   const wid = wsId.value;
   const ids = [...selectedIds.value];
-  if (!wid || !ids.length) return;
+  if (!wid || !ids.length || batchBusy.value) return;
+  batchBusy.value = true;
   try {
-    for (const id of ids) await api.del(`${libBase(wid)}/${encodeURIComponent(id)}`);
+    const updated = await batchSetSaved({ workspaceId: wid, ids, saved: false, saved_from: 'batch' });
     if (wid !== wsId.value) return;
+    items.value = items.value.filter((i) => !ids.includes(i.id));
+    facetItems.value = facetItems.value.filter((i) => !ids.includes(i.id));
+    total.value = Math.max(0, total.value - ids.length);
     selectedIds.value = [];
-    notify(`已删除 ${ids.length} 条素材`);
+    notify(`已移出素材库 ${updated || ids.length} 条，选题池里还在`);
+  } catch (e: any) {
+    notify(e.message ?? '批量移出失败');
+  } finally {
+    batchBusy.value = false;
+  }
+};
+
+/** 真删除：先二次确认，确认后删行；被流水线/成稿引用后端 409，错误原样 toast */
+const deleteTarget = ref<LibraryItem | null>(null);
+const deleteBusy = ref(false);
+const askDelete = (item: LibraryItem) => { deleteTarget.value = item; };
+const onDeleteDialogUpdate = (open: boolean) => {
+  if (!open && !deleteBusy.value) deleteTarget.value = null;
+};
+const confirmDelete = async () => {
+  const wid = wsId.value;
+  const target = deleteTarget.value;
+  if (!wid || !target || deleteBusy.value) return;
+  deleteBusy.value = true;
+  try {
+    await api.del(`${libBase(wid)}/${encodeURIComponent(target.id)}`);
+    if (wid !== wsId.value) return;
+    deleteTarget.value = null;
+    notify('已删除素材');
     await load();
     await loadFacets();
-  } catch (e: any) { notify(e.message ?? '批量删除失败'); }
+  } catch (e: any) {
+    notify(e.message ?? '删除失败');
+  } finally {
+    deleteBusy.value = false;
+  }
+};
+
+/** 详情里加入/移出后同步库列表：移出即从列表消失，重新加入则重拉对齐排序 */
+const onPreviewSavedChange = (change: SavedChange) => {
+  if (change.saved) {
+    void load();
+    void loadFacets();
+    return;
+  }
+  const hit = (i: LibraryItem) => String(i.source_id ?? i.id) === change.id;
+  if (items.value.some(hit)) total.value = Math.max(0, total.value - 1);
+  items.value = items.value.filter((i) => !hit(i));
+  facetItems.value = facetItems.value.filter((i) => !hit(i));
+  selectedIds.value = selectedIds.value.filter((id) => id !== change.id);
+};
+
+/** 卡片手动补采结果合并回列表行，不整表刷新 */
+const onEnriched = (res: any) => {
+  const idx = items.value.findIndex((i) => String(i.source_id ?? i.id) === String(res?.id));
+  if (idx < 0) return;
+  items.value[idx] = normalizeLibraryItem({ ...items.value[idx], ...res });
 };
 
 onMounted(() => {

@@ -1,6 +1,6 @@
 <template>
   <div class="page-stack">
-    <PageHeader title="素材库" description="已导入的作品素材：封面卡浏览、按平台/类型收窄、收藏与批量操作。进度统一在顶栏「进度」。">
+    <PageHeader title="素材库" description="素材库是你挑中的素材：在选题池点「加入素材库」收进来的都在这里，星标是精选，移出后选题池里还在。">
       <template #actions>
         <Button variant="primary" size="sm" @click="openInTopics">
           在选题页打开

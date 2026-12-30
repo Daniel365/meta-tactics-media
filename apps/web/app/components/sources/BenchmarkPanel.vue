@@ -49,6 +49,14 @@
 <script setup lang="ts">
 import { cn } from '~/lib/utils';
 import type { MonitorAccount, MonitorWork, SectorCreator } from '~/composables/useBenchmark';
+import { useLibrarySave } from '~/composables/useLibrarySave';
+
+const { ensureSavedForWrite } = useLibrarySave();
+/** 写动作自动加入明示：只有 sources 来源作品能定位到素材行，视频情报行不冒充 */
+const ensureWorkInLibrary = async (workspaceId: string, w: MonitorWork) => {
+  if (w.source_kind !== 'sources' || !w.row_id) return;
+  await ensureSavedForWrite({ workspaceId, item: w as any, id: String(w.row_id) });
+};
 
 const props = defineProps<{ initialView?: 'sector' | 'monitors' }>();
 const route = useRoute();
@@ -99,6 +107,7 @@ const openMonitors = (c: SectorCreator) => {
 const onExtract = async (a: MonitorAccount, w: MonitorWork) => {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
   if (!id) return;
+  await ensureWorkInLibrary(id, w);
   transcriptTitle.value = w.title;
   transcriptText.value = '';
   transcriptOpen.value = true;
@@ -142,9 +151,11 @@ const onExtract = async (a: MonitorAccount, w: MonitorWork) => {
   }
 };
 
-/** 爆款衍生：直接带着原作标题跳到成稿的改写模式 */
-const onDerive = (w: MonitorWork) => {
-  navigateTo(`/writing?mode=rewrite&topic=${encodeURIComponent(w.title)}`);
+/** 爆款衍生：先自动加入素材库明示（sources 来源），再带着原作标题跳到成稿的改写模式 */
+const onDerive = async (w: MonitorWork) => {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (id) await ensureWorkInLibrary(id, w);
+  await navigateTo(`/writing?mode=rewrite&topic=${encodeURIComponent(w.title)}`);
 };
 
 onMounted(() => { void bm.loadFirstScreen(); });

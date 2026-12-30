@@ -571,9 +571,9 @@ export const PLATFORMS: readonly PlatformDef[] = [
   },
   {
     key: 'saved',
-    label: '我的收藏',
-    shortLabel: '收藏',
-    aliases: ['收藏', 'saved', '稍后看'],
+    label: '已加入素材库',
+    shortLabel: '素材库',
+    aliases: ['已加入素材库', '素材库', '我的收藏', '收藏', 'saved', '稍后看'],
     kind: 'virtual',
     order: 12,
     surfaces: ['sources', 'agentic'],

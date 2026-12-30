@@ -170,7 +170,8 @@ export class McpService {
         } as any);
 
       case 'saveSource':
-        return this.sources.toggleSave(String(args.sourceId ?? ''), ws);
+        // 加入素材库走幂等设定（不翻转），来源记 assistant
+        return this.sources.setSaved(String(args.sourceId ?? ''), ws, true, 'assistant');
 
       case 'importMaterials':
         return this.sources.importUrls(ws, Array.isArray(args.urls) ? args.urls.map(String) : []);

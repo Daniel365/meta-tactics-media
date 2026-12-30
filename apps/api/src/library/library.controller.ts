@@ -68,6 +68,13 @@ export class LibraryController {
     res.end(buffer);
   }
 
+  /** 批量真删除：被流水线/一稿多吃引用的逐条跳过，返回 {deleted, skipped} */
+  @Post('batch-delete')
+  batchDelete(@Param('id') ws: string, @Body() body: { ids?: string[] }) {
+    return this.svc.removeBatch(ws, Array.isArray(body?.ids) ? body.ids : []);
+  }
+
+  /** 库内精选（星标）翻转 */
   @Post(':itemId/favorite')
   favorite(@Param('id') ws: string, @Param('itemId') itemId: string) {
     return this.svc.toggleFavorite(ws, itemId);

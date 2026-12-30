@@ -50,7 +50,10 @@ function makeService() {
   const sources: any = {
     topics: async () => ({ candidates: [] }),
     collect: (ws: string, body: any) => { calls.push(`collect:${ws}:${(body.words || []).join(',')}`); return { job: 'j1' }; },
-    toggleSave: (id: string) => { calls.push(`save:${id}`); return { saved: true }; },
+    setSaved: (id: string, _ws: string, saved: boolean, from: string) => {
+      calls.push(`save:${id}:${saved}:${from}`);
+      return { saved: true, saved_at: '2026-12-30T00:00:00.000Z', saved_from: from };
+    },
     importUrls: (ws: string, urls: string[]) => { calls.push(`import:${ws}:${urls.length}`); return { ok: true }; },
   };
   const writing: any = {

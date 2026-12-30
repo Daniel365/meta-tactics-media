@@ -113,6 +113,23 @@ export class ContentRepository {
     );
   }
 
+  /**
+   * 写动作自动加入素材库：流水线/一稿多吃/成稿/成片等按 source_id 取素材时，
+   * 未在素材库的补 saved=1（saved_from='write_action'）；已在库不刷新时间/来源。
+   * sourceId 不是 sources 行（如 content_id）时 UPDATE 自然无命中，防御式吞错。
+   */
+  markSourceSaved(workspaceId: string, sourceId: string): void {
+    const sid = String(sourceId ?? '').trim();
+    if (!sid || !workspaceId) return;
+    try {
+      this.db.run(
+        "UPDATE sources SET saved=1, saved_at=?, saved_from='write_action'"
+        + ' WHERE id=? AND workspace_id=? AND COALESCE(saved,0)=0',
+        now(), sid, workspaceId,
+      );
+    } catch { /* sources 表/列未就绪时不阻断写动作 */ }
+  }
+
   insertThread(row: Partial<ThreadRow> & { id: string; workspace_id: string }): ThreadRow {
     const ts = now();
     this.db.run(
@@ -128,6 +145,7 @@ export class ContentRepository {
       row.archived_at ?? '', row.deleted_at ?? '', row.created_at ?? ts, row.updated_at ?? ts,
     );
     this.recomputeProgress(row.id);
+    if (row.source_id) this.markSourceSaved(row.workspace_id, row.source_id);
     return this.getThread(row.id)!;
   }
 
@@ -142,6 +160,11 @@ export class ContentRepository {
     if (workspaceId) { sql += ' AND workspace_id = ?'; params.push(workspaceId); }
     this.db.run(sql, ...params);
     this.recomputeProgress(id);
+    // 流水线 completeSource/createFromHandoff 走 patchThread 写 source_id，同样自动加入
+    if (patch.source_id) {
+      const ws = workspaceId ?? this.getThread(id)?.workspace_id ?? '';
+      this.markSourceSaved(ws, patch.source_id);
+    }
   }
 
   /** 归档/还原/删除（软删） */
@@ -329,6 +352,8 @@ export class ContentRepository {
   ensureThread(workspaceId: string, opts: { sourceId?: string; threadId?: string; title?: string; sourceOrigin?: string } = {}): string {
     const sourceId = String(opts.sourceId ?? '').trim();
     const threadId = String(opts.threadId ?? '').trim();
+    // 复用已有线时也要自动加入（新建线由 insertThread 再兜一层，幂等不刷新）
+    if (sourceId) this.markSourceSaved(workspaceId, sourceId);
     if (threadId) {
       const t = this.db.get<ThreadRow>('SELECT id FROM content_threads WHERE id = ? AND workspace_id = ?', threadId, workspaceId);
       if (t) return t.id;

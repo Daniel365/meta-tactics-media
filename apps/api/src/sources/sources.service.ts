@@ -47,6 +47,21 @@ const now = () => new Date().toISOString();
 const fmt = (n?: number) => (n ?? 0) >= 10000 ? `${((n ?? 0) / 10000).toFixed(1)}万` : String(n ?? 0);
 const TRANSCRIBE_SCRIPT = path.resolve(__dirname, '../../scripts/transcribe.py');
 
+/**
+ * 加入素材库的入口（saved_from 白名单）。定位：选题池=全部 sources，
+ * 素材库=saved=1 子集；library_favorite=库内精选（星标，置顶排序 P1）。
+ * 非法/缺失一律回落 topic_card，不信前端自报的任意字符串。
+ */
+export const SAVED_FROM_VALUES = [
+  'topic_card', 'detail', 'batch', 'import', 'intake',
+  'article_parse', 'migration', 'write_action', 'assistant',
+] as const;
+export type SavedFrom = (typeof SAVED_FROM_VALUES)[number];
+export function normalizeSavedFrom(value: unknown, fallback: SavedFrom = 'topic_card'): SavedFrom {
+  const v = String(value ?? '').trim();
+  return (SAVED_FROM_VALUES as readonly string[]).includes(v) ? (v as SavedFrom) : fallback;
+}
+
 /** 演示用榜单种子：低粉爆款 / 热榜线索 */
 const SEED_TITLES: Record<string, string[]> = {
   douyin: [
@@ -253,6 +268,9 @@ export class SourcesService {
       enrichable: content.enrichable,
       content,
       saved: !!r.saved,
+      saved_at: strOrNull(r.saved_at),
+      saved_from: strOrNull(r.saved_from),
+      library_favorite: Number(r.library_favorite ?? 0) === 1,
       low_fans: isLowFans,
       hours,
       // 卡片和筛选都读 metrics；顶层这三个字段保留给旧前端 / 旧筛选逻辑
@@ -429,6 +447,8 @@ export class SourcesService {
       ...content,
       workspace_id: workspaceId,
       saved: !!r.saved,
+      saved_at: strOrNull(r.saved_at),
+      saved_from: strOrNull(r.saved_from),
       library_favorite: Number(r.library_favorite ?? 0) === 1,
       // 旧字段兼容层
       author_name: content.author.nickname ?? '',
@@ -1254,8 +1274,8 @@ export class SourcesService {
       blocks: Array.isArray(body.blocks) ? body.blocks : null,
     });
     this.db.run(
-      `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,form,fans,likes,comments,collects,shares,plays,reads,watch,published_at,fulltext,digest,saved,created_at,cover_url,aweme_id,duration,author_id,author_avatar_url,author_verified,video_url,topics_json,blocks_json,completeness_json)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,form,fans,likes,comments,collects,shares,plays,reads,watch,published_at,fulltext,digest,saved,saved_at,saved_from,created_at,cover_url,aweme_id,duration,author_id,author_avatar_url,author_verified,video_url,topics_json,blocks_json,completeness_json)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       id,
       workspaceId,
       body.platform ?? 'other',
@@ -1277,6 +1297,8 @@ export class SourcesService {
       body.fulltext ?? body.body ?? '',
       strOrNull(body.digest),
       body.saved ? 1 : 0,
+      body.saved ? now() : null,
+      body.saved ? normalizeSavedFrom(body.saved_from) : null,
       now(),
       coverUrl,
       body.aweme_id ?? body.source_id ?? '',
@@ -1406,9 +1428,54 @@ export class SourcesService {
     }
   }
 
-  toggleSave(id: string, workspaceId?: string) {
-    const r = this.detail(id, workspaceId);
-    this.db.run('UPDATE sources SET saved=? WHERE id=?', r.saved ? 0 : 1, id);
+  /**
+   * 幂等设定是否在素材库：置 1 写 saved_at=now/saved_from（已是 1 不刷新，
+   * 重复调用不改时间与来源）；置 0 清 saved_at/saved_from。changed=本次是否真改了状态。
+   */
+  setSaved(id: string, workspaceId: string | undefined, saved: boolean, savedFrom?: string) {
+    const r: any = this.detail(id, workspaceId);
+    const scope = workspaceId ? ' AND workspace_id=?' : '';
+    const scopeArgs = workspaceId ? [workspaceId] : [];
+    let changed = false;
+    if (saved && !r.saved) {
+      this.db.run(
+        'UPDATE sources SET saved=1, saved_at=?, saved_from=? WHERE id=?' + scope,
+        now(), normalizeSavedFrom(savedFrom), id, ...scopeArgs,
+      );
+      changed = true;
+    } else if (!saved && (r.saved || r.saved_at || r.saved_from)) {
+      this.db.run(
+        'UPDATE sources SET saved=0, saved_at=NULL, saved_from=NULL WHERE id=?' + scope,
+        id, ...scopeArgs,
+      );
+      changed = Boolean(r.saved);
+    }
+    const after: any = this.detail(id, workspaceId);
+    return {
+      id: String(after.id),
+      saved: Boolean(after.saved),
+      saved_at: strOrNull(after.saved_at),
+      saved_from: strOrNull(after.saved_from),
+      changed,
+    };
+  }
+
+  /** 批量幂等设定：只动本工作台行，不存在/跨台的 id 跳过；updated=真改状态的条数 */
+  batchSetSaved(ids: string[], workspaceId: string, saved: boolean, savedFrom?: string) {
+    const unique = [...new Set((ids ?? []).map((x) => String(x ?? '').trim()).filter(Boolean))];
+    let updated = 0;
+    for (const id of unique) {
+      try {
+        if (this.setSaved(id, workspaceId, saved, savedFrom ?? 'batch').changed) updated++;
+      } catch { /* 不存在/不属本工作台：跳过，不整批失败 */ }
+    }
+    return { updated, saved };
+  }
+
+  /** 兼容旧调用（mcp/旧前端）：翻转状态，加入时记录来源；返回整行 */
+  toggleSave(id: string, workspaceId?: string, savedFrom?: string) {
+    const r: any = this.detail(id, workspaceId);
+    this.setSaved(id, workspaceId, !r.saved, savedFrom);
     return this.detail(id, workspaceId);
   }
 
@@ -1590,7 +1657,7 @@ export class SourcesService {
   }
 
   /**
-   * 保存解析成功的文章进选题池/素材（sources，saved=1）。
+   * 保存解析成功的文章进素材库（sources，saved=1，saved_from='article_parse'）。
    *
    * 不收前端回传的标题/正文：只收链接，服务端重走网关解析（命中网关缓存）
    * 再入库，标来源平台与原文链接（canonical 优先）；同工作台同文已存在
@@ -1665,8 +1732,9 @@ export class SourcesService {
       const images = rewriteImageUrls(rawImages, transfer.map);
       if (existing) {
         duplicates++;
-        const patch: string[] = ['saved=1'];
-        const args: any[] = [];
+        // 已在素材库的不刷新 saved_at/saved_from（幂等）；未加入的这次解析保存即加入
+        const patch: string[] = existing.saved ? [] : ['saved=1', 'saved_at=?', 'saved_from=?'];
+        const args: any[] = existing.saved ? [] : [now(), 'article_parse'];
         if (!isRealTranscript(String(existing.fulltext ?? '')) && fulltext) { patch.push('fulltext=?'); args.push(fulltext); }
         if ((!String(existing.title ?? '').trim() || /^导入作品 /.test(String(existing.title))) && preview.title) { patch.push('title=?'); args.push(preview.title); }
         if (!String(existing.cover_url ?? '').trim() && preview.cover_url) {
@@ -1674,7 +1742,9 @@ export class SourcesService {
           if (preview.cover_original_url) { patch.push('cover_original_url=?'); args.push(preview.cover_original_url); }
         }
         if (existing.platform === 'other' && preview.platform !== 'other') { patch.push('platform=?'); args.push(preview.platform); }
-        this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=? AND workspace_id=?`, ...args, existing.id, workspaceId);
+        if (patch.length) {
+          this.db.run(`UPDATE sources SET ${patch.join(',')} WHERE id=? AND workspace_id=?`, ...args, existing.id, workspaceId);
+        }
         await this.mergeParsedArticle({ ...existing, url: canonical }, c, transfer);
         this.refreshCompleteness(existing.id);
         results.push({ input: row.input, url: row.url, status: 'duplicate', id: existing.id, title: preview.title, preview });
@@ -1702,6 +1772,7 @@ export class SourcesService {
           transfer.map,
         ),
         saved: 1,
+        saved_from: 'article_parse',
         cover_url: preview.cover_url,
         cover_original_url: preview.cover_original_url ?? null,
         images,
@@ -1767,7 +1838,7 @@ export class SourcesService {
    * 导入单条作品链接：先解析真实元数据再入库。
    * 抖音短链 → 展开 → gateway /v1/collect/url；B 站 → 公开 view API；其余/失败 → 降级为纯链接。
    */
-  async importFromUrl(workspaceId: string, rawUrl: string) {
+  async importFromUrl(workspaceId: string, rawUrl: string, savedFrom: SavedFrom = 'import') {
     const input = String(rawUrl || '').trim();
     if (!input) throw new NotFoundException('链接为空');
     const platform = this.detectPlatform(input);
@@ -1852,10 +1923,10 @@ export class SourcesService {
           this.logger.warn(`网页正文解析失败，降级为纯链接: ${input.slice(0, 80)} · ${(e as Error).message}`);
         }
       }
-      return this.create(workspaceId, { ...meta, images, url: platform === 'douyin' ? url : input, platform: platform === 'bilibili' ? 'other' : platform, saved: 1 });
+      return this.create(workspaceId, { ...meta, images, url: platform === 'douyin' ? url : input, platform: platform === 'bilibili' ? 'other' : platform, saved: 1, saved_from: savedFrom });
     } catch (e) {
       this.logger.warn(`导入解析失败，降级为纯链接: ${input.slice(0, 80)} · ${(e as Error).message}`);
-      return this.create(workspaceId, { ...meta, url: input, platform: platform === 'bilibili' ? 'other' : platform, saved: 1 });
+      return this.create(workspaceId, { ...meta, url: input, platform: platform === 'bilibili' ? 'other' : platform, saved: 1, saved_from: savedFrom });
     }
   }
 

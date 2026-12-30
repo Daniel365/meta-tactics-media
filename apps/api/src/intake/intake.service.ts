@@ -338,7 +338,7 @@ export class IntakeService {
           this.updateRecord(rid, { status: 'running', job_id: job.id });
           try {
             // 解析真实元数据（标题/封面/作者/aweme_id），失败会自动降级为纯链接
-            const row = await this.sources.importFromUrl(workspaceId, item.url);
+            const row = await this.sources.importFromUrl(workspaceId, item.url, 'intake');
             this.updateRecord(rid, {
               source_id: row.id,
               platform: row.platform ?? item.platform,
@@ -412,6 +412,7 @@ export class IntakeService {
       published_at: now(),
       fulltext: text,
       saved: 1,
+      saved_from: 'intake',
     });
 
     const rid = this.createRecord({
@@ -524,6 +525,7 @@ export class IntakeService {
             published_at: now(),
             fulltext: '',
             saved: 1,
+            saved_from: 'intake',
           });
           this.updateRecord(rid, { source_id: src.id });
 

@@ -14,7 +14,7 @@
       />
     </Label>
     <p class="text-[11px] leading-relaxed text-muted-foreground">
-      支持公众号 / 掘金 / 知乎等公开文章，一次最多 20 篇；5 篇以内直接解析，超过自动排队异步解析并显示进度。解析只预览，保存后才进选题池/素材。
+      支持公众号 / 掘金 / 知乎等公开文章，一次最多 20 篇；5 篇以内直接解析，超过自动排队异步解析并显示进度。解析只预览，保存后才加入素材库。
     </p>
     <div class="flex flex-wrap items-center gap-2">
       <Button variant="primary" size="sm" :disabled="busy || saving || jobActive || !lineCount || !workspaceId" @click="submitParse">
@@ -26,7 +26,7 @@
         :disabled="busy || saving || jobActive"
         @click="saveParsed"
       >
-        <Save class="h-3.5 w-3.5" />{{ saving ? '保存中…' : `保存 ${succeededCount} 篇到选题池/素材` }}
+        <Save class="h-3.5 w-3.5" />{{ saving ? '加入中…' : `加入素材库 ${succeededCount} 篇` }}
       </Button>
       <Button v-if="jobActive" size="sm" :disabled="cancelling" @click="cancelJob">
         {{ cancelling ? '取消中…' : '取消任务' }}
@@ -79,8 +79,8 @@
           class="mt-1 block truncate text-[11px] text-muted-foreground underline-offset-2 hover:underline"
         >{{ row.preview?.canonical_url || row.url }}</a>
         <div v-if="(row.status === 'saved' || row.status === 'duplicate') && row.id" class="mt-2 flex flex-wrap items-center gap-2">
-          <span class="text-[11px] text-muted-foreground">已保存到选题池/素材（已保存）</span>
-          <NuxtLink :to="`/repurpose?source=${row.id}`" class="text-[12px] font-semibold text-accent hover:underline">去一稿多吃改写 →</NuxtLink>
+          <span class="text-[11px] text-muted-foreground">已加入素材库</span>
+          <button type="button" class="text-[12px] font-semibold text-accent hover:underline" @click="goRepurpose(row)">去一稿多吃改写 →</button>
         </div>
       </li>
     </ul>
@@ -89,16 +89,29 @@
 
 <script setup lang="ts">
 import { FileText, Save } from 'lucide-vue-next';
+import { useLibrarySave } from '~/composables/useLibrarySave';
+
+const { ensureSavedForWrite } = useLibrarySave();
 
 const props = defineProps<{ workspaceId?: string }>();
 const emit = defineEmits<{ saved: [] }>();
 
 const api = useApi();
 
+/** 一稿多吃是写动作：未加入先自动加入素材库明示，再跳转改写 */
+const goRepurpose = async (row: ArticleRow) => {
+  if (!row.id) return;
+  await ensureSavedForWrite({ workspaceId: props.workspaceId, item: row, id: row.id });
+  await navigateTo(`/repurpose?source=${row.id}`);
+};
+
 interface ArticleRow {
   input: string;
   url: string;
   id?: string;
+  saved?: boolean;
+  saved_at?: string | null;
+  saved_from?: string | null;
   status: 'parsing' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'saved' | 'duplicate';
   error?: string;
   preview?: {
@@ -154,7 +167,7 @@ const jobStatusLabel = computed(() =>
 );
 
 const statusLabel = (s: ArticleRow['status']) =>
-  ({ parsing: '解析中', queued: '排队中', running: '解析中', succeeded: '可保存', failed: '失败', cancelled: '已取消', saved: '已保存', duplicate: '已在库' })[s];
+  ({ parsing: '解析中', queued: '排队中', running: '解析中', succeeded: '可加入', failed: '失败', cancelled: '已取消', saved: '已加入素材库', duplicate: '已在素材库' })[s];
 const badgeTone = (s: ArticleRow['status']) =>
   s === 'succeeded' || s === 'saved' ? 'success' : s === 'failed' ? 'danger' : 'muted';
 
@@ -178,7 +191,7 @@ const applyJobView = (view: JobView) => {
   progressPct.value = view.progress_pct;
   if (view.terminal) {
     stopPoll();
-    if (view.succeeded) notify(`解析成功 ${view.succeeded} 篇，确认后保存`);
+    if (view.succeeded) notify(`解析成功 ${view.succeeded} 篇，确认后加入素材库`);
     else if (view.status !== 'cancelled') error.value = '没有解析成功的文章，原因见下方逐篇状态';
   }
 };
@@ -237,7 +250,7 @@ const submitParse = async () => {
       notify('已提交异步解析，进度见下方');
       startPoll();
     } else if (res?.succeeded) {
-      notify(`解析成功 ${res.succeeded} 篇，确认后保存`);
+      notify(`解析成功 ${res.succeeded} 篇，确认后加入素材库`);
     } else {
       error.value = '没有解析成功的文章，原因见下方逐篇状态';
     }
@@ -310,9 +323,9 @@ const saveParsed = async () => {
     const byUrl = new Map((res?.results ?? []).map((r) => [r.url, r]));
     rows.value = rows.value.map((row) => {
       const hit = row.url ? byUrl.get(row.url) : undefined;
-      return hit ? { ...row, id: hit.id, status: hit.status, error: hit.error, preview: hit.preview ?? row.preview } : row;
+      return hit ? { ...row, id: hit.id, status: hit.status, error: hit.error, preview: hit.preview ?? row.preview, saved: hit.saved ?? (hit.status === 'saved' || hit.status === 'duplicate') } : row;
     });
-    notify(`已保存 ${res?.saved ?? 0} 篇到选题池/素材${res?.duplicates ? `，${res.duplicates} 篇已在库` : ''}，可去一稿多吃改写`);
+    notify(`已加入素材库 ${res?.saved ?? 0} 篇${res?.duplicates ? `，${res.duplicates} 篇已在素材库` : ''}，可去一稿多吃改写`);
     emit('saved');
   } catch (e: any) {
     error.value = e?.message ?? '保存失败';

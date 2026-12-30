@@ -135,8 +135,38 @@ export class SourcesController {
     return this.svc.manualPaste(id, sid, body ?? {});
   }
 
+  /**
+   * 批量加入/移出素材库（幂等设定，不翻转）：body {ids, saved, saved_from?}，
+   * 返回 {updated, saved}，updated=真改状态条数。声明在 :sid/save 之前防被吞。
+   */
+  @Post('batch-save')
+  batchSave(@Param('id') id: string, @Body() body: { ids?: string[]; saved?: boolean; saved_from?: string }) {
+    return this.svc.batchSetSaved(
+      Array.isArray(body?.ids) ? body.ids : [], id, body?.saved === true, body?.saved_from,
+    );
+  }
+
+  /**
+   * 加入/移出素材库：body 带 saved 走幂等设定 {saved, saved_from?}，
+   * 无 body 走旧 toggle 兼容。返回 {saved, saved_at, saved_from}。
+   */
   @Post(':sid/save')
-  save(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.toggleSave(sid, id); }
+  save(
+    @Param('id') id: string,
+    @Param('sid') sid: string,
+    @Body() body?: { saved?: boolean; saved_from?: string },
+  ) {
+    if (typeof body?.saved === 'boolean') {
+      const r = this.svc.setSaved(sid, id, body.saved, body.saved_from);
+      return { saved: r.saved, saved_at: r.saved_at, saved_from: r.saved_from };
+    }
+    const row: any = this.svc.toggleSave(sid, id, body?.saved_from);
+    return {
+      saved: Boolean(row.saved),
+      saved_at: row.saved_at ?? null,
+      saved_from: row.saved_from ?? null,
+    };
+  }
 
   @Post(':sid/extract/quote')
   extractQuote(@Body() body: any) { return this.svc.extractQuote(body); }
