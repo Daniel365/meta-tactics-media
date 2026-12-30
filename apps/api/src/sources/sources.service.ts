@@ -55,6 +55,8 @@ const TRANSCRIBE_SCRIPT = path.resolve(__dirname, '../../scripts/transcribe.py')
 export const SAVED_FROM_VALUES = [
   'topic_card', 'detail', 'batch', 'import', 'intake',
   'article_parse', 'migration', 'write_action', 'assistant',
+  // 知识库对接 P0：三方导入来源留痕（knowledge.service 按 provider 写）
+  'knowledge_obsidian', 'knowledge_feishu', 'knowledge_ima',
 ] as const;
 export type SavedFrom = (typeof SAVED_FROM_VALUES)[number];
 export function normalizeSavedFrom(value: unknown, fallback: SavedFrom = 'topic_card'): SavedFrom {

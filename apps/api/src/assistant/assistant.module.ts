@@ -13,6 +13,7 @@ import { RepurposeModule } from '../repurpose/repurpose.module';
 import { ReviewModule } from '../review/review.module';
 import { TasksModule } from '../tasks/tasks.module';
 import { PublishModule } from '../publish/publish.module';
+import { KnowledgeModule } from '../knowledge/knowledge.module';
 
 /**
  * AI 助手 P0 内核模块：双端共用状态机/注册表/报价，身份与工具 surface 隔离；
@@ -22,7 +23,7 @@ import { PublishModule } from '../publish/publish.module';
 @Module({
   imports: [
     WritingModule, CoverModule, ProductionModule, SourcesModule,
-    RepurposeModule, ReviewModule, TasksModule, PublishModule, SkillModule,
+    RepurposeModule, ReviewModule, TasksModule, PublishModule, SkillModule, KnowledgeModule,
   ],
   controllers: [AssistantController, AdminAssistantController, AgentController],
   providers: [AssistantService, AgentPlanner, PersonalAgentService],

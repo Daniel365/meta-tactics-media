@@ -67,6 +67,7 @@
                 <Button size="sm" variant="primary" @click="navigateTo({ path: '/repurpose', query: { output: r.id } })">查看</Button>
                 <Button size="sm" :disabled="busyId === r.id" @click="copyText(r)">{{ busyId === r.id && busyAction === 'copy' ? '复制中…' : '复制文案' }}</Button>
                 <Button size="sm" :disabled="busyId === r.id" @click="download(r)">{{ busyId === r.id && busyAction === 'download' ? '下载中…' : downloadLabel(r) }}</Button>
+                <KnowledgeExportMenu :title="rowTitle(r)" :resolve_content="() => resolveRecordText(r)" />
                 <Button size="sm" variant="destructive" class="ml-auto" :disabled="busyId === r.id" @click="askDelete(r)">删除</Button>
               </div>
             </article>
@@ -310,16 +311,20 @@ const composeCopyText = (r: any): string => {
     : '';
   return [rowTitle(r), p.digest ?? r?.digest ?? '', blockText || p.body || r?.body || ''].filter(Boolean).join('\n\n').trim();
 };
+/** 复制与导出到知识库共用：列表行通常只有标题，只有标题时拉详情再拼，避免拿到空文案还报成功 */
+const resolveRecordText = async (r: any): Promise<string> => {
+  let text = composeCopyText(r);
+  if (text === rowTitle(r) || !text) {
+    const detail = await api.get<any>(`/workspaces/${workspace.value?.id}/repurpose/${r.id}`);
+    text = composeCopyText({ ...r, ...detail });
+  }
+  return text;
+};
 const copyText = async (r: any) => {
   busyId.value = r.id;
   busyAction.value = 'copy';
   try {
-    let text = composeCopyText(r);
-    // 列表行通常只有标题：只有标题时拉详情再拼，避免复制到空文案还报成功
-    if (text === rowTitle(r) || !text) {
-      const detail = await api.get<any>(`/workspaces/${workspace.value?.id}/repurpose/${r.id}`);
-      text = composeCopyText({ ...r, ...detail });
-    }
+    const text = await resolveRecordText(r);
     if (!text) {
       notify('这条记录还没有可复制的文案');
       return;

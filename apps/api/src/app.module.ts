@@ -45,6 +45,7 @@ import { AdminModule } from './admin/admin.module';
 import { PaymentModule } from './payment/payment.module';
 import { RiskModule } from './risk/risk.module';
 import { UserAssetsModule } from './user-assets/user-assets.module';
+import { KnowledgeModule } from './knowledge/knowledge.module';
 
 @Module({
   imports: [
@@ -93,6 +94,8 @@ import { UserAssetsModule } from './user-assets/user-assets.module';
     SkillModule,
     ComplianceModule,
     UserAssetsModule,
+    // 知识库对接 P0（Obsidian/飞书/ima）：用户端连接中心后端，owner 隔离，管理端不可见
+    KnowledgeModule,
     AgenticModule,
     AssistantModule,
     AssistantP2Module,

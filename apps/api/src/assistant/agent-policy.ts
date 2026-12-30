@@ -107,7 +107,7 @@ export function stepNeedsConfirmation(input: {
 /* ---------------- Planner：确定性规则先行 ---------------- */
 
 export interface PlannerRuleResult {
-  plan_source: 'rule_pipeline' | 'rule_one_shot_video' | 'rule_topics' | 'rule_draft' | 'rule_review' | 'rule_repurpose' | 'rule_answer' | 'rule_hotspot';
+  plan_source: 'rule_pipeline' | 'rule_one_shot_video' | 'rule_topics' | 'rule_draft' | 'rule_review' | 'rule_repurpose' | 'rule_answer' | 'rule_hotspot' | 'rule_knowledge';
   intent: string;
   goal: string;
   steps: PlanStepInput[];
@@ -151,6 +151,37 @@ export function rulePlan(message: string, ctx: { thread_id?: string; title?: str
     .slice(0, 120);
   const goal = titleGuess || String(ctx.title ?? '').trim() || q.slice(0, 120);
 
+  // 知识库三句话（P0）：查 ima/Obsidian/飞书、导入进来、存到/发到三方。
+  // 写操作（导入/导出）工具 confirmRequired，确认卡在状态机层停。
+  const knowledgeProvider = /ima/i.test(q) ? 'ima'
+    : /obsidian/i.test(q) ? 'obsidian'
+    : /飞书/.test(q) ? 'feishu' : '';
+  if (knowledgeProvider) {
+    const providerLabel = { ima: 'ima', obsidian: 'Obsidian', feishu: '飞书' }[knowledgeProvider];
+    if (/(导入|挑进来|加进|加入素材库|进素材库|进选题池)/.test(q)) {
+      return {
+        plan_source: 'rule_knowledge', intent: 'knowledge_import', goal,
+        steps: [
+          { tool: 'knowledge_search', args: { provider: knowledgeProvider, query: goal } },
+          { tool: 'knowledge_import', args: { provider: knowledgeProvider, save_to_library: /素材库/.test(q) } },
+        ],
+      };
+    }
+    if (/(存到|保存到|导出到|发到|发送到|回存|写进|存进)/.test(q)) {
+      return {
+        plan_source: 'rule_knowledge', intent: 'knowledge_export', goal,
+        steps: [{ tool: 'knowledge_export', args: { provider: knowledgeProvider, title: goal } }],
+        answer: `把内容导出到 ${providerLabel} 前会停确认卡；正文取当前稿件或你贴的内容。`,
+      };
+    }
+    if (/(查|搜|找|看看|有没有|资料|笔记)/.test(q)) {
+      const query = goal.replace(/(ima|obsidian|飞书)/gi, '').replace(/(查一下|查查|搜一下|找一下|看看|里|中|的资料|资料)/g, ' ').replace(/\s+/g, ' ').trim() || goal;
+      return {
+        plan_source: 'rule_knowledge', intent: 'knowledge_search', goal,
+        steps: [{ tool: 'knowledge_search', args: { provider: knowledgeProvider, query } }],
+      };
+    }
+  }
   if (question && !topics && !draft && !review) {
     return {
       plan_source: 'rule_answer', intent: 'answer', goal, steps: [],

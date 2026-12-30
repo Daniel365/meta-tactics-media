@@ -186,6 +186,14 @@ export const NAV_TREE: NavNode[] = [
         keywords: ['素材库', 'library', '素材'],
       },
       {
+        key: 'knowledge',
+        label: '知识库连接',
+        path: '/knowledge',
+        icon: 'brain',
+        subtitle: '连接 ima / Obsidian / 飞书：查你的资料、挑进素材库、成品回流',
+        keywords: ['知识库', '知识库连接', 'ima', 'obsidian', '飞书', '连接大脑', 'knowledge'],
+      },
+      {
         key: 'resources',
         label: '解析管理',
         path: '/resources',

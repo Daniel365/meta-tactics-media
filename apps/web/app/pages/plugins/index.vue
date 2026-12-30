@@ -10,6 +10,21 @@
       </template>
     </PageHeader>
 
+    <!-- 知识库连接：用户自己的 ima / Obsidian / 飞书，连接中心独立成页，插件中心只给入口 -->
+    <Panel
+      title="知识库连接"
+      description="连接你自己的 ima、Obsidian、飞书：查你的资料、挑进选题池或素材库、成品回流。默认关闭，按范围授权，管理端不管这套。"
+    >
+      <template #actions>
+        <Button size="sm" variant="primary" @click="navigateTo('/knowledge')">去连接中心</Button>
+      </template>
+      <div class="flex flex-wrap gap-1.5">
+        <Badge tone="outline">ima · 资料库与问答</Badge>
+        <Badge tone="outline">Obsidian · 本地长期沉淀</Badge>
+        <Badge tone="outline">飞书 · 协作与交付</Badge>
+      </div>
+    </Panel>
+
     <div v-if="center.error.value && !rows.length" class="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-3 text-[13px] text-destructive">
       {{ center.error.value }}
       <button class="ml-2 underline" @click="reloadAll">重试</button>

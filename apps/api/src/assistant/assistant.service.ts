@@ -17,6 +17,7 @@ import { ReviewService } from '../review/review.service';
 import { JobsService } from '../tasks/jobs.service';
 import { PublishService } from '../publish/publish.service';
 import { AiService } from '../common/ai.service';
+import { KnowledgeService } from '../knowledge/knowledge.service';
 import { runtimeConfigBool, runtimeConfigNumber, runtimeConfigValue } from '../config-center/runtime-config';
 import {
   authorizationDecision, clientVerificationKind, modeForAutonomy, normalizeAutonomyLevel,
@@ -89,6 +90,7 @@ export class AssistantService implements OnModuleInit {
     @Optional() private readonly jobs?: JobsService,
     @Optional() private readonly publish?: PublishService,
     @Optional() private readonly ai?: AiService,
+    @Optional() private readonly knowledge?: KnowledgeService,
   ) {}
 
   onModuleInit() {
@@ -1999,6 +2001,44 @@ export class AssistantService implements OnModuleInit {
           },
         };
       }
+      case 'knowledge_import': {
+        if (!this.knowledge) throw new Error('知识库服务未注入（KnowledgeModule 未接线），未执行');
+        let externalId = String(args.external_id ?? '').trim();
+        if (!externalId) {
+          // 前序 knowledge_search 的第一条结果作为导入对象（对话里「挑第一条进来」）
+          const priors = this.db.all<any>(
+            "SELECT result_json FROM assistant_steps WHERE run_id=? AND idx<? AND tool='knowledge_search' ORDER BY idx DESC LIMIT 1",
+            run.id, step.idx);
+          try {
+            const items = JSON.parse(priors[0]?.result_json || '{}')?.items;
+            externalId = String(items?.[0]?.external_id ?? '').trim();
+          } catch { /* 无前序结果则下面明示报错 */ }
+        }
+        if (!externalId) throw new BadRequestException('导入缺少 external_id：请先让我查知识库，再挑条目导入');
+        const out: any = await this.knowledge.importItem(principal.id, String(args.provider ?? ''), {
+          external_id: externalId, workspace_id: ws,
+          save_to_library: args.save_to_library === true,
+        });
+        return {
+          artifactKind: 'knowledge_import', artifactRefId: String(out.source_id ?? ''),
+          summary: out.saved ? '已导入素材库（来源留痕）' : '已导入选题池（来源留痕，未进素材库）',
+          actualCredits: 0, result: { ...out, external_id: externalId },
+        };
+      }
+      case 'knowledge_export': {
+        if (!this.knowledge) throw new Error('知识库服务未注入（KnowledgeModule 未接线），未执行');
+        const out: any = await this.knowledge.exportItem(principal.id, String(args.provider ?? ''), {
+          workspace_id: ws,
+          source_id: args.source_id ? String(args.source_id) : undefined,
+          title: String(args.title ?? run.goal ?? ''),
+          content_markdown: String(args.content_markdown ?? args.content ?? ''),
+        });
+        return {
+          artifactKind: 'knowledge_export', artifactRefId: String(out.external_id ?? ''),
+          summary: `已导出到 ${out.provider}${out.url ? `：${out.url}` : out.path ? `：${out.path}` : ''}${out.conflict ? '（冲突副本，未覆盖原文件）' : ''}`,
+          actualCredits: 0, result: { ...out },
+        };
+      }
       default:
         throw new Error(`写执行器不支持 ${step.tool}，未执行（不假成功）`);
     }
@@ -2054,6 +2094,18 @@ export class AssistantService implements OnModuleInit {
         return read(this.adminFailures() as any, '失败任务研判完成');
       case 'admin.credits_scan':
         return read(this.adminCreditsScan() as any, '积分异常扫描完成（只提议不自动退）');
+      case 'knowledge_search': {
+        if (!this.knowledge) throw new Error('知识库服务未注入（KnowledgeModule 未接线），未执行');
+        const out: any = await this.knowledge.search(principal.id, String(args.provider ?? ''), {
+          query: String(args.query ?? args.keyword ?? run.goal ?? ''),
+          limit: args.limit,
+        });
+        const items = Array.isArray(out?.items) ? out.items : [];
+        return read(
+          { provider: String(args.provider ?? ''), items },
+          items.length ? `在知识库找到 ${items.length} 条` : '知识库里没找到相关条目',
+        );
+      }
       default:
         throw new Error(`只读执行器不支持 ${step.tool}，未执行（不假成功）`);
     }

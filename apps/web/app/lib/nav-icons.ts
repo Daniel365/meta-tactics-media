@@ -8,6 +8,7 @@ import type { Component } from 'vue';
 import {
   AudioLines,
   Blocks,
+  Brain,
   BookOpen,
   ChartNoAxesCombined,
   Clapperboard,
@@ -37,6 +38,7 @@ const NAV_ICONS: Record<string, Component> = {
   download: Download,
   sparkles: Sparkles,
   blocks: Blocks,
+  brain: Brain,
   gem: Gem,
   ticket: Ticket,
   'sliders-horizontal': SlidersHorizontal,
