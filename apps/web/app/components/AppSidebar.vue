@@ -238,7 +238,16 @@ const navFooter = computed(() => NAV_TREE.filter((n) => n.path && !n.children?.l
 /** 阶段开关过滤：关掉的阶段整条不出现 */
 const visibleChildren = (group: NavNode) => (group.children ?? []).filter((item) => !item.stage || stageOn(item.stage));
 
-const isActive = (item: NavNode) => navNodeMatches(item, route.path);
+/** 最长匹配：/plugins/market 只亮插件市场，不连带高亮插件中心（/plugins 前缀）；同类嵌套路径一律取 path 最长者 */
+const activeNavKey = computed(() => {
+  const leaves: NavNode[] = [];
+  const walk = (nodes: NavNode[]) => nodes.forEach((n) => { if (n.path) leaves.push(n); if (n.children) walk(n.children); });
+  walk(NAV_TREE);
+  return leaves
+    .filter((n) => navNodeMatches(n, route.path))
+    .sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0]?.key;
+});
+const isActive = (item: NavNode) => item.key === activeNavKey.value;
 
 /**
  * 术语副标题：行话第一次出现就地解释，不改菜单树真源（nav-config），

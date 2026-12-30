@@ -1,9 +1,8 @@
 <template>
   <div class="page-stack">
     <PageHeader
-      eyebrow="插件生态"
       title="插件市场"
-      description="发现归市场，配置归详情。基础能力免费，高级插件会员免费装或积分买断双通道；点任意商品看权限一屏。"
+      description="点任意插件看权限与价格，安装后到插件中心配置。"
     >
       <template #actions>
         <NuxtLink to="/plugins/author"><Button size="sm">作者工作台</Button></NuxtLink>
@@ -19,73 +18,34 @@
       <button class="ml-2 underline" @click="reload">重试</button>
     </div>
 
-    <Panel v-else title="全部插件" :description="panelDescription">
+    <Panel v-else title="全部插件">
       <p
         v-if="market.fallback.value"
-        class="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-relaxed text-amber-700 dark:text-amber-400"
+        class="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-relaxed text-amber-700 dark:text-amber-400"
       >
         市场统计接口尚未就绪（联调点）：以下为现有插件目录，评分与安装量暂缺时明示未知、不假零；免费安装与会员引导可正常走。
       </p>
       <p
         v-if="market.paidEnabled.value === false"
-        class="mb-3 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-[12px] leading-relaxed text-muted-foreground"
+        class="mb-4 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-[12px] leading-relaxed text-muted-foreground"
         data-paid-disabled
       >
         付费生态尚未开启：积分插件暂不能购买（不假装可买），免费与会员通道正常；已买断授权不受影响。
       </p>
 
-      <!-- 筛选条：搜索 + 分类 + 价格类型 + 排行，全部换行不横滚 -->
-      <div class="mb-3 grid gap-2.5">
-        <div class="flex flex-wrap items-center gap-2">
-          <SearchBox
-            v-model="ui.query"
-            class="min-w-[200px] flex-1 sm:max-w-xs"
-            placeholder="搜索插件、作者或能力"
-            aria-label="搜索插件"
-          />
-          <span class="text-[12px] text-muted-foreground">排行</span>
-          <div class="flex flex-wrap gap-1.5" role="group" aria-label="排行方式">
-            <button
-              v-for="s in sorts"
-              :key="s.key"
-              type="button"
-              class="rounded-full border px-2.5 py-1 text-[12px] transition-colors"
-              :class="ui.sort === s.key ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-muted-foreground hover:bg-secondary'"
-              @click="ui.sort = s.key"
-            >
-              {{ s.label }}
-            </button>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="分类筛选">
-            <span class="text-[12px] text-muted-foreground">分类</span>
-            <button
-              v-for="c in categories"
-              :key="c.key"
-              type="button"
-              class="rounded-full border px-2.5 py-1 text-[12px] transition-colors"
-              :class="ui.category === c.key ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-muted-foreground hover:bg-secondary'"
-              @click="ui.category = c.key"
-            >
-              {{ c.label }} {{ c.count }}
-            </button>
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="价格类型筛选">
-            <span class="text-[12px] text-muted-foreground">价格</span>
-            <button
-              v-for="p in priceFilters"
-              :key="p.key"
-              type="button"
-              class="rounded-full border px-2.5 py-1 text-[12px] transition-colors"
-              :class="ui.price === p.key ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-muted-foreground hover:bg-secondary'"
-              @click="ui.price = p.key"
-            >
-              {{ p.label }} {{ p.count }}
-            </button>
-          </div>
-        </div>
-      </div>
+      <!-- 筛选与插件中心同组件：搜索+排行一层，分类/价格一层 -->
+      <PluginFilterBar
+        class="mb-4"
+        v-model:query="ui.query"
+        search-placeholder="搜索插件、作者或能力"
+        :groups="filterGroups"
+        :sort="{ label: '排行', active: ui.sort, options: sorts }"
+        :total="products.length"
+        :shown="filtered.length"
+        @update:group="onFilterGroup"
+        @update:sort="ui.sort = $event as PluginMarketSort"
+        @clear="clearFilters"
+      />
 
       <SkeletonCards
         v-if="market.loading.value && !products.length"
@@ -107,9 +67,8 @@
       </div>
 
       <template #footer>
-        <p class="text-[11.5px] leading-relaxed text-muted-foreground">
-          市场只管买不买、装不装；安装完成跳插件中心详情授权配置，市场不出现配置控件。
-          评价只对已安装用户开放，评分与安装量由后端统计。基础能力（知识连接等）永久免费。
+        <p class="text-xs leading-relaxed text-muted-foreground">
+          安装后到插件中心授权配置；评价只对已安装用户开放。
         </p>
       </template>
     </Panel>
@@ -160,9 +119,15 @@ const priceFilters = computed(() => [
   { key: 'points' as const, label: '积分', count: products.value.filter((p) => p.price_types?.includes('points')).length },
   { key: 'member' as const, label: '会员', count: products.value.filter((p) => p.price_types?.includes('member')).length },
 ]);
-const panelDescription = computed(
-  () => `${filtered.value.length} / ${products.value.length} 个插件 · 标识管怎么获得：免费 / 积分 / 会员，双通道双标识。`,
-);
+const filterGroups = computed(() => [
+  { key: 'category', label: '分类', active: ui.value.category, options: categories.value },
+  { key: 'price', label: '价格', active: ui.value.price, options: priceFilters.value },
+]);
+const onFilterGroup = (key: string, value: string) => {
+  if (key === 'category') ui.value.category = value;
+  if (key === 'price') ui.value.price = value as 'all' | PluginPriceType;
+};
+const clearFilters = () => { ui.value.query = ''; ui.value.category = 'all'; ui.value.price = 'all'; };
 
 const filtered = computed(() => {
   const q = ui.value.query.trim().toLowerCase();
