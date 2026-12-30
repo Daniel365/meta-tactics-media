@@ -66,14 +66,14 @@
           <span class="text-muted">{{ bridgeHint }}</span>
         </div>
         <div class="flex flex-wrap gap-1.5">
-          <Button v-if="bridgeStatus === 'untrusted'" size="sm" variant="primary" :disabled="trusting" @click="askTrust">
-            {{ trusting ? '等待弹窗确认…' : '授权本站点' }}
+          <Button v-if="bridgeStatus === 'untrusted'" size="sm" variant="primary" @click="navigateTo(pluginPath)">
+            去插件详情授权
           </Button>
           <Button
             v-else-if="bridgeStatus === 'not-installed' || bridgeStatus === 'error'" size="sm" variant="primary" data-drawer-install-guide
-            @click="guideOpen = true"
-          >安装扩展指引</Button>
-          <Button v-else size="sm" variant="ghost" data-drawer-install-guide @click="guideOpen = true">安装指引</Button>
+            @click="navigateTo(pluginPath)"
+          >去插件详情安装</Button>
+          <Button v-else size="sm" variant="ghost" data-drawer-install-guide @click="navigateTo(pluginPath)">插件详情</Button>
           <Button v-if="bridgeStatus === 'not-installed' || bridgeStatus === 'error'" size="sm" variant="ghost" @click="redetectBridge">重新检测</Button>
           <Button size="sm" variant="ghost" data-drawer-fingerprint @click="fpOpen = true">指纹浏览器</Button>
         </div>
@@ -83,7 +83,7 @@
       <div class="grid gap-1.5">
         <div class="flex items-center justify-between gap-2">
           <span class="text-[12px] font-medium text-muted">发布到哪些平台</span>
-          <button type="button" class="text-[11.5px] text-accent hover:underline" data-goto-distribute @click="bindOpen = true">管理账号绑定 →</button>
+          <button type="button" class="text-[11.5px] text-accent hover:underline" data-goto-distribute @click="navigateTo(pluginPath)">管理账号绑定 →</button>
         </div>
         <ChipGroup
           v-model="selected" multiple :options="chipOptions" empty-text="当前内容没有可发布的平台"
@@ -91,7 +91,7 @@
         />
         <p v-if="unboundLabels.length" class="text-[11.5px] leading-relaxed text-muted" data-unbound-hint>
           这些平台还没绑定账号，暂不可选：{{ unboundLabels.join('、') }}。
-          <button type="button" class="text-accent hover:underline" @click="bindOpen = true">去绑定</button>
+          <button type="button" class="text-accent hover:underline" @click="navigateTo(pluginPath)">去插件详情绑定</button>
         </p>
         <p v-if="basePre && !basePre.available.length" class="text-[11.5px] leading-relaxed text-muted">
           这类内容（{{ basePre.source.content_kind_label }}）暂无可用的发布平台。
@@ -170,9 +170,7 @@
     </template>
   </Dialog>
 
-  <PublishExtensionGuideDialog v-model="guideOpen" @open-fingerprint="guideOpen = false; fpOpen = true" />
   <PublishFingerprintBrowserDialog v-model="fpOpen" />
-  <PublishAccountBindDrawer v-model="bindOpen" @changed="onAccountsChanged" />
 </template>
 
 <script setup lang="ts">
@@ -194,7 +192,6 @@ import type {
   PublishPreflightResult,
 } from '~/composables/usePublish';
 
-const PLUGIN_ID = 'multipost-publisher';
 /** 逐平台回执轮询窗口（毫秒）：扩展打开发布页 + 填表需要时间，超过就保持 sent */
 const RESULT_POLL_WINDOW_MS = 45_000;
 
@@ -220,12 +217,19 @@ const { status: bridgeStatus, version: bridgeVersion, message: bridgeMessage } =
 
 const loading = ref(false);
 const busy = ref(false);
-const trusting = ref(false);
 const meta = ref<PublishMeta | null>(null);
 const accounts = ref<PublishAccount[]>([]);
-const guideOpen = ref(false);
 const fpOpen = ref(false);
-const bindOpen = ref(false);
+const pluginCenter = usePluginCenter();
+const extensionPlugin = computed(() =>
+  pluginCenter.plugins.value.find(
+    (p: any) => p.type === 'extension_guide' || p.runtime === 'browser_extension'
+      || (p.capabilities ?? []).some((c: string) => c.startsWith('publish.browser-extension')),
+  ) ?? null,
+);
+const pluginPath = computed(() =>
+  extensionPlugin.value ? `/plugins/${encodeURIComponent(extensionPlugin.value.id)}` : '/plugins',
+);
 const basePre = ref<PublishPreflightResult | null>(null);
 const pre = ref<PublishPreflightResult | null>(null);
 const preBusy = ref(false);
@@ -281,7 +285,7 @@ const bridgeTone = computed<'accent' | 'muted' | 'success' | 'danger' | 'outline
 const bridgeHint = computed(() => {
   switch (bridgeStatus.value) {
     case 'connected': return `MultiPost 扩展${bridgeVersion.value ? ` v${bridgeVersion.value}` : ''} 已连接`;
-    case 'untrusted': return '点「授权本站点」并在扩展弹窗里确认';
+    case 'untrusted': return '去插件详情点「授权本站点」并在扩展弹窗里确认';
     case 'not-installed': return '先在浏览器安装 / 启用 MultiPost-Extension，再刷新本页';
     case 'error': return bridgeMessage.value || '扩展未就绪，请刷新重试';
     default: return '正在检测 MultiPost 扩展…';
@@ -296,7 +300,7 @@ const chipOptions = computed(() => (basePre.value?.available ?? []).map((key) =>
   return {
     key,
     label: p?.label ?? key,
-    hint: acc ? `已绑定：${acc.nickname}` : '未绑定账号，先到「发布」页绑定',
+    hint: acc ? `已绑定：${acc.nickname}` : '未绑定账号，去插件详情绑定',
     disabled: !acc,
   };
 }));
@@ -387,8 +391,8 @@ const onTagsChange = () => {
 
 const loadPluginDefaults = async () => {
   try {
-    const data = await api.get<any>(`/plugins/${PLUGIN_ID}`);
-    const cfg = data?.plugin?.config ?? {};
+    await pluginCenter.refresh();
+    const cfg = extensionPlugin.value?.config ?? {};
     if (!modeTouched.value && (cfg.default_mode === 'auto' || cfg.default_mode === 'fill')) mode.value = cfg.default_mode;
     if (!tagsTouched.value && typeof cfg.default_tags === 'string' && cfg.default_tags.trim() && !tagsInput.value.trim()) {
       tagsInput.value = cfg.default_tags.trim();
@@ -544,34 +548,13 @@ const redetectBridge = async () => {
   }
 };
 
-const askTrust = async () => {
-  if (trusting.value) return;
-  trusting.value = true;
-  try {
-    const res = await bridge.requestTrust();
-    if (res.trusted) notify('已授权本站点');
-    else if (res.timeout) notify('还没有在扩展弹窗里确认授权');
-    else notify('未授权本站点');
-  } finally {
-    trusting.value = false;
-  }
-};
-
-/** 侧边栏里绑定 / 解绑账号后刷新平台可用性与预检 */
-const onAccountsChanged = async () => {
-  const id = wsId.value;
-  if (!id) return;
-  try { accounts.value = await publishApi.listAccounts(id); } catch { /* 忽略 */ }
-  if (selected.value.length) await runPreflight();
-};
-
 /** 1. 扩展已连接 + 2. 浏览器当前账号与绑定一致；返回错误文案，通过返回 null */
 const ensureBridgeAndAccounts = async (platforms: string[]): Promise<string | null> => {
   let s = bridgeStatus.value;
   if (s !== 'connected') s = await bridge.detect();
   if (s !== 'connected') {
     return s === 'untrusted'
-      ? 'MultiPost 扩展还没有授权本站点，点上方「授权本站点」并在扩展弹窗里确认后再试。'
+      ? 'MultiPost 扩展还没有授权本站点，去插件详情授权后再试。'
       : '还没有检测到 MultiPost 扩展，请先安装 / 启用扩展并刷新本页。';
   }
   const infos = await bridge.getAccountInfos();
@@ -593,7 +576,7 @@ const ensureBridgeAndAccounts = async (platforms: string[]): Promise<string | nu
     const parts: string[] = [];
     if (mismatched.length) parts.push(`账号不一致：${mismatched.join('、')}`);
     if (offline.length) parts.push(`浏览器未读到登录态：${offline.join('、')}`);
-    return `${parts.join('；')}。请先切回绑定账号，或在「管理账号绑定」里重新检测并绑定后再发布。`;
+    return `${parts.join('；')}。请先切回绑定账号，或去插件详情重新检测并绑定后再发布。`;
   }
   return null;
 };
@@ -614,7 +597,7 @@ const dispatch = async (created: { job: PublishJob; sync_data: any }, okMsg?: st
       id, job.id, job.items.map((it) => ({ id: it.id, status: 'failed' as const, error: sent.message })),
     ).catch(() => null);
     errorMsg.value = sent.code === 'untrusted'
-      ? 'MultiPost 扩展还没有授权本站点，点上方「授权本站点」后再试。'
+      ? 'MultiPost 扩展还没有授权本站点，去插件详情授权后再试。'
       : sent.message;
   }
 };
@@ -728,6 +711,7 @@ const retryUnsuccessful = async () => {
 };
 
 watch(() => props.modelValue, (open) => {
+  if (open) void pluginCenter.refresh();
   if (open) resetAndLoad();
   else {
     stopResultPolling();

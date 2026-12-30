@@ -1,4 +1,5 @@
 {
+  "manifest_version": 1,
   "id": "knowledge-ima",
   "name": "ima 知识库",
   "version": "1.0.0",
@@ -6,11 +7,78 @@
   "author": "元弈梦媒内置",
   "provider": "George / 元弈",
   "icon": "book-open",
+  "type": "connector",
   "category": "knowledge",
   "builtin": true,
   "knowledge_provider": "ima",
-  "keywords": ["knowledge", "ima", "知识库", "资料库"],
-  "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+  "keywords": [
+    "knowledge",
+    "ima",
+    "知识库",
+    "资料库"
+  ],
+  "capabilities": [
+    "knowledge.read",
+    "knowledge.import",
+    "knowledge.write"
+  ],
+  "permissions": [
+    {
+      "key": "read",
+      "reason": "只读检索你授权范围内的资料当创作原料"
+    },
+    {
+      "key": "import",
+      "reason": "把你挑中的条目导入选题池或素材库"
+    },
+    {
+      "key": "write",
+      "reason": "把成品回写到专用位置，不覆盖你的原文"
+    }
+  ],
+  "config_schema": [
+    {
+      "key": "client_id",
+      "label": "ima Client ID",
+      "type": "text",
+      "required": true,
+      "group": "basic",
+      "help": "在 ima.qq.com/agent-interface 生成。"
+    },
+    {
+      "key": "api_key",
+      "label": "ima API Key",
+      "type": "secret",
+      "required": true,
+      "sensitive": true,
+      "group": "basic",
+      "help": "加密存储、脱敏回显，只写不回显明文。"
+    },
+    {
+      "key": "target_knowledge_base_id",
+      "label": "目标知识库 ID",
+      "type": "text",
+      "group": "advanced",
+      "help": "回存成品时写入的知识库，留空用默认。"
+    }
+  ],
+  "pricing": {
+    "mode": "free",
+    "points_price": null,
+    "per_use_points": null,
+    "member_tier": "none",
+    "member_access": "none",
+    "member_points_price": null,
+    "trial_days": 0
+  },
+  "entry": {
+    "kind": "builtin",
+    "handler": "knowledge_ima"
+  },
+  "lifecycle": {
+    "install": "enable_only",
+    "uninstall": "keep_or_purge"
+  },
   "page": {
     "title": "ima 知识库",
     "description": "内置知识连接器插件：在插件中心维护与配置（分级授权、凭证、索引、回写规则、断开删除），状态与配置单一真相在知识连接器，管理端不管、看不见。"

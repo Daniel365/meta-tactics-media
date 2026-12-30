@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build": "tsc -p tsconfig.json",
+    "build": "node ./node_modules/typescript/bin/tsc -p ../../packages/meta-plugin-core/tsconfig.json && node --test ../../packages/meta-plugin-core/test/*.test.mjs && tsc -p tsconfig.json",
     "start": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem node dist/main.js",
     "dev:once": "tsc -p tsconfig.json && node dist/main.js"
   },
@@ -20,6 +20,7 @@
     "cookie-parser": "^1.4.7",
     "express": "^5.3.0",
     "meta-payment-core": "workspace:*",
+    "meta-plugin-core": "workspace:*",
     "redis": "^4.7.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",

@@ -13,7 +13,7 @@ export default defineNuxtConfig({
     // 新依赖显式预构建：dev 进程在装包前启动时，Vite 缓存缺失会报
     // Failed to resolve import "vue-sonner"（useToast.ts），改 config 触发 Nuxt 重启 dev
     optimizeDeps: {
-      include: ['vue-sonner', 'reka-ui', '@visactor/vchart'],
+      include: ['vue-sonner', 'reka-ui', '@visactor/vchart', 'meta-plugin-core'],
     },
   },
   runtimeConfig: {

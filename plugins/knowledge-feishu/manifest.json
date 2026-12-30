@@ -1,4 +1,5 @@
 {
+  "manifest_version": 1,
   "id": "knowledge-feishu",
   "name": "飞书资料",
   "version": "1.0.0",
@@ -6,11 +7,69 @@
   "author": "元弈梦媒内置",
   "provider": "George / 元弈",
   "icon": "file-text",
+  "type": "connector",
   "category": "knowledge",
   "builtin": true,
   "knowledge_provider": "feishu",
-  "keywords": ["knowledge", "feishu", "lark", "飞书", "文档"],
-  "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+  "keywords": [
+    "knowledge",
+    "feishu",
+    "lark",
+    "飞书",
+    "文档"
+  ],
+  "capabilities": [
+    "knowledge.read",
+    "knowledge.import",
+    "knowledge.write"
+  ],
+  "permissions": [
+    {
+      "key": "read",
+      "reason": "只读检索你授权范围内的资料当创作原料"
+    },
+    {
+      "key": "import",
+      "reason": "把你挑中的条目导入选题池或素材库"
+    },
+    {
+      "key": "write",
+      "reason": "把成品回写到专用位置，不覆盖你的原文"
+    }
+  ],
+  "config_schema": [
+    {
+      "key": "lark_cli_path",
+      "label": "lark-cli 路径",
+      "type": "file_path",
+      "group": "advanced",
+      "help": "留空自动探测本机已安装并登录的飞书 CLI，授权留在本机密钥链。"
+    },
+    {
+      "key": "target_folder_token",
+      "label": "目标文件夹 token",
+      "type": "text",
+      "group": "advanced",
+      "help": "成稿发成飞书文档时的目标文件夹，留空用默认位置。"
+    }
+  ],
+  "pricing": {
+    "mode": "free",
+    "points_price": null,
+    "per_use_points": null,
+    "member_tier": "none",
+    "member_access": "none",
+    "member_points_price": null,
+    "trial_days": 0
+  },
+  "entry": {
+    "kind": "builtin",
+    "handler": "knowledge_feishu"
+  },
+  "lifecycle": {
+    "install": "enable_only",
+    "uninstall": "keep_or_purge"
+  },
   "page": {
     "title": "飞书资料",
     "description": "内置知识连接器插件：在插件中心维护与配置（分级授权、索引、回写规则、断开删除），状态与配置单一真相在知识连接器，管理端不管、看不见。"

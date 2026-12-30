@@ -4,6 +4,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-vue-next": "^1.0.0",
+    "meta-plugin-core": "workspace:*",
     "nuxt": "^4.0.0",
     "pinia": "^3.0.0",
     "reka-ui": "^2.12.0",

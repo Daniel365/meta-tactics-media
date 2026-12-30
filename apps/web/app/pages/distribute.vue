@@ -2,7 +2,7 @@
   <div class="page-stack">
     <PageHeader
       eyebrow="STAGE 06 · 发布" title="发布"
-      description="绑定各平台账号，把成片、多端内容或稿件交给本机浏览器里的 MultiPost 扩展，一键填到已登录的平台发布页。"
+      description="把成片、多端内容或稿件交给本机浏览器里的 MultiPost 扩展，一键填到已登录的平台发布页。账号绑定在插件详情维护。"
     >
       <template #actions>
         <Button size="sm" @click="navigateTo('/publish')">去复盘 →</Button>
@@ -85,7 +85,7 @@
 
 <script setup lang="ts">
 /**
- * 06 发布：发布准备（PublishSetupPanel：安装扩展指引 / 绑定账号侧边栏 / 指纹浏览器指引）
+ * 06 发布：发布准备（PublishSetupPanel 只展示状态，扩展/绑定去插件详情；指纹浏览器指引保留）
  * + 可发布内容（成片 / 多端内容 / 稿件）+ 发布记录。
  * 真正的发布动作在 PublishDrawer 里：预检 → 建任务 → 交给 MultiPost 扩展。
  */

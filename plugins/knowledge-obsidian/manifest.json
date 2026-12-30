@@ -1,4 +1,5 @@
 {
+  "manifest_version": 1,
   "id": "knowledge-obsidian",
   "name": "Obsidian",
   "version": "1.0.0",
@@ -6,11 +7,77 @@
   "author": "元弈梦媒内置",
   "provider": "George / 元弈",
   "icon": "notebook-text",
+  "type": "connector",
   "category": "knowledge",
   "builtin": true,
   "knowledge_provider": "obsidian",
-  "keywords": ["knowledge", "obsidian", "vault", "笔记"],
-  "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
+  "keywords": [
+    "knowledge",
+    "obsidian",
+    "vault",
+    "笔记"
+  ],
+  "capabilities": [
+    "knowledge.read",
+    "knowledge.import",
+    "knowledge.write"
+  ],
+  "permissions": [
+    {
+      "key": "read",
+      "reason": "只读检索你授权范围内的资料当创作原料"
+    },
+    {
+      "key": "import",
+      "reason": "把你挑中的条目导入选题池或素材库"
+    },
+    {
+      "key": "write",
+      "reason": "把成品回写到专用位置，不覆盖你的原文"
+    }
+  ],
+  "config_schema": [
+    {
+      "key": "vault_path",
+      "label": "Obsidian 库路径",
+      "type": "file_path",
+      "required": true,
+      "group": "basic",
+      "help": "你电脑上 Obsidian 库（vault）的文件夹路径，原文不出本机。"
+    },
+    {
+      "key": "read_folders",
+      "label": "只读范围文件夹",
+      "type": "folder_scope",
+      "group": "basic",
+      "help": "只读你亲手勾选的文件夹，不做全库扫描。"
+    },
+    {
+      "key": "export_folder",
+      "label": "导出文件夹",
+      "type": "text",
+      "default": "元弈梦媒",
+      "group": "advanced",
+      "help": "回写只写库内这个专用文件夹，不覆盖原文。"
+    }
+  ],
+  "pricing": {
+    "mode": "free",
+    "points_price": null,
+    "per_use_points": null,
+    "member_tier": "none",
+    "member_access": "none",
+    "member_points_price": null,
+    "trial_days": 0
+  },
+  "entry": {
+    "kind": "builtin",
+    "handler": "knowledge_obsidian"
+  },
+  "lifecycle": {
+    "install": "enable_only",
+    "uninstall": "keep_or_purge"
+  },
   "page": {
     "title": "Obsidian",
     "description": "内置知识连接器插件：在插件中心维护与配置（分级授权、范围勾选、索引、回写规则、断开删除），状态与配置单一真相在知识连接器，管理端不管、看不见。"

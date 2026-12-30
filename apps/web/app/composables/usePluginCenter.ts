@@ -1,28 +1,22 @@
 /**
- * 插件中心（用户端生态）：插件列表 / 接入开关 / 配置 / 连接探测 / Drawer 开关。
+ * 插件中心（用户端生态）：插件列表 / 接入开关 / 配置 / 连接探测 / 授权即时保存。
  * 系统只提供生态与接入规范、不代装：插件由用户自行安装到本机/浏览器后回连，
  * 功能由插件赋予；管理端不管插件。
  * 全局单例，供 AppSidebar 与 /plugins 页共用。所有请求走 useApi（只有 get/post/put/del，
  * 没有 patch），错误在本 composable 内消化并 notify，不向 UI 抛异常。
  *
- * P2：类型全部收敛到 ~/types/plugin（单一配置来源），本文件不再重复导出类型，
- * 调用点统一 `import type { ... } from '~/types/plugin'`（避免 Nuxt 自动导入出现同名重复）。
- * 新增 saveSettings（POST /:id/settings，后端按 manifest schema 校验）、
- * probe（POST /:id/probe，返回 ok/latencyMs/detail）、events（GET /:id/events）与
- * bridgeGroups（按插件分组的桥接配置，多插件不再互相覆盖状态）。
+ * 类型收敛到 ~/types/plugin；统一 view 派生在 plugin-core/model.ts，
+ * 宿主适配在 usePluginHost.ts。本文件只管接口与共享状态。
  */
 import { loadPluginSlots, usePluginSlots } from '~/composables/usePlugins';
 import { notify } from '~/composables/useSession';
 import type {
-  InstallPluginResult,
   PluginBridgeProbe,
-  PluginCenterTab,
   PluginEvent,
   PluginItem,
   PluginMarketItem,
   PluginSlot,
 } from '~/types/plugin';
-import { pluginNeedsBridge } from '~/types/plugin';
 
 const encodeId = (id: string) => encodeURIComponent(id);
 
@@ -35,9 +29,6 @@ export interface PluginSettingsSaveResult {
 export const usePluginCenter = () => {
   const api = useApi();
 
-  const open = useState<boolean>('plugin-center-open', () => false);
-  const selectedId = useState<string | null>('plugin-center-selected-id', () => null);
-  const activeTab = useState<PluginCenterTab>('plugin-center-active-tab', () => 'entries');
   const plugins = useState<PluginItem[]>('plugin-center-plugins', () => []);
   /** P0 真市场：来自 registry 的目录，与本地 plugins 解耦 */
   const market = useState<PluginMarketItem[]>('plugin-center-market', () => []);
@@ -69,32 +60,6 @@ export const usePluginCenter = () => {
       .filter((g) => g.slots.length > 0),
   );
 
-  const selected = computed<PluginItem | null>(() => plugins.value.find((p) => p.id === selectedId.value) ?? null);
-  const installed = computed(() => plugins.value);
-  /** 桥接默认目标：显式选中优先，其次声明了桥接能力的插件，最后取第一个。 */
-  const bridgeTarget = computed<PluginItem | null>(() => {
-    if (selected.value) return selected.value;
-    return (
-      plugins.value.find((p) => pluginNeedsBridge(p) || (p.settings?.length ?? 0) > 0) ??
-      plugins.value[0] ??
-      null
-    );
-  });
-
-  /**
-   * 桥接分组：每个声明了桥接能力的插件一组，互不覆盖。
-   * 没有插件声明桥接能力时退化为「全部插件」分组，保证 bridge tab 不空转。
-   */
-  const bridgeGroups = computed(() => {
-    const need = plugins.value.filter((p) => pluginNeedsBridge(p));
-    const list = need.length ? need : plugins.value;
-    return list.map((plugin) => ({
-      plugin,
-      probe: probes.value[plugin.id],
-      steps: events.value[plugin.id] ?? [],
-    }));
-  });
-
   const fail = (e: any, fallback: string) => {
     const msg = e?.data?.message ?? e?.message ?? fallback;
     error.value = msg;
@@ -109,7 +74,6 @@ export const usePluginCenter = () => {
       const data = await api.get<{ plugins: PluginItem[] }>('/plugins');
       plugins.value = data?.plugins ?? [];
       loaded.value = true;
-      if (selectedId.value && !plugins.value.some((p) => p.id === selectedId.value)) selectedId.value = null;
     } catch (e: any) {
       fail(e, '插件列表加载失败');
     } finally {
@@ -195,10 +159,6 @@ export const usePluginCenter = () => {
     }
   };
 
-  /** 接入开关：开启/关闭该插件在本系统的接入，不安装/卸载插件本体（本体由用户自行安装）。 */
-  const install = (id: string) => setEnabled(id, true);
-  const uninstall = (id: string) => setEnabled(id, false);
-
   /** P0 真市场：拉 registry 目录（本地 registry.json / 远端 PLUGIN_REGISTRY_URL）。 */
   const loadMarket = async (force = false, q = '', tag = ''): Promise<PluginMarketItem[]> => {
     if (!force && marketLoaded.value) return market.value;
@@ -226,28 +186,6 @@ export const usePluginCenter = () => {
       marketLoading.value = false;
     }
     return market.value;
-  };
-
-  /** 系统不代装：安装入口只给引导，用户自行下载安装插件本体后回连检测。 */
-  const installGithub = async (
-    _dto: { repo: string; ref?: string; path?: string; sha256?: string },
-  ): Promise<InstallPluginResult> => {
-    const message = '系统不代装插件：请按安装入口自行下载安装到本机/浏览器，装好后回连检测连接状态';
-    notify(message);
-    return { ok: false, message };
-  };
-
-  /** 系统不代升级：用户自行下载新版插件本体后重新检测连接。 */
-  const upgradePlugin = async (_id: string, _sha256?: string): Promise<InstallPluginResult> => {
-    const message = '系统不代升级插件：请自行下载新版安装后重新检测连接状态';
-    notify(message);
-    return { ok: false, message };
-  };
-
-  /** 系统不代卸载：用户在本机/浏览器移除插件本体即可，系统不删用户数据。 */
-  const uninstallPlugin = async (_id: string): Promise<boolean> => {
-    notify('系统不代卸载插件：请在本机/浏览器移除插件本体，连接状态会自动变为未连接');
-    return false;
   };
 
   /** 原样保存整份 config（桥接 host/port 等非 schema 字段也走这里） */
@@ -300,47 +238,33 @@ export const usePluginCenter = () => {
     }
   };
 
-  /** 已停用：重新扫描服务端目录属于代装/管控，插件由用户自行安装回连。 */
-  const rescan = async (): Promise<boolean> => {
-    notify('系统不代装插件：请自行安装后用「重新检测」确认连接状态');
-    return false;
-  };
-
-  const select = (id: string | null) => {
-    selectedId.value = id;
-  };
-
   /**
-   * 桥接 tab 首次打开时补探测：只探测声明了桥接能力、且还没有探测结果的插件，
-   * 避免一进来看到「未探测」而分组标题写着「运行中」两套口径打架，也不在每次切换时重复请求。
+   * 授权即时生效（规范 §4.4）：PUT /plugins/:id/permissions { permissions }。
+   * 拨开关即落库；失败返回 false 由调用方回滚开关并已 toast 原因，不假成功。
    */
-  const probeMissingBridges = () => {
-    for (const p of plugins.value) {
-      if (pluginNeedsBridge(p) && !probes.value[p.id]) void probe(p.id);
+  const savePermissions = async (
+    id: string,
+    permissions: Record<string, boolean>,
+    opts: { silent?: boolean } = {},
+  ): Promise<boolean> => {
+    try {
+      const data = await api.put<{ plugin?: PluginItem | null; permissions?: Record<string, boolean> }>(
+        `/plugins/${encodeId(id)}/permissions`,
+        { permissions },
+      );
+      if (data?.plugin) {
+        plugins.value = plugins.value.map((p) => (p.id === id ? data.plugin! : p));
+      }
+      if (!opts.silent) notify('授权已生效');
+      return true;
+    } catch (e: any) {
+      if (!opts.silent) fail(e, '授权保存失败，开关已恢复');
+      else error.value = e?.data?.message ?? e?.message ?? '授权保存失败';
+      return false;
     }
   };
 
-  /** 打开 Drawer 时顺手拉一次事件，保证 bridge tab 的「最近事件」有真数据 */
-  const openDrawer = async (id?: string | null, tab?: PluginCenterTab) => {
-    if (id) selectedId.value = id;
-    if (tab) activeTab.value = tab;
-    open.value = true;
-    void loadPluginSlots();
-    await refresh();
-    if (tab === 'market') void loadMarket(true);
-    if (activeTab.value === 'bridge') probeMissingBridges();
-    const targetId = id ?? bridgeTarget.value?.id;
-    if (targetId) void loadEvents(targetId);
-  };
-
-  const closeDrawer = () => {
-    open.value = false;
-  };
-
   return {
-    open,
-    selectedId,
-    activeTab,
     plugins,
     probes,
     events,
@@ -348,10 +272,6 @@ export const usePluginCenter = () => {
     error,
     loaded,
     groupedSlots,
-    selected,
-    bridgeTarget,
-    bridgeGroups,
-    installed,
     market,
     marketSource,
     marketError,
@@ -360,19 +280,10 @@ export const usePluginCenter = () => {
     loadMarket,
     fetchDetail,
     probe,
-    probeMissingBridges,
     loadEvents,
     setEnabled,
-    install,
-    uninstall,
-    installGithub,
-    upgradePlugin,
-    uninstallPlugin,
     saveConfig,
     saveSettings,
-    rescan,
-    select,
-    openDrawer,
-    closeDrawer,
+    savePermissions,
   };
 };

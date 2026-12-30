@@ -19,6 +19,7 @@ import {
   cardSetHash, normalizeCards, renderXhsCards, synthesizeCards, type XhsCard,
 } from './xhs-cards.renderer';
 import { coverHash, coverSubtitle, renderCoverPng } from './cover.renderer';
+import { checkPluginGate } from '../plugins/plugin-gate';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
@@ -797,6 +798,11 @@ export class PublishService implements OnModuleInit {
   }
 
   createJob(workspaceId: string, userId: string | undefined, origin: string | undefined, body: any) {
+    // 服务端强制：浏览器一键发布插件未安装/未启用/授权关闭时不建发布任务（现读现判）
+    if (userId) {
+      const gate = checkPluginGate(this.db, 'user', userId, 'multipost-publisher', 'browser.publish_fill');
+      if (!gate.ok) throw new ForbiddenException(gate.message);
+    }
     const platforms: string[] = Array.isArray(body?.platforms)
       ? [...new Set<string>(body.platforms.map((x: any) => String(x ?? '')).filter(Boolean))]
       : [];

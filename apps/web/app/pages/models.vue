@@ -22,7 +22,7 @@
           <h2 class="text-[15px] font-semibold leading-snug tracking-tight sm:text-[16px]">全部模型</h2>
           <p class="text-[12.5px] leading-relaxed text-muted-foreground">
             按来源 → 实例 → 模型展开；共 {{ totalModels }} 个模型，展示/可用 {{ totalEnabled }} 个。
-            本地桥接的展示开关与插件中心同一份，断开整组删下级模型。
+            本地桥接只展示结果，引擎开关、同步与断开都在插件详情里改（配置单入口）。
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
@@ -107,8 +107,7 @@
                         <Button size="sm" variant="ghost" @click="deleteInstance(inst.raw)">删除</Button>
                       </template>
                       <template v-else-if="src.kind === 'bridge'">
-                        <Button size="sm" variant="ghost" :disabled="busy" @click="syncBridge(inst.raw)">同步</Button>
-                        <Button size="sm" variant="ghost" @click="detachBridge(inst.raw)">断开</Button>
+                        <Button size="sm" variant="ghost" @click="navigateTo(bridgePluginPath)">去插件详情管理</Button>
                       </template>
                       <span v-else class="text-muted-foreground">—</span>
                     </td>
@@ -119,7 +118,7 @@
                     <tr v-if="!inst.models.length" class="border-t border-border/60">
                       <td colspan="6" class="px-3 py-3">
                         <p class="pl-14 text-[12.5px] text-muted-foreground">
-                          <template v-if="src.kind === 'bridge'">组内暂无模型，点「同步」拉取引擎目录。</template>
+                          <template v-if="src.kind === 'bridge'">组内暂无模型，去插件详情同步引擎目录。</template>
                           <template v-else-if="src.kind === 'byok'">该供应商还没有模型，点「编辑」添加或获取可用模型。</template>
                           <template v-else>暂无模型。</template>
                         </p>
@@ -145,9 +144,9 @@
                         <span v-else class="text-muted-foreground">免费</span>
                       </td>
                       <td class="whitespace-nowrap px-3 py-2.5">
-                        <span v-if="src.kind === 'bridge'" class="inline-flex items-center gap-2">
-                          <Switch size="sm" :model-value="m.enabled" :label="`${m.enabled ? '隐藏' : '展示'} ${m.label}`" @update:model-value="(v: boolean) => toggleBridgeModel(inst.raw, m, v)" />
-                          <span class="text-[12px] text-muted-foreground">{{ m.enabled ? '已展示' : '已隐藏' }}</span>
+                        <span v-if="src.kind === 'bridge'" class="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                          <span :class="['h-2 w-2 shrink-0 rounded-full', m.enabled ? 'bg-success' : 'bg-muted-foreground']" />
+                          {{ m.enabled ? '已展示' : '已隐藏' }}
                         </span>
                         <span v-else class="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
                           <span :class="['h-2 w-2 shrink-0 rounded-full', m.enabled ? 'bg-success' : 'bg-muted-foreground']" />
@@ -199,6 +198,15 @@ const editingId = ref('');
 const addOpen = ref(false);
 const addedSlugs = computed(() => new Set(byok.value.map((i: any) => i.template_slug)));
 const q = ref('');
+/** 本地桥插件详情路径：按 manifest type/runtime 派生，不写死 id；找不到回插件中心 */
+const pluginCenter = usePluginCenter();
+const bridgePluginPath = computed(() => {
+  const hit = pluginCenter.plugins.value.find(
+    (p: any) => p.type === 'local_bridge' || p.runtime === 'local'
+      || (p.capabilities ?? []).some((c: string) => c === 'local.agent' || c === 'offline'),
+  );
+  return hit ? `/plugins/${encodeURIComponent(hit.id)}` : '/plugins';
+});
 
 /* ---- 统一树：来源（BYOK / 本地桥接 / 平台供给）→ 实例/分组 → 模型 ---- */
 const KIND_LABEL: Record<string, string> = {
@@ -336,7 +344,7 @@ async function load() {
     loading.value = false;
   }
 }
-onMounted(load);
+onMounted(() => { void load(); void pluginCenter.refresh(); });
 
 function fillDraft(inst: any) {
   Object.assign(draft, emptyDraft(), {
@@ -413,27 +421,6 @@ async function deleteInstance(inst: any) {
   if (!window.confirm(`删除供应商「${inst.name}」？将级联删除 ${preview?.model_count ?? inst.model_count} 个模型、影响 ${routes} 条路由，密钥一并销毁，不可恢复。`)) return;
   await api.del(`/my/models/instances/${encodeURIComponent(inst.id)}`);
   notify('供应商已删除，密钥已销毁');
-  await load();
-}
-async function toggleBridgeModel(g: any, m: any, enabled: boolean) {
-  await api.post(`/plugins/local-agent-bridge/engines/${encodeURIComponent(g.provider)}/models/${encodeURIComponent(m.id)}/toggle`, { enabled });
-  m.enabled = enabled;
-  g.shown_count = g.models.filter((x: any) => x.enabled).length;
-}
-async function syncBridge(g: any) {
-  busy.value = true;
-  try {
-    const res = await api.post<any>(`/plugins/local-agent-bridge/engines/${encodeURIComponent(g.provider)}/sync`, {});
-    notify(`已同步：新增 ${res.added ?? 0}，移除 ${res.removed ?? 0}`);
-    await load();
-  } catch (e: any) { notify(e?.message ?? '同步失败'); } finally { busy.value = false; }
-}
-async function detachBridge(g: any) {
-  const preview = await api.get<any>(`/plugins/local-agent-bridge/engines/${encodeURIComponent(g.provider)}/detach-preview`).catch(() => null);
-  const routes = preview?.affected_routes?.length ?? 0;
-  if (!window.confirm(`断开「${g.label}」？将整组删除 ${preview?.model_count ?? g.model_count} 个下级模型、清理 ${routes} 条路由。只删这一组，不卸载本机 CLI，不影响其它引擎组。展示偏好会保留，重新接入可恢复。`)) return;
-  const res = await api.post<any>(`/plugins/local-agent-bridge/engines/${encodeURIComponent(g.provider)}/detach`, {});
-  notify(`已断开，删除 ${res.removed_models ?? 0} 个模型`);
   await load();
 }
 </script>

@@ -17,6 +17,25 @@ import {
 import { assertAllowedUrl } from '../skills/skill.service';
 import { runtimeConfigString } from '../config-center/runtime-config';
 import { KnowledgeService } from '../knowledge/knowledge.service';
+import {
+  configSchemaToLegacySettings,
+  derivePluginState,
+  derivePriceTypes,
+  legacySettingsToConfigSchema,
+  normalizePricing,
+  validateManifest,
+  type PluginConfigField,
+  type PluginEntry,
+  type PluginLifecycle,
+  type PluginNextAction,
+  type PluginPermission,
+  type PluginPriceType,
+  type PluginPricing,
+  type PluginState,
+  type PluginType,
+} from 'meta-plugin-core';
+import { encryptValue } from '../config-center/dynamic-config.service';
+import { checkPluginGate } from './plugin-gate';
 
 export interface PluginSlot {
   section: 'flow' | 'studio' | 'resources';
@@ -68,11 +87,13 @@ export interface PluginSetting {
 }
 
 export interface PluginManifest {
+  /** manifest 规范版本（v1 起必填；旧 manifest 缺失时双读一版并明示） */
+  manifest_version?: number;
   id: string;
   name: string;
   version: string;
   description: string;
-  author?: string;
+  author?: string | { name: string; homepage?: string };
   /** 提供方（生态署名，如 George / 元弈）；author 为 manifest 原署名 */
   provider?: string;
   icon?: string;
@@ -93,6 +114,17 @@ export interface PluginManifest {
   knowledge_provider?: string;
   /** admin = 管理端运维插件，不进用户插件中心 */
   surface?: string;
+  /** 五类型（connector/tool/skill/extension_guide/local_bridge），旧 manifest 缺失时宿主推导 */
+  type?: PluginType;
+  /** 权限声明（能碰什么），与 capabilities（能干什么）拆开 */
+  permissions?: PluginPermission[];
+  /** 配置唯一定义（宿主渲染表单）；旧 settings 双读一版 */
+  config_schema?: PluginConfigField[];
+  /** 定价：免费/积分买断/按次使用积分 + 会员门槛，不开通订阅 */
+  pricing?: PluginPricing;
+  entry?: PluginEntry;
+  lifecycle?: PluginLifecycle;
+  min_app_version?: string;
 }
 
 /** 插件来源：当前只支持 GitHub raw（复用 skill.service 的白名单 + SSRF 防护）。 */
@@ -122,6 +154,10 @@ export interface PluginRegistryItem {
   builtin?: boolean;
   category?: string;
   knowledge_provider?: string;
+  /** 发现字段：与 manifest 一致不漂移（registry 只留发现面） */
+  type?: PluginType;
+  pricing?: PluginPricing;
+  price_types?: PluginPriceType[];
 }
 
 /** 市场条目 = registry 条目 + 本地安装状态。 */
@@ -152,6 +188,9 @@ export interface PluginEvent {
   pluginId: string;
   ok?: boolean;
   detail?: string;
+  /** 记录归属：详情记录层按 owner 过滤，管理员与用户事件互不可见 */
+  owner_type?: 'user' | 'admin';
+  owner_id?: string;
 }
 
 export interface PluginProbeResult {
@@ -162,6 +201,12 @@ export interface PluginProbeResult {
   url?: string;
   agents?: Array<{ name: string; path: string }>;
   observedAt: string;
+  /** 探测时间别名（全下划线新字段，observedAt 为旧字段双读一版） */
+  checked_at: string;
+  /** server=服务端真探测；client_report=本体在浏览器，服务端无法确认、等前端上报（不假阳性） */
+  source: 'server' | 'client_report';
+  state?: PluginState;
+  next_action?: PluginNextAction;
 }
 
 const now = () => new Date().toISOString();
@@ -201,6 +246,28 @@ const normalizeOptions = (options?: Array<string | PluginSettingOption>): Plugin
     .filter((o): o is PluginSettingOption => !!o && typeof o.value === 'string');
 
 /**
+ * 旧配置键 → 新键映射（双读双写一版）：读时旧键兜底、写时新旧同写，
+ * 下一主版本删旧键。bridgeHost/bridgePort 是桥接旧键，enabledHint 是旧驼峰键。
+ */
+const LEGACY_CONFIG_ALIASES: Record<string, string> = {
+  bridgeHost: 'host',
+  bridgePort: 'port',
+  enabledHint: 'enabled_hint',
+};
+const LEGACY_CONFIG_REVERSE: Record<string, string> = Object.fromEntries(
+  Object.entries(LEGACY_CONFIG_ALIASES).map(([oldKey, newKey]) => [newKey, oldKey]),
+);
+
+/** 敏感值回显掩码：只露末 4 位（与知识连接器 maskSecret 同口径） */
+const maskConfigSecret = (v: any): string => {
+  const s = String(v ?? '');
+  if (!s) return '';
+  if (s.length <= 4) return '****';
+  return `${'*'.repeat(Math.min(8, s.length - 4))}${s.slice(-4)}`;
+};
+const isMaskedSecret = (v: any): boolean => typeof v === 'string' && v.includes('*');
+
+/**
  * 插件运行时（P1）。
  *
  * 约定：项目根 plugins/<id>/manifest.json 就是一个插件。扫描到本地目录即注册，
@@ -218,6 +285,7 @@ export class PluginService implements OnModuleInit {
   /** 最近事件（内存环形缓冲，最多 60 条；重启即清空，前端需容忍空态） */
   private readonly recent: PluginEvent[] = [];
   private readonly maxEvents = 60;
+  private warnedPlaintext = false;
 
   constructor(
     private readonly db: StorageService,
@@ -264,9 +332,28 @@ export class PluginService implements OnModuleInit {
       plugin_id TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
       config TEXT NOT NULL DEFAULT '{}',
+      config_version INTEGER NOT NULL DEFAULT 1,
+      permissions_json TEXT NOT NULL DEFAULT '{}',
+      installed_at TEXT,
       updated_at TEXT,
       PRIMARY KEY (owner_type, owner_user_id, plugin_id)
     )`);
+    // P0 加列幂等（storage 迁移 plugin_center_p0_v1 为主路径，这里兜底启动顺序）
+    try {
+      const cols = this.db.all<{ name: string }>('PRAGMA table_info(plugin_user_state)').map((c) => c.name);
+      const add: Array<[string, string]> = [
+        ['config_version', 'INTEGER NOT NULL DEFAULT 1'],
+        ['permissions_json', "TEXT NOT NULL DEFAULT '{}'"],
+        ['installed_at', 'TEXT'],
+      ];
+      for (const [col, def] of add) {
+        if (cols.length && !cols.includes(col)) {
+          this.db.run(`ALTER TABLE plugin_user_state ADD COLUMN ${col} ${def}`);
+        }
+      }
+    } catch (e) {
+      this.logger.warn(`plugin_user_state add columns deferred: ${(e as Error).message}`);
+    }
     this.loadEngineState();
     this.scan();
     this.logger.log(`plugin runtime ready: ${this.dir} (${this.manifests.size} plugins)`);
@@ -294,6 +381,16 @@ export class PluginService implements OnModuleInit {
           this.logger.warn(`plugin ${entry.name}: manifest missing id/name`);
           continue;
         }
+        // manifest v1 校验（meta-plugin-core 同一份）：内置不合规是发布事故记 error；
+        // 旧 manifest 双读一版只查 id 安全，冒名内置 id 一律拒绝注册。
+        const validation = validateManifest(m, { allowLegacy: m.manifest_version == null });
+        if (!validation.ok) {
+          const impersonate = validation.errors.some((e) => e.includes('保留名') || e.includes('保留命名空间'));
+          this.logger.warn(
+            `plugin ${entry.name}: manifest 校验未通过${impersonate ? '（冒名拦截，不注册）' : ''} — ${validation.errors.join('；')}`,
+          );
+          if (impersonate) continue;
+        }
         this.manifests.set(m.id, m);
         const ts = now();
         this.db.run(
@@ -320,34 +417,61 @@ export class PluginService implements OnModuleInit {
     if (this.recent.length > this.maxEvents) this.recent.length = this.maxEvents;
   }
 
-  /** 全量事件或某个插件的事件（* 为目录级扫描事件） */
-  events(id?: string): PluginEvent[] {
+  /**
+   * 全量事件或某个插件的事件（* 为目录级扫描事件）。
+   * 带 owner 查询时只回本人记录（无归属的扫描/全局事件不混进详情记录层），
+   * 保证管理员独立中心与用户端记录互不可见。
+   */
+  events(id?: string, ownerUserId = '', ownerType: 'user' | 'admin' = 'user'): PluginEvent[] {
     if (!id) return [...this.recent];
+    if (ownerUserId) {
+      return this.recent.filter(
+        (e) => e.pluginId === id && e.owner_type === ownerType && e.owner_id === ownerUserId,
+      );
+    }
     return this.recent.filter((e) => e.pluginId === id || (e.pluginId === '*' && e.kind === 'scan'));
   }
 
+  /**
+   * 本人接入状态行。无行 = 未安装（P0 收紧语义）：存量用户已在迁移
+   * plugin_center_p0_v1 回填保现状，新用户须在插件中心安装启用才有行。
+   * 不继承全局，避免串号。
+   */
   private row(id: string, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
     if (ownerUserId) {
-      const mine = this.db.get<any>(
-        'SELECT plugin_id AS id, enabled, config, updated_at FROM plugin_user_state WHERE owner_type=? AND owner_user_id=? AND plugin_id=?',
+      return this.db.get<any>(
+        `SELECT plugin_id AS id, enabled, config, config_version, permissions_json,
+                installed_at, updated_at
+         FROM plugin_user_state WHERE owner_type=? AND owner_user_id=? AND plugin_id=?`,
         ownerType, ownerUserId, id,
-      );
-      if (mine) return mine;
-      // 本人尚无接入状态：默认开启、空配置（不继承全局，避免串号）
-      return { id, enabled: 1, config: '{}', installed_at: null, updated_at: null };
+      ) ?? null;
     }
-    return this.db.get<any>('SELECT * FROM plugins WHERE id = ?', id);
+    return this.db.get<any>('SELECT * FROM plugins WHERE id = ?', id) ?? null;
   }
 
-  private upsertUserState(ownerUserId: string, id: string, patch: { enabled?: boolean; config?: Record<string, any> }, ownerType: 'user' | 'admin' = 'user') {
+  private upsertUserState(
+    ownerUserId: string,
+    id: string,
+    patch: { enabled?: boolean; config?: Record<string, any>; permissions?: Record<string, boolean> },
+    ownerType: 'user' | 'admin' = 'user',
+  ) {
     const cur = this.row(id, ownerUserId, ownerType);
+    const ts = now();
     this.db.run(
-      `INSERT INTO plugin_user_state(owner_type,owner_user_id,plugin_id,enabled,config,updated_at) VALUES (?,?,?,?,?,?)
-       ON CONFLICT(owner_type,owner_user_id,plugin_id) DO UPDATE SET enabled=excluded.enabled, config=excluded.config, updated_at=excluded.updated_at`,
+      `INSERT INTO plugin_user_state(owner_type,owner_user_id,plugin_id,enabled,config,config_version,permissions_json,installed_at,updated_at)
+       VALUES (?,?,?,?,?,1,?,?,?)
+       ON CONFLICT(owner_type,owner_user_id,plugin_id) DO UPDATE SET
+         enabled=excluded.enabled, config=excluded.config, config_version=1,
+         permissions_json=excluded.permissions_json,
+         installed_at=COALESCE(plugin_user_state.installed_at, excluded.installed_at),
+         updated_at=excluded.updated_at`,
       ownerType, ownerUserId, id,
-      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (cur?.enabled ?? 1),
+      // 新行默认未启用：配置/授权先行不等于启用，启用只走 toggle（安装=启用入口）
+      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (cur ? cur.enabled : 0),
       JSON.stringify(patch.config ?? this.parse(cur?.config)),
-      now(),
+      JSON.stringify(patch.permissions ?? this.parse(cur?.permissions_json)),
+      cur?.installed_at ?? ts,
+      ts,
     );
   }
 
@@ -412,19 +536,130 @@ export class PluginService implements OnModuleInit {
     return m.surface !== 'admin';
   }
 
+
+  /** manifest 归一化视图：v1 字段缺失时宿主推导并明示（旧 manifest 双读一版，不静默猜价格） */
+  private normalizeManifest(m: PluginManifest) {
+    const type: PluginType = m.type
+      ?? (this.isKnowledge(m) ? 'connector' : needBridge(m) ? 'local_bridge' : 'tool');
+    const category = m.category ?? (type === 'local_bridge' ? 'model' : type === 'extension_guide' ? 'publish' : 'other');
+    const configSchema: PluginConfigField[] = m.config_schema
+      ?? legacySettingsToConfigSchema(m.settings as any);
+    const pricing = normalizePricing(m.pricing);
+    return {
+      type,
+      category,
+      permissions_declared: m.permissions ?? [],
+      config_schema: configSchema,
+      pricing,
+      price_types: derivePriceTypes(pricing),
+      entry: m.entry ?? { kind: type === 'connector' || type === 'tool' || type === 'skill' ? 'builtin' : 'external' },
+      lifecycle: m.lifecycle ?? { install: 'enable_only', uninstall: 'keep_or_purge' },
+      manifest_version: m.manifest_version ?? null,
+    };
+  }
+
+  /** 授权开关当前值：声明项逐项给布尔；缺省已授权（安装确认口径），显式 false 才算撤销 */
+  private grantedPermissions(m: PluginManifest, stored: Record<string, any>): Record<string, boolean> {
+    const out: Record<string, boolean> = {};
+    for (const perm of m.permissions ?? []) out[perm.key] = stored?.[perm.key] !== false;
+    return out;
+  }
+
+  /** 配置读映射：旧键兜底新键（bridgeHost→host 等），新键优先 */
+  private readConfig(raw: Record<string, any>): Record<string, any> {
+    const out = { ...(raw ?? {}) };
+    for (const [oldKey, newKey] of Object.entries(LEGACY_CONFIG_ALIASES)) {
+      if (out[newKey] === undefined && out[oldKey] !== undefined) out[newKey] = out[oldKey];
+    }
+    return out;
+  }
+
+  /** 配置写双写：新键落库时旧键同写一版，旧前端/旧探测仍读得到 */
+  private dualWriteConfig(config: Record<string, any>): Record<string, any> {
+    const out = { ...config };
+    for (const [newKey, oldKey] of Object.entries(LEGACY_CONFIG_REVERSE)) {
+      if (out[newKey] !== undefined) out[oldKey] = out[newKey];
+    }
+    return out;
+  }
+
+  private isSensitiveField(f: PluginConfigField): boolean {
+    return f.sensitive === true || f.type === 'secret';
+  }
+
+  /** 敏感字段加密落库（配置中心同一套 AES-256-GCM）；无主密钥明文回落并 warn 明示 */
+  private encryptSecret(plain: string): string {
+    if (process.env.CONFIG_MASTER_KEY) return encryptValue(plain);
+    if (!this.warnedPlaintext) {
+      this.warnedPlaintext = true;
+      this.logger.warn('CONFIG_MASTER_KEY 未配置，插件敏感配置将以明文落库（仅限开发环境，生产必须配置主密钥）');
+    }
+    return plain;
+  }
+
+  /** 对外配置视图：敏感字段脱敏回显，绝不回明文/密文 */
+  private publicConfig(m: PluginManifest, config: Record<string, any>): Record<string, any> {
+    const out = { ...config };
+    for (const f of this.normalizeManifest(m).config_schema) {
+      if (this.isSensitiveField(f) && out[f.key]) out[f.key] = maskConfigSecret(out[f.key]);
+    }
+    return out;
+  }
+
+  /** 必填配置是否齐（有值或有默认值）；未齐给未就绪原因 */
+  private missingRequired(m: PluginManifest, config: Record<string, any>): string[] {
+    return this.normalizeManifest(m).config_schema
+      .filter((f) => f.required)
+      .filter((f) => {
+        const v = config?.[f.key] ?? f.default;
+        return v === undefined || v === null || String(v).trim() === '';
+      })
+      .map((f) => f.label || f.key);
+  }
+
   private async decorate(m: PluginManifest, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
+    const norm = this.normalizeManifest(m);
+    const base = {
+      ...m,
+      manifest_version: norm.manifest_version,
+      type: norm.type,
+      category: norm.category,
+      permissions_declared: norm.permissions_declared,
+      config_schema: norm.config_schema,
+      pricing: norm.pricing,
+      price_types: norm.price_types,
+      entry: norm.entry,
+      lifecycle: norm.lifecycle,
+    };
     if (this.isKnowledge(m)) {
-      // 单一真相：启停/安装/连接状态全部派生自知识连接器（knowledge_connectors），
+      // 单一真相：启停/安装/连接状态/分级授权全部派生自知识连接器（knowledge_connectors），
       // 不读不写 plugin_user_state，避免两套状态打架；配置与凭证不进插件列表。
       const ks = ownerUserId && this.knowledge
         ? this.knowledge.pluginState(ownerUserId, m.knowledge_provider!)
         : null;
+      const installed = !!ks?.installed;
+      const enabled = !!ks?.enabled;
+      const ready = ks?.status === 'ready';
+      const derived = derivePluginState({
+        installed,
+        enabled,
+        ready,
+        not_ready_reason: ks && installed && enabled ? ks.status_message : undefined,
+        next_action: ks?.status === 'error' ? 'reconnect' : 'configure',
+        ready_message: ks?.status_message,
+      });
       return {
-        ...m,
+        ...base,
         settings: [],
-        enabled: !!ks?.enabled,
+        enabled,
+        installed,
         config: {},
-        installed_at: ks?.installed ? ks.updated_at : null,
+        config_version: 1,
+        permissions: ks?.permissions ?? { read: true, import: false, write: false },
+        installed_at: installed ? ks!.updated_at : null,
+        state: derived.state,
+        status_message: installed ? derived.status_message : '未安装 · 默认关闭，安装后按分级授权连接',
+        next_action: derived.next_action,
         knowledge: ks
           ? {
               provider: ks.provider,
@@ -445,13 +680,73 @@ export class PluginService implements OnModuleInit {
       };
     }
     const r = this.row(m.id, ownerUserId, ownerType);
-    const config = this.parse(r?.config);
-    return {
-      ...m,
-      settings: m.settings ? await this.resolveSettings(m.settings, config, ownerUserId, ownerType) : m.settings,
-      enabled: r ? !!r.enabled : true,
+    // 全局上下文（无 owner）：plugins 表有行即已装，开关看全局 enabled
+    const installed = ownerUserId ? !!r : !!r;
+    const enabled = !!r?.enabled;
+    const config = this.readConfig(this.parse(r?.config));
+    const storedPerms = this.parse(r?.permissions_json);
+    const missing = this.missingRequired(m, config);
+    let ready = false;
+    let notReadyReason: string | undefined;
+    let nextAction: PluginNextAction = 'configure';
+    let readyMessage: string | undefined;
+    if (installed && enabled) {
+      if (missing.length) {
+        notReadyReason = `还差填写${missing.join('、')}`;
+      } else if (norm.type === 'extension_guide') {
+        // 本体在浏览器：服务端无法确认扩展连接，不假阳性，等前端 client_report 覆盖展示
+        notReadyReason = '扩展连接状态由浏览器检测，服务端无法确认';
+        nextAction = 'reconnect';
+      } else if (norm.type === 'local_bridge') {
+        const engines = await detectBridgeAgents(false, ownerScopeKey(ownerType, ownerUserId));
+        const usable = engines.filter((e) => e.installed && e.enabled);
+        if (usable.length) {
+          ready = true;
+          readyMessage = `就绪 · 本机可用引擎 ${usable.map((e) => e.label).join(' / ')}`;
+        } else {
+          notReadyReason = '本机未发现可用的本地引擎';
+          nextAction = 'reconnect';
+        }
+      } else {
+        ready = true;
+        readyMessage = '就绪';
+      }
+    }
+    const derived = derivePluginState({
+      installed,
+      enabled,
+      ready,
+      not_ready_reason: notReadyReason,
+      next_action: nextAction,
+      ready_message: readyMessage,
+    });
+    const settingsResolved = await this.resolveSettings(
+      (m.settings ?? configSchemaToLegacySettings(norm.config_schema)) as PluginSetting[],
       config,
+      ownerUserId,
+      ownerType,
+    );
+    // 动态选项（options_from）只在 settings 里解析成真实候选；合并回
+    // config_schema（配置唯一定义），两端表单下拉都有候选，不各写一份解析逻辑
+    const settingsByKey = new Map(settingsResolved.map((s) => [s.key, s]));
+    const configSchema = norm.config_schema.map((f) => {
+      if (f.options?.length) return f;
+      const options = normalizeOptions(settingsByKey.get(f.key)?.options);
+      return options.length ? { ...f, options } : f;
+    });
+    return {
+      ...base,
+      config_schema: configSchema,
+      settings: settingsResolved,
+      enabled,
+      installed,
+      config: this.publicConfig(m, config),
+      config_version: Number(r?.config_version ?? 1),
+      permissions: this.grantedPermissions(m, storedPerms),
       installed_at: r?.installed_at ?? null,
+      state: derived.state,
+      status_message: derived.status_message,
+      next_action: derived.next_action,
     };
   }
 
@@ -492,101 +787,170 @@ export class PluginService implements OnModuleInit {
       // 安装=启用入口、停用保留配置：委托知识连接器本身，不写 plugin_user_state
       if (!ownerUserId || !this.knowledge) return null;
       this.knowledge.setPluginEnabled(ownerUserId, manifest.knowledge_provider!, !!enabled);
-      this.record({ kind: 'toggle', pluginId: id, ok: true, detail: enabled ? '知识连接器已启用' : '知识连接器已停用（配置与索引保留）' });
+      this.record({ kind: 'toggle', pluginId: id, ok: true, owner_type: ownerType, owner_id: ownerUserId, detail: enabled ? '知识连接器已启用' : '知识连接器已停用（配置与索引保留）' });
       return this.decorate(manifest, ownerUserId, ownerType);
     }
-    if (ownerUserId) this.upsertUserState(ownerUserId, id, { enabled }, ownerType);
-    else this.db.run('UPDATE plugins SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, now(), id);
-    this.record({ kind: 'toggle', pluginId: id, ok: true, detail: enabled ? '已启用' : '已停用（真停用，不删模型组）' });
-    return this.decorate(this.manifests.get(id)!, ownerUserId, ownerType);
-  }
-
-  async saveConfig(id: string, config: Record<string, any>, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
-    const manifest = this.manifests.get(id);
-    // 知识连接器配置只走连接中心组件与知识接口，插件 config 不双写；运维插件不进用户端
-    if (!manifest || this.isKnowledge(manifest) || !this.visible(manifest, ownerType)) return null;
-    if (ownerUserId) this.upsertUserState(ownerUserId, id, { config: config ?? {} }, ownerType);
-    else this.db.run('UPDATE plugins SET config = ?, updated_at = ? WHERE id = ?', JSON.stringify(config ?? {}), now(), id);
-    this.record({ kind: 'settings', pluginId: id, ok: true, detail: '配置已保存' });
+    if (ownerUserId) {
+      // 未安装时停用无意义：不建行，保持 not_installed 语义；启用即安装
+      if (!enabled && !this.row(id, ownerUserId, ownerType)) {
+        return this.decorate(manifest, ownerUserId, ownerType);
+      }
+      this.upsertUserState(ownerUserId, id, { enabled }, ownerType);
+    } else {
+      this.db.run('UPDATE plugins SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, now(), id);
+    }
+    this.record({ kind: 'toggle', pluginId: id, ok: true, owner_type: ownerType, owner_id: ownerUserId, detail: enabled ? '已启用' : '已停用（真停用，不删模型组）' });
     return this.decorate(this.manifests.get(id)!, ownerUserId, ownerType);
   }
 
   /**
-   * 按 manifest.settings 校验并归一化后保存。
-   * - 未知键丢弃（不让前端塞任意字段进 sqlite）；
+   * 授权即时生效（规范 §4.4：拨开关即落库，废除「保存后生效」）。
+   * - 知识插件委托连接器现读现判（permissions_json 单一真相在 knowledge_connectors）；
+   * - 普通插件 permissions_json 落 plugin_user_state，调用强制点现读（plugin-gate）。
+   * 只收 manifest 声明过的权限 key，未知 key 丢弃；值必须为布尔。
+   */
+  async setPermissions(
+    id: string,
+    permissions: Record<string, any>,
+    ownerUserId = '',
+    ownerType: 'user' | 'admin' = 'user',
+  ) {
+    const manifest = this.manifests.get(id);
+    if (!manifest || !this.visible(manifest, ownerType)) return null;
+    if (this.isKnowledge(manifest)) {
+      if (!ownerUserId || !this.knowledge) return null;
+      this.knowledge.setPluginPermissions(ownerUserId, manifest.knowledge_provider!, permissions ?? {});
+      this.record({ kind: 'toggle', pluginId: id, ok: true, owner_type: ownerType, owner_id: ownerUserId, detail: '分级授权已更新（即时生效）' });
+      return this.decorate(manifest, ownerUserId, ownerType);
+    }
+    if (!ownerUserId) return null;
+    const declared = new Set((manifest.permissions ?? []).map((x) => x.key));
+    const cur = this.parse(this.row(id, ownerUserId, ownerType)?.permissions_json);
+    const next: Record<string, boolean> = { ...cur };
+    for (const [key, value] of Object.entries(permissions ?? {})) {
+      if (!declared.has(key) || typeof value !== 'boolean') continue;
+      next[key] = value;
+    }
+    this.upsertUserState(ownerUserId, id, { permissions: next }, ownerType);
+    this.record({ kind: 'toggle', pluginId: id, ok: true, owner_type: ownerType, owner_id: ownerUserId, detail: '授权已更新（即时生效）' });
+    return this.decorate(manifest, ownerUserId, ownerType);
+  }
+
+  /** 服务端强制点查询：该 owner 此刻能否调用该插件（现读现判，不信前端） */
+  isEnabledFor(id: string, ownerUserId = '', ownerType: 'user' | 'admin' = 'user', permissionKey?: string) {
+    return checkPluginGate(this.db, ownerType, ownerUserId, id, permissionKey);
+  }
+
+  /**
+   * 保存配置（收口版）：与 saveSettings 同一校验通道——只收 config_schema
+   * 声明键（含旧键别名映射），未知键丢弃，敏感字段加密落库、掩码回显视为不修改，
+   * 旧键双写一版。未提交的键保留旧值（部分保存不清空）。校验失败保留旧值并记事件。
+   */
+  async saveConfig(id: string, config: Record<string, any>, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
+    const manifest = this.manifests.get(id);
+    // 知识连接器配置只走连接中心组件与知识接口，插件 config 不双写；运维插件不进用户端
+    if (!manifest || this.isKnowledge(manifest) || !this.visible(manifest, ownerType)) return null;
+    const { plugin } = await this.saveSettings(id, config ?? {}, ownerUserId, ownerType);
+    return plugin;
+  }
+
+  /**
+   * 按 config_schema（旧 settings 双读）校验并归一化后保存。
+   * - 未知键丢弃（不让前端塞任意字段进 sqlite）；旧键别名映射到新键并双写；
    * - number 转数字、boolean 转布尔、select 只接受合法选项；
-   * - required 且缺失 → 记 error 并保留旧值。
-   * 未声明 settings 的插件等价于 saveConfig 空对象。
+   * - required 且缺失 → 记 error 并保留旧值；
+   * - 敏感字段加密落库，提交掩码/空值视为不修改（清除走卸载/断开）。
    */
   async saveSettings(id: string, values: Record<string, any>, ownerUserId = '', ownerType: 'user' | 'admin' = 'user') {
     const m = this.manifests.get(id);
     if (!m || this.isKnowledge(m) || !this.visible(m, ownerType)) {
       return { plugin: null, errors: [{ key: '*', message: '插件不存在或配置不在插件中心维护' }] };
     }
-    const schema = m.settings ?? [];
-    const prev = this.parse(this.row(id, ownerUserId, ownerType)?.config);
+    const schema = this.normalizeManifest(m).config_schema;
+    const prev = this.readConfig(this.parse(this.row(id, ownerUserId, ownerType)?.config));
+    const incoming = this.readConfig(values ?? {});
     const errors: Array<{ key: string; message: string }> = [];
     const next: Record<string, any> = { ...prev };
 
-    for (const s of schema) {
-      const raw = values?.[s.key];
-      const kind = s.sensitive ? 'password' : String(s.type);
+    for (const f of schema) {
+      const raw = incoming?.[f.key];
+      const sensitive = this.isSensitiveField(f);
       const empty = raw === undefined || raw === null || String(raw).trim() === '';
 
       if (empty) {
-        if (s.required && kind !== 'boolean') {
-          errors.push({ key: s.key, message: `${s.label || s.key} 为必填项` });
-        } else if (raw === undefined) {
-          // 未提交的字段保持原值，不主动清掉
+        if (f.required && f.type !== 'boolean' && !prev[f.key]) {
+          errors.push({ key: f.key, message: `${f.label || f.key} 为必填项` });
+        } else if (raw === undefined || sensitive) {
+          // 未提交/敏感空值保持原值，不主动清掉
         } else {
-          delete next[s.key];
+          delete next[f.key];
         }
         continue;
       }
+      if (sensitive && isMaskedSecret(raw)) continue; // 掩码回显提交 = 不修改
 
-      if (kind === 'boolean') {
-        next[s.key] = raw === true || raw === 'true' || raw === 1 || raw === '1';
-      } else if (kind === 'number') {
+      if (f.type === 'boolean') {
+        next[f.key] = raw === true || raw === 'true' || raw === 1 || raw === '1';
+      } else if (f.type === 'number') {
         const n = Number(raw);
         if (!Number.isFinite(n)) {
-          errors.push({ key: s.key, message: '请填写数字' });
+          errors.push({ key: f.key, message: '请填写数字' });
           continue;
         }
-        if (typeof s.min === 'number' && n < s.min) {
-          errors.push({ key: s.key, message: `不能小于 ${s.min}` });
+        if (typeof f.min === 'number' && n < f.min) {
+          errors.push({ key: f.key, message: `不能小于 ${f.min}` });
           continue;
         }
-        if (typeof s.max === 'number' && n > s.max) {
-          errors.push({ key: s.key, message: `不能大于 ${s.max}` });
+        if (typeof f.max === 'number' && n > f.max) {
+          errors.push({ key: f.key, message: `不能大于 ${f.max}` });
           continue;
         }
-        next[s.key] = n;
-      } else if (kind === 'select') {
-        const allowed = (await this.resolveOptions(s, ownerUserId, ownerType)).map((o) => o.value);
-        const val = String(raw);
-        // 动态候选（optionsFrom）里，当前已保存的旧值也算合法：引擎暂时没装时别把整张表单卡死
-        const keep = s.optionsFrom ? String(prev?.[s.key] ?? '') : '';
-        if (allowed.length && !allowed.includes(val) && val !== keep) {
-          errors.push({ key: s.key, message: '请选择有效选项' });
-          continue;
+        next[f.key] = n;
+      } else if (f.type === 'select' || f.type === 'multi_select') {
+        const legacy = (m.settings ?? []).find((x) => x.key === f.key);
+        const allowed = legacy
+          ? (await this.resolveOptions(legacy, ownerUserId, ownerType)).map((o) => o.value)
+          : (f.options ?? []).map((o) => o.value);
+        if (f.type === 'multi_select') {
+          const vals = (Array.isArray(raw) ? raw : String(raw).split(','))
+            .map((x: any) => String(x).trim()).filter(Boolean);
+          if (allowed.length && vals.some((v) => !allowed.includes(v))) {
+            errors.push({ key: f.key, message: '请选择有效选项' });
+            continue;
+          }
+          next[f.key] = vals;
+        } else {
+          const val = String(raw);
+          // 动态候选（options_from）里，当前已保存的旧值也算合法：引擎暂时没装时别把整张表单卡死
+          const keep = f.options_from ? String(prev?.[f.key] ?? '') : '';
+          if (allowed.length && !allowed.includes(val) && val !== keep) {
+            errors.push({ key: f.key, message: '请选择有效选项' });
+            continue;
+          }
+          next[f.key] = val;
         }
-        next[s.key] = val;
-      } else if (kind === 'url') {
+      } else if (f.type === 'url') {
         const val = String(raw).trim();
         if (!/^https?:\/\/[^\s]+$/i.test(val)) {
-          errors.push({ key: s.key, message: '请输入 http:// 或 https:// 开头的地址' });
+          errors.push({ key: f.key, message: '请输入 http:// 或 https:// 开头的地址' });
           continue;
         }
-        next[s.key] = val;
-      } else if (kind === 'path') {
+        next[f.key] = val;
+      } else if (f.type === 'file_path') {
         const val = String(raw).trim();
         if (/\s/.test(val)) {
-          errors.push({ key: s.key, message: '路径中不能包含空格' });
+          errors.push({ key: f.key, message: '路径中不能包含空格' });
           continue;
         }
-        next[s.key] = val;
+        next[f.key] = val;
+      } else if (f.type === 'folder_scope') {
+        next[f.key] = (Array.isArray(raw) ? raw : String(raw).split(','))
+          .map((x: any) => String(x).trim()).filter(Boolean).slice(0, 50);
       } else {
-        next[s.key] = String(raw);
+        next[f.key] = String(raw);
+      }
+      if (sensitive && typeof next[f.key] === 'string' && next[f.key]) {
+        next[f.key] = this.encryptSecret(next[f.key]);
       }
     }
 
@@ -595,13 +959,18 @@ export class PluginService implements OnModuleInit {
         kind: 'settings',
         pluginId: id,
         ok: false,
+        owner_type: ownerType,
+        owner_id: ownerUserId,
         detail: `校验失败: ${errors.map((e) => e.message).join('；')}`,
       });
       return { plugin: await this.decorate(m, ownerUserId, ownerType), errors };
     }
 
-    const plugin = await this.saveConfig(id, next, ownerUserId, ownerType);
-    return { plugin, errors: [] as Array<{ key: string; message: string }> };
+    const stored = this.dualWriteConfig(next);
+    if (ownerUserId) this.upsertUserState(ownerUserId, id, { config: stored }, ownerType);
+    else this.db.run('UPDATE plugins SET config = ?, updated_at = ? WHERE id = ?', JSON.stringify(stored), now(), id);
+    this.record({ kind: 'settings', pluginId: id, ok: true, owner_type: ownerType, owner_id: ownerUserId, detail: '配置已保存' });
+    return { plugin: await this.decorate(m, ownerUserId, ownerType), errors: [] as Array<{ key: string; message: string }> };
   }
 
   capabilities() {
@@ -665,6 +1034,8 @@ export class PluginService implements OnModuleInit {
       kind: 'engine',
       pluginId: id,
       ok: true,
+      owner_type: ownerType,
+      owner_id: ownerUserId,
       detail: `${on ? '展示' : '隐藏'}本地引擎模型 ${row.label}`,
     });
     return { ok: true as const, engine: engineId, model: { id: row.id, enabled: on } };
@@ -709,6 +1080,8 @@ export class PluginService implements OnModuleInit {
       kind: 'engine',
       pluginId: id,
       ok: true,
+      owner_type: ownerType,
+      owner_id: ownerUserId,
       detail: `${on ? '启用' : '禁用'}本地引擎 ${spec.label}`,
     });
     return { ok: true as const, engine: engineId, enabled: on };
@@ -773,9 +1146,17 @@ export class PluginService implements OnModuleInit {
     const started = Date.now();
     const observedAt = now();
 
-    const finish = (r: Omit<PluginProbeResult, 'latencyMs' | 'observedAt'>): PluginProbeResult => {
-      const out: PluginProbeResult = { ...r, latencyMs: Date.now() - started, observedAt };
-      this.record({ kind: 'probe', pluginId: id, ok: out.ok, detail: out.detail });
+    const finish = (
+      r: Omit<PluginProbeResult, 'latencyMs' | 'observedAt' | 'checked_at' | 'source'> & { source?: PluginProbeResult['source'] },
+    ): PluginProbeResult => {
+      const out: PluginProbeResult = {
+        ...r,
+        latencyMs: Date.now() - started,
+        observedAt,
+        checked_at: observedAt,
+        source: r.source ?? 'server',
+      };
+      this.record({ kind: 'probe', pluginId: id, ok: out.ok, owner_type: ownerType, owner_id: ownerUserId, detail: out.detail });
       return out;
     };
 
@@ -785,19 +1166,55 @@ export class PluginService implements OnModuleInit {
         ? this.knowledge.pluginState(ownerUserId, m.knowledge_provider!)
         : null;
       const ok = ks?.status === 'ready';
+      const derived = derivePluginState({
+        installed: !!ks?.installed,
+        enabled: !!ks?.enabled,
+        ready: ok,
+        not_ready_reason: ks?.installed && ks?.enabled ? ks.status_message : undefined,
+        next_action: ks?.status === 'error' ? 'reconnect' : 'configure',
+        ready_message: ks?.status_message,
+      });
       return finish({
         ok,
         online: ok,
+        state: derived.state,
+        next_action: derived.next_action,
         detail: ks
           ? (ks.installed ? ks.status_message : '未安装：默认关闭，安装后按分级授权连接')
           : '未安装：默认关闭',
       });
     }
+    const norm = this.normalizeManifest(m);
+    if (norm.type === 'extension_guide') {
+      // 本体是浏览器扩展：服务端看不到扩展，绝不假阳性报已连接；
+      // 真实连接状态由前端浏览器桥检测后 client_report 覆盖展示。
+      const gate = ownerUserId ? this.isEnabledFor(id, ownerUserId, ownerType) : null;
+      return finish({
+        ok: false,
+        online: false,
+        source: 'client_report',
+        state: gate && !gate.ok ? (gate.state === 'permission_denied' ? 'not_ready' : gate.state) : 'not_ready',
+        next_action: gate && !gate.ok && gate.state !== 'permission_denied' ? (gate.state === 'not_installed' ? 'install' : 'enable') : 'reconnect',
+        detail: gate && !gate.ok
+          ? gate.message
+          : '扩展连接状态由浏览器检测（client_report），服务端无法确认是否已连接',
+      });
+    }
     if (!needBridge(m)) {
-      return finish({ ok: true, online: true, detail: '该插件不需要桥接（无 local.agent / offline 能力）' });
+      const gate = ownerUserId ? this.isEnabledFor(id, ownerUserId, ownerType) : null;
+      if (gate && !gate.ok) {
+        return finish({
+          ok: false,
+          online: false,
+          state: gate.state === 'permission_denied' ? 'not_ready' : gate.state,
+          next_action: gate.state === 'not_installed' ? 'install' : gate.state === 'not_enabled' ? 'enable' : 'authorize',
+          detail: gate.message,
+        });
+      }
+      return finish({ ok: true, online: true, state: 'ready', next_action: 'open', detail: '该插件不需要桥接，已启用' });
     }
 
-    const cfg = this.parse(this.row(id, ownerUserId, ownerType)?.config);
+    const cfg = this.readConfig(this.parse(this.row(id, ownerUserId, ownerType)?.config));
     // 默认值来自 manifest.settings（单一配置来源），config 里用户改写优先；兼容旧 bridgeHost/bridgePort 键。
     const defaultOf = (key: string): any => m.settings?.find((s) => s.key === key)?.default;
     const host = String(cfg?.host ?? cfg?.bridgeHost ?? defaultOf('host') ?? '127.0.0.1');
@@ -827,22 +1244,26 @@ export class PluginService implements OnModuleInit {
       .map((a) => ({ name: a.id, path: a.path ?? '' }));
 
     if (httpUrl) {
-      return finish({ ok: true, online: true, url: httpUrl, detail: httpDetail, agents: found });
+      return finish({ ok: true, online: true, url: httpUrl, detail: `${httpDetail}（探测于 ${observedAt}）`, agents: found, state: 'ready', next_action: 'open' });
     }
     if (found.length) {
       return finish({
         ok: true,
         online: true,
-        detail: `桥接端口 ${port} 未响应，但本机已安装 ${found.map((a) => a.name).join(' / ')}（直连通道可用）`,
+        detail: `桥接端口 ${port} 未响应，但本机已安装 ${found.map((a) => a.name).join(' / ')}（直连通道可用，探测于 ${observedAt}）`,
         agents: found,
+        state: 'ready',
+        next_action: 'open',
       });
     }
     return finish({
       ok: false,
       online: false,
       url: urls[0],
-      detail: `未发现可用的本地引擎，且 ${host}:${port} 不可达（${httpDetail || '无响应'}）`,
+      detail: `未发现可用的本地引擎，且 ${host}:${port} 不可达（${httpDetail || '无响应'}，探测于 ${observedAt}）`,
       agents: [],
+      state: 'not_ready',
+      next_action: 'reconnect',
     });
   }
 
@@ -921,8 +1342,16 @@ export class PluginService implements OnModuleInit {
 
     const out: PluginMarketItem[] = filtered.map((it) => {
       const local = this.manifests.get(it.id);
+      // 发现字段与 manifest 对齐：本地有 manifest 时以 manifest 为准，不漂移；
+      // 远端旧 registry 缺 pricing/type 时补免费档并明示派生标识。
+      const norm = local ? this.normalizeManifest(local) : null;
+      const pricing = norm?.pricing ?? normalizePricing(it.pricing);
       return {
         ...it,
+        type: norm?.type ?? it.type,
+        category: norm?.category ?? it.category,
+        pricing,
+        price_types: derivePriceTypes(pricing),
         installed: !!local,
         installedVersion: local?.version ?? null,
         upgradable: !!local && compareVersion(it.version ?? '0', local?.version ?? '0') > 0,
@@ -970,6 +1399,10 @@ export class PluginService implements OnModuleInit {
     const m = JSON.parse(found.raw) as PluginManifest;
     if (!this.safeId(m.id)) return { ok: false, message: 'manifest.id 不合法（禁止路径穿越）' };
     if (!m.name || !m.version) return { ok: false, message: 'manifest 缺少 name/version' };
+    const validation = validateManifest(m, { allowLegacy: m.manifest_version == null });
+    if (!validation.ok) {
+      return { ok: false, message: `manifest 校验未通过：${validation.errors.join('；')}` };
+    }
 
     const digest = sha256(found.raw);
     if (dto.sha256?.trim() && dto.sha256.trim() !== digest) {
@@ -1029,6 +1462,10 @@ export class PluginService implements OnModuleInit {
     if (!found) return { ok: false, message: '拉取远端 manifest 失败' };
 
     const remote = JSON.parse(found.raw) as PluginManifest;
+    const validation = validateManifest(remote, { allowLegacy: remote.manifest_version == null });
+    if (!validation.ok) {
+      return { ok: false, message: `远端 manifest 校验未通过：${validation.errors.join('；')}` };
+    }
     if (compareVersion(remote.version, m.version) <= 0) {
       return { ok: false, message: `已是最新版本（${m.version}）`, plugin: await this.detail(id) };
     }

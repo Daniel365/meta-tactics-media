@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   GoneException,
   NotFoundException,
   Param,
   Post,
+  Put,
   Query,
   Req,
   UnauthorizedException,
@@ -144,6 +146,9 @@ export class PluginController {
   @Post(':id/engines/:engineId/attach')
   async attachEngine(@Req() req: Request, @Param('id') id: string, @Param('engineId') engineId: string) {
     const uid = this.requireUser(req);
+    // 服务端强制：本地桥未安装/未启用/授权关闭时不接入引擎（不信前端开关）
+    const gate = this.svc.isEnabledFor(id, uid, 'user', 'local_engine.invoke');
+    if (!gate.ok) throw new ForbiddenException(gate.message);
     const engines = await this.svc.engines(id, false, uid);
     if (engines === null) throw new NotFoundException(`插件不存在：${id}`);
     return this.models.attachEngine(engineId, '', null, uid);
@@ -214,8 +219,9 @@ export class PluginController {
   /** 最近事件（probe / scan / toggle / settings），内存环形缓冲，重启清空 */
   @Get(':id/events')
   events(@Req() req: Request, @Param('id') id: string) {
-    this.requireUser(req);
-    return { events: this.svc.events(id) };
+    const uid = this.requireUser(req);
+    // 只回本人记录，与管理员独立中心事件互不可见
+    return { events: this.svc.events(id, uid, 'user') };
   }
 
   /** 用户自己的接入开关：启用/停用该插件在本系统的接入（不安装/卸载插件本体）。 */
@@ -225,6 +231,20 @@ export class PluginController {
     const enabled = !!body?.enabled;
     // 停用 = 真停用（可逆，不删组/模型）；断开整组走 detach / detach-all 独立危险动作
     const plugin = await this.svc.toggle(id, enabled, uid);
+    return { plugin };
+  }
+
+  /**
+   * 授权即时生效：拨开关即落库（知识插件委托连接器现读现判，
+   * 普通插件 permissions_json 落库，调用强制点现读）。body: { permissions: {key: boolean} }
+   * 或直接 { key: boolean }。
+   */
+  @Put(':id/permissions')
+  async setPermissions(@Req() req: Request, @Param('id') id: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const permissions = (body?.permissions ?? body ?? {}) as Record<string, any>;
+    const plugin = await this.svc.setPermissions(id, permissions, uid);
+    if (!plugin) throw new NotFoundException(`插件不存在：${id}`);
     return { plugin };
   }
 

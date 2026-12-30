@@ -1,71 +1,182 @@
 {
   "version": 1,
-  "_note": "插件生态目录。系统只提供生态与接入规范，不代装：builtin 为 George/元弈提供的插件（提供安装入口/引导，任何人可自行下载安装到本机/浏览器后回连，开放安装不限会员）；带 repo 的条目同样由用户自行安装插件本体。category=knowledge 为内置知识连接器插件（ima/Obsidian/飞书）：用户在插件中心自己装自己填、默认关闭，配置与状态单一真相在知识连接器，管理端不管。离线默认读本文件；设置 PLUGIN_REGISTRY_URL 可指向远端同名清单（仅 github.com / raw.githubusercontent.com）。id 与 manifest.id 必须一致。",
+  "_note": "插件生态目录（只留发现字段，与各插件 manifest.json 一致不漂移；配置/权限/状态以 manifest 与后端 decorate 为准）。系统只提供生态与接入规范，不代装：builtin 为 George/元弈提供的插件（提供安装入口/引导，任何人可自行下载安装到本机/浏览器后回连，开放安装不限会员）；带 repo 的条目同样由用户自行安装插件本体。category=knowledge 为内置知识连接器插件（ima/Obsidian/飞书）：用户在插件中心自己装自己填、默认关闭，配置与状态单一真相在知识连接器，管理端不管。离线默认读本文件；设置 PLUGIN_REGISTRY_URL 可指向远端同名清单（仅 github.com / raw.githubusercontent.com）。id 与 manifest.id 必须一致。",
   "plugins": [
     {
       "id": "local-agent-bridge",
       "name": "本地 Agent 桥",
-      "description": "把本机 codex / opencode 作为写作引擎接入，数据不出本机。",
+      "description": "把电脑本机的 codex / opencode 作为写作引擎接入元弈梦媒。数据不出本机，成稿走你自己的账号额度。对应后端的 AI_LOCAL_AGENT=codex 通道。",
       "version": "1.0.0",
       "author": "元弈梦媒内置",
       "provider": "George / 元弈",
       "icon": "bot",
-      "keywords": ["agent", "local", "offline"],
-      "capabilities": ["ai.completion", "local.agent", "offline"],
+      "type": "local_bridge",
+      "category": "model",
+      "keywords": [
+        "agent",
+        "local",
+        "offline"
+      ],
+      "capabilities": [
+        "ai.completion",
+        "local.agent",
+        "offline"
+      ],
+      "pricing": {
+        "mode": "free",
+        "points_price": null,
+        "per_use_points": null,
+        "member_tier": "none",
+        "member_access": "none",
+        "member_points_price": null,
+        "trial_days": 0
+      },
+      "price_types": [
+        "free"
+      ],
       "builtin": true
     },
     {
       "id": "multipost-publisher",
       "name": "浏览器一键发布",
-      "description": "把成片与稿件交给本机浏览器扩展，在已登录平台发布页自动填写。",
+      "description": "把成片、多端内容与稿件交给本机浏览器里的 MultiPost-Extension，在已登录的平台发布页自动填写内容。不保存任何平台密码与 cookie；账号绑定与发布预检由发布模块完成，执行由浏览器扩展完成。",
       "version": "1.0.0",
       "author": "元弈梦媒内置",
       "provider": "George / 元弈",
       "icon": "multipost-publisher",
-      "keywords": ["publish", "browser"],
-      "capabilities": ["publish.browser-extension", "publish.video"],
+      "type": "extension_guide",
+      "category": "publish",
+      "keywords": [
+        "publish",
+        "browser"
+      ],
+      "capabilities": [
+        "publish.browser-extension",
+        "publish.video",
+        "publish.article",
+        "publish.dynamic"
+      ],
+      "pricing": {
+        "mode": "free",
+        "points_price": null,
+        "per_use_points": null,
+        "member_tier": "none",
+        "member_access": "none",
+        "member_points_price": null,
+        "trial_days": 0
+      },
+      "price_types": [
+        "free"
+      ],
       "builtin": true
     },
     {
       "id": "knowledge-ima",
       "name": "ima 知识库",
-      "description": "连接你自己的 ima：查资料、挑进选题池或素材库、成品回存。默认关闭，自己填凭证。",
+      "description": "连接你自己的 ima：查知识库与笔记里的资料，挑中的条目加入选题池或素材库，成品也可回存 ima。默认关闭，自己填凭证、按分级授权。",
       "version": "1.0.0",
       "author": "元弈梦媒内置",
       "provider": "George / 元弈",
       "icon": "book-open",
-      "keywords": ["knowledge", "ima", "知识库"],
-      "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
-      "builtin": true,
+      "type": "connector",
       "category": "knowledge",
+      "keywords": [
+        "knowledge",
+        "ima",
+        "知识库",
+        "资料库"
+      ],
+      "capabilities": [
+        "knowledge.read",
+        "knowledge.import",
+        "knowledge.write"
+      ],
+      "pricing": {
+        "mode": "free",
+        "points_price": null,
+        "per_use_points": null,
+        "member_tier": "none",
+        "member_access": "none",
+        "member_points_price": null,
+        "trial_days": 0
+      },
+      "price_types": [
+        "free"
+      ],
+      "builtin": true,
       "knowledge_provider": "ima"
     },
     {
       "id": "knowledge-obsidian",
       "name": "Obsidian",
-      "description": "连接你自己的 Obsidian：只读勾选范围、写回专用文件夹，原文不出本机。默认关闭。",
+      "description": "连接你自己的 Obsidian：只读你亲手勾选的文件夹当原料，精选素材与复盘写回专用导出文件夹。原文不出你的电脑，默认关闭。",
       "version": "1.0.0",
       "author": "元弈梦媒内置",
       "provider": "George / 元弈",
       "icon": "notebook-text",
-      "keywords": ["knowledge", "obsidian", "笔记"],
-      "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
-      "builtin": true,
+      "type": "connector",
       "category": "knowledge",
+      "keywords": [
+        "knowledge",
+        "obsidian",
+        "vault",
+        "笔记"
+      ],
+      "capabilities": [
+        "knowledge.read",
+        "knowledge.import",
+        "knowledge.write"
+      ],
+      "pricing": {
+        "mode": "free",
+        "points_price": null,
+        "per_use_points": null,
+        "member_tier": "none",
+        "member_access": "none",
+        "member_points_price": null,
+        "trial_days": 0
+      },
+      "price_types": [
+        "free"
+      ],
+      "builtin": true,
       "knowledge_provider": "obsidian"
     },
     {
       "id": "knowledge-feishu",
       "name": "飞书资料",
-      "description": "连接你自己的飞书：查文档与妙记、成稿发成飞书文档。授权留在本机，默认关闭。",
+      "description": "连接你自己的飞书：用你本人的飞书身份查文档与妙记、挑进素材库，成稿发成飞书文档。授权留在你电脑上，默认关闭。",
       "version": "1.0.0",
       "author": "元弈梦媒内置",
       "provider": "George / 元弈",
       "icon": "file-text",
-      "keywords": ["knowledge", "feishu", "飞书"],
-      "capabilities": ["knowledge.read", "knowledge.import", "knowledge.write"],
-      "builtin": true,
+      "type": "connector",
       "category": "knowledge",
+      "keywords": [
+        "knowledge",
+        "feishu",
+        "lark",
+        "飞书",
+        "文档"
+      ],
+      "capabilities": [
+        "knowledge.read",
+        "knowledge.import",
+        "knowledge.write"
+      ],
+      "pricing": {
+        "mode": "free",
+        "points_price": null,
+        "per_use_points": null,
+        "member_tier": "none",
+        "member_access": "none",
+        "member_points_price": null,
+        "trial_days": 0
+      },
+      "price_types": [
+        "free"
+      ],
+      "builtin": true,
       "knowledge_provider": "feishu"
     }
   ]

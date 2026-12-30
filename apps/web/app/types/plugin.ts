@@ -3,14 +3,14 @@
  *
  * 为什么单独放 types/：
  * - manifest.settings 是配置的唯一真源，前端只按 schema 渲染，不在组件里硬编码字段；
- * - PluginCard / PluginBridgeConfig / pages/plugins/[id].vue 三处曾经各写一遍表单，
- *   类型也各写一遍，这次收敛到这一个文件，组件只消费类型 + PluginSettingsForm。
+ * - 规范层组件在 components/plugin-core/（P1 抽 meta-plugin-core Vue 包，见该目录 README），
+ *   本文件是其类型契约；宿主适配在 composables/usePluginHost.ts。
  * - composables/usePluginCenter.ts 通过 `export type { ... } from '~/types/plugin'`
  *   继续对外暴露旧名字，老调用点不需要改 import。
  */
 
 /** 表单支持的类型。新增类型只允许在这里加，并在 PluginSettingsForm 里补一个渲染分支。 */
-export type PluginSettingType = 'string' | 'text' | 'number' | 'boolean' | 'select' | 'password' | 'path' | 'url';
+export type PluginSettingType = 'string' | 'text' | 'number' | 'boolean' | 'select' | 'multi_select' | 'password' | 'secret' | 'path' | 'file_path' | 'folder_scope' | 'url';
 
 export const PLUGIN_SETTING_TYPES: PluginSettingType[] = [
   'string',
@@ -19,7 +19,11 @@ export const PLUGIN_SETTING_TYPES: PluginSettingType[] = [
   'boolean',
   'select',
   'password',
+  'secret',
   'path',
+  'file_path',
+  'folder_scope',
+  'multi_select',
   'url',
 ];
 
@@ -47,8 +51,10 @@ export interface PluginSetting {
   help?: string;
   placeholder?: string;
   required?: boolean;
-  /** 仅用于分组语义，渲染层可忽略 */
-  group?: string;
+  /** basic=常用（默认展开，≤5 项）/ advanced=高级（折叠）；缺省由宿主按顺序派生 */
+  group?: 'basic' | 'advanced' | string;
+  /** 联动显隐：{ key, equals } 或字段名，宿主统一实现（P0 只做 equals） */
+  visible_when?: { key: string; equals?: unknown } | string;
   /** number 类型的边界 */
   min?: number;
   max?: number;
@@ -77,7 +83,69 @@ export const settingDefaultValue = (s: PluginSetting): string | number | boolean
   return s.default ?? '';
 };
 
-export const isPasswordSetting = (s: PluginSetting) => s.type === 'password' || s.sensitive === true;
+export const isPasswordSetting = (s: PluginSetting) => s.type === 'password' || s.type === 'secret' || s.sensitive === true;
+
+
+/** 统一状态机四态（规范 §3.2）：徽标只显示这四种，异常是 not_ready 子态带原因。 */
+export type PluginState = 'not_installed' | 'not_enabled' | 'not_ready' | 'ready';
+export const PLUGIN_STATE_LABEL: Record<PluginState, string> = {
+  not_installed: '未安装',
+  not_enabled: '未启用',
+  not_ready: '未就绪',
+  ready: '就绪',
+};
+
+/** 价格类型标识（规范 §13.6）：免费 / 积分 / 会员，双通道双标识。 */
+export type PluginPriceType = 'free' | 'points' | 'member';
+
+export interface PluginPricing {
+  mode?: 'free' | 'buyout' | 'per_use' | string;
+  points_price?: number | null;
+  per_use_points?: number | null;
+  member_tier?: string;
+  member_access?: 'none' | 'included' | 'discount' | string;
+  member_points_price?: number | null;
+  trial_days?: number;
+}
+
+/** manifest 权限声明：key 内部标识，reason 人话（安装/授权时逐项给用户看）。 */
+export interface PluginPermissionDecl {
+  key: string;
+  label?: string;
+  reason?: string;
+  hint?: string;
+  /** 当前授权状态（decorate 下发时带） */
+  granted?: boolean;
+}
+
+export type PluginType = 'connector' | 'tool' | 'skill' | 'extension_guide' | 'local_bridge';
+export const PLUGIN_TYPE_LABEL: Record<string, string> = {
+  connector: '连接器',
+  tool: '工具',
+  skill: '技能',
+  extension_guide: '浏览器扩展',
+  local_bridge: '本地桥接',
+};
+
+/** 后端 decorate 统一字段（并行落地）：缺失时宿主从旧字段派生，不假报。 */
+export interface PluginDecorate {
+  state?: PluginState;
+  status_message?: string;
+  /** 下一步动作：字符串文案，或 { label, action/href } */
+  next_action?: string | { label?: string; action?: string; href?: string } | null;
+  price_types?: PluginPriceType[];
+  pricing?: PluginPricing;
+  /** 授权来源：free/member/buyout/per_use/trial */
+  grant_source?: string;
+  /** decorate: permissions=当前授权 map，permissions_declared=manifest 声明列表 */
+  permissions?: Record<string, boolean> | PluginPermissionDecl[];
+  permissions_declared?: PluginPermissionDecl[];
+  config_schema?: PluginSetting[];
+  type?: PluginType | string;
+  runtime?: string;
+  category?: string;
+  install_steps?: string[];
+}
 
 export interface PluginSlot {
   pluginId: string;
@@ -124,6 +192,14 @@ export interface PluginRegistryItem {
   /** knowledge = 内置知识连接器（ima/Obsidian/飞书），插件中心「知识连接」分类 */
   category?: string;
   knowledge_provider?: string;
+  type?: PluginType | string;
+  runtime?: string;
+  permissions?: PluginPermissionDecl[];
+  permissions_declared?: PluginPermissionDecl[];
+  config_schema?: PluginSetting[];
+  pricing?: PluginPricing;
+  price_types?: PluginPriceType[];
+  install_steps?: string[];
 }
 
 /** 生态条目 = registry 条目 + 接入状态（installed 指 manifest 已接入生态，不代表用户已在本机/浏览器装好插件本体；本体连接状态另行真实检测）。 */
@@ -180,6 +256,22 @@ export interface PluginItem {
   enabled: boolean;
   config: Record<string, any>;
   installed_at: string | null;
+  /** decorate 统一字段（后端并行提供，缺失时前端派生兜底） */
+  state?: PluginState;
+  status_message?: string;
+  next_action?: PluginDecorate['next_action'];
+  price_types?: PluginPriceType[];
+  pricing?: PluginPricing;
+  grant_source?: string;
+  type?: PluginType | string;
+  runtime?: string;
+  /** decorate: permissions=当前授权 map；permissions_declared=manifest 声明 */
+  permissions?: Record<string, boolean> | PluginPermissionDecl[];
+  permissions_declared?: PluginPermissionDecl[];
+  config_schema?: PluginSetting[];
+  install_steps?: string[];
+  granted_permissions?: Record<string, boolean>;
+  installed?: boolean;
 }
 
 export type PluginCenterTab = 'entries' | 'installed' | 'market' | 'bridge';

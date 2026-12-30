@@ -1076,12 +1076,17 @@ CREATE TABLE IF NOT EXISTS user_engine_prefs (
 );
 
 -- 用户插件接入状态（插件目录全局只读，接入开关/config 按用户）
+-- P0：config_version 配置版本、permissions_json 授权开关、installed_at 安装时间；
+-- 无行=未安装（存量用户迁移 plugin_center_p0_v1 回填保现状后收紧语义）
 CREATE TABLE IF NOT EXISTS plugin_user_state (
   owner_type TEXT NOT NULL DEFAULT 'user',
   owner_user_id TEXT NOT NULL,
   plugin_id TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
   config TEXT NOT NULL DEFAULT '{}',
+  config_version INTEGER NOT NULL DEFAULT 1,
+  permissions_json TEXT NOT NULL DEFAULT '{}',
+  installed_at TEXT,
   updated_at TEXT,
   PRIMARY KEY (owner_type, owner_user_id, plugin_id)
 );
@@ -1638,6 +1643,114 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate sources metrics failed: ${(e as Error).message}`);
+    }
+    // 插件中心 P0（2026-12-30）：plugin_user_state 加列 + 存量回填保现状 + 对账日志。
+    // 旧语义「无行默认开启」收紧为「无行=未安装」前，先给全部存量用户/管理员
+    // 回填 local-agent-bridge / multipost-publisher 已启用行（体验不变）；
+    // 知识连接器配置不迁移，单一真相仍在 knowledge_connectors。
+    // 回填只跑一次（schema_migrations 标记），否则用户卸载/停用后重启会被加回。
+    try {
+      const stateCols = cols('plugin_user_state').map((c) => c.name);
+      if (stateCols.length) {
+        const addCols: Array<[string, string]> = [
+          ['config_version', 'INTEGER NOT NULL DEFAULT 1'],
+          ['permissions_json', "TEXT NOT NULL DEFAULT '{}'"],
+          ['installed_at', 'TEXT'],
+        ];
+        for (const [col, def] of addCols) {
+          if (!stateCols.includes(col)) {
+            this.db.exec(`ALTER TABLE plugin_user_state ADD COLUMN ${col} ${def}`);
+            this.logger.log(`migrate: plugin_user_state.${col} added`);
+          }
+        }
+        this.db.exec(
+          'CREATE TABLE IF NOT EXISTS schema_migrations (key TEXT PRIMARY KEY, applied_at TEXT)',
+        );
+        const marker = this.db.prepare(
+          "SELECT key FROM schema_migrations WHERE key='plugin_center_p0_v1'",
+        ).get() as any;
+        if (!marker) {
+          const countOf = (sql: string) => {
+            try {
+              return Number((this.db.prepare(sql).get() as any)?.n ?? 0);
+            } catch {
+              return 0; // 知识表尚未建（全新库启动顺序）时按 0 计，不拖垮回填
+            }
+          };
+          const before = {
+            users: countOf('SELECT COUNT(*) AS n FROM users'),
+            admins: countOf('SELECT COUNT(*) AS n FROM admin_users'),
+            state_rows: countOf('SELECT COUNT(*) AS n FROM plugin_user_state'),
+            state_enabled: countOf('SELECT COUNT(*) AS n FROM plugin_user_state WHERE enabled=1'),
+            state_with_config: countOf(
+              "SELECT COUNT(*) AS n FROM plugin_user_state WHERE config IS NOT NULL AND config NOT IN ('','{}')",
+            ),
+            knowledge_rows: countOf('SELECT COUNT(*) AS n FROM knowledge_connectors'),
+            knowledge_enabled: countOf('SELECT COUNT(*) AS n FROM knowledge_connectors WHERE enabled=1'),
+            obsidian_rows: countOf(
+              "SELECT COUNT(*) AS n FROM knowledge_connectors WHERE provider='obsidian'",
+            ),
+            obsidian_index: countOf(
+              "SELECT COUNT(*) AS n FROM knowledge_index_entries WHERE provider='obsidian'",
+            ),
+          };
+          const ts = now();
+          this.db.exec('BEGIN IMMEDIATE');
+          try {
+            // 存量行补 installed_at（用 updated_at 兜底，不猜更早时间）
+            this.db.prepare(
+              'UPDATE plugin_user_state SET installed_at=COALESCE(installed_at, updated_at, ?) WHERE installed_at IS NULL',
+            ).run(ts);
+            this.db.exec(
+              'UPDATE plugin_user_state SET config_version=1 WHERE config_version IS NULL',
+            );
+            // 存量用户/管理员回填两内置插件已启用（保现状；新用户无行=未安装）
+            let backfilled = 0;
+            for (const pluginId of ['local-agent-bridge', 'multipost-publisher']) {
+              const u: any = this.db.prepare(
+                `INSERT OR IGNORE INTO plugin_user_state
+                   (owner_type,owner_user_id,plugin_id,enabled,config,config_version,permissions_json,installed_at,updated_at)
+                 SELECT 'user', id, ?, 1, '{}', 1, '{}', ?, ? FROM users`,
+              ).run(pluginId, ts, ts);
+              const a: any = this.db.prepare(
+                `INSERT OR IGNORE INTO plugin_user_state
+                   (owner_type,owner_user_id,plugin_id,enabled,config,config_version,permissions_json,installed_at,updated_at)
+                 SELECT 'admin', id, ?, 1, '{}', 1, '{}', ?, ? FROM admin_users`,
+              ).run(pluginId, ts, ts);
+              backfilled += Number(u?.changes ?? 0) + Number(a?.changes ?? 0);
+            }
+            this.db.prepare(
+              "INSERT OR IGNORE INTO schema_migrations (key, applied_at) VALUES ('plugin_center_p0_v1', ?)",
+            ).run(ts);
+            this.db.exec('COMMIT');
+            const after = {
+              state_rows: countOf('SELECT COUNT(*) AS n FROM plugin_user_state'),
+              state_enabled: countOf('SELECT COUNT(*) AS n FROM plugin_user_state WHERE enabled=1'),
+              state_with_config: countOf(
+                "SELECT COUNT(*) AS n FROM plugin_user_state WHERE config IS NOT NULL AND config NOT IN ('','{}')",
+              ),
+              knowledge_rows: countOf('SELECT COUNT(*) AS n FROM knowledge_connectors'),
+              knowledge_enabled: countOf('SELECT COUNT(*) AS n FROM knowledge_connectors WHERE enabled=1'),
+              obsidian_rows: countOf(
+                "SELECT COUNT(*) AS n FROM knowledge_connectors WHERE provider='obsidian'",
+              ),
+              obsidian_index: countOf(
+                "SELECT COUNT(*) AS n FROM knowledge_index_entries WHERE provider='obsidian'",
+              ),
+            };
+            this.logger.log(
+              'migrate: plugin_center_p0_v1 backfilled=' + backfilled
+              + ' before=' + JSON.stringify(before)
+              + ' after=' + JSON.stringify(after),
+            );
+          } catch (e) {
+            try { this.db.exec('ROLLBACK'); } catch { /* 已回滚 */ }
+            throw e;
+          }
+        }
+      }
+    } catch (e) {
+      this.logger.warn(`migrate plugin_center_p0 failed: ${(e as Error).message}`);
     }
     // 素材库 P0 迁移（saved_at/saved_from + 存量回填）见 migrateSourcesSaved
     this.migrateSourcesSaved(cols);

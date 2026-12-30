@@ -1,4 +1,5 @@
 {
+  "manifest_version": 1,
   "id": "multipost-publisher",
   "name": "浏览器一键发布",
   "version": "1.0.0",
@@ -6,7 +7,70 @@
   "author": "元弈梦媒内置",
   "provider": "George / 元弈",
   "icon": "multipost-publisher",
-  "capabilities": ["publish.browser-extension", "publish.video", "publish.article", "publish.dynamic"],
+  "type": "extension_guide",
+  "category": "publish",
+  "builtin": true,
+  "capabilities": [
+    "publish.browser-extension",
+    "publish.video",
+    "publish.article",
+    "publish.dynamic"
+  ],
+  "permissions": [
+    {
+      "key": "browser.publish_fill",
+      "reason": "在你已登录的平台发布页自动填写标题、正文与标签，不保存平台密码与 cookie"
+    },
+    {
+      "key": "browser.account_detect",
+      "reason": "检测浏览器扩展里已登录的平台账号，用于发布前预检"
+    }
+  ],
+  "config_schema": [
+    {
+      "key": "default_mode",
+      "label": "默认发布模式",
+      "type": "select",
+      "default": "fill",
+      "group": "basic",
+      "options": [
+        {
+          "label": "只填写不提交（推荐）",
+          "value": "fill"
+        },
+        {
+          "label": "自动提交",
+          "value": "auto"
+        }
+      ],
+      "help": "打开一键发布弹窗时预选的模式；「只填写不提交」会把内容填进发布页，由你在平台页确认后提交；「自动提交」会再尝试替你在平台页点发布，部分平台仍可能要求手动确认。"
+    },
+    {
+      "key": "default_tags",
+      "label": "默认标签",
+      "type": "text",
+      "default": "",
+      "group": "basic",
+      "help": "内容本身没有标签时预填的话题标签，多个用逗号分隔。"
+    }
+  ],
+  "pricing": {
+    "mode": "free",
+    "points_price": null,
+    "per_use_points": null,
+    "member_tier": "none",
+    "member_access": "none",
+    "member_points_price": null,
+    "trial_days": 0
+  },
+  "entry": {
+    "kind": "external",
+    "handler": "multipost_extension"
+  },
+  "lifecycle": {
+    "install": "enable_only",
+    "uninstall": "keep_or_purge"
+  },
   "uiSlots": [
     {
       "section": "flow",
@@ -27,17 +91,29 @@
       "type": "select",
       "default": "fill",
       "options": [
-        { "label": "只填写不提交（推荐）", "value": "fill" },
-        { "label": "自动提交", "value": "auto" }
+        {
+          "label": "只填写不提交（推荐）",
+          "value": "fill"
+        },
+        {
+          "label": "自动提交",
+          "value": "auto"
+        }
       ],
-      "help": "打开一键发布弹窗时预选的模式；「只填写不提交」会把内容填进发布页，由你在平台页确认后提交；「自动提交」会再尝试替你在平台页点发布，部分平台仍可能要求手动确认。"
+      "help": "打开一键发布弹窗时预选的模式；「只填写不提交」会把内容填进发布页，由你在平台页确认后提交；「自动提交」会再尝试替你在平台页点发布，部分平台仍可能要求手动确认。",
+      "group": "basic"
     },
     {
       "key": "default_tags",
       "label": "默认标签",
       "type": "string",
       "default": "",
-      "help": "内容本身没有标签时预填的话题标签，多个用逗号分隔。"
+      "help": "内容本身没有标签时预填的话题标签，多个用逗号分隔。",
+      "group": "basic"
     }
+  ],
+  "keywords": [
+    "publish",
+    "browser"
   ]
 }

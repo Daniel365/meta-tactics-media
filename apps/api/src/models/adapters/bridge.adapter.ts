@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,6 +8,8 @@ import { openAiChat } from './adapter.interface';
 import type { DiscoveredModel, LlmModelRow, ProbeResult } from '../models.entity';
 import { BRIDGE_AGENTS, isEngineDisabled, ownerScopeKey } from '../../plugins/local-engines';
 import { runtimeConfigNumber } from '../../config-center/runtime-config';
+import { StorageService } from '../../storage/storage.service';
+import { checkPluginGate } from '../../plugins/plugin-gate';
 
 /**
  * 桥接 CLI 的子进程环境：剥掉服务端自己的模型通道配置（apps/api/.env 的 OPENAI_* / AI_LOCAL_AGENT）。
@@ -38,6 +40,26 @@ function bridgeChildEnv(): NodeJS.ProcessEnv {
 export class BridgeAdapter implements ModelAdapter {
   readonly mode = 'bridge' as const;
   private readonly logger = new Logger(BridgeAdapter.name);
+
+  constructor(@Optional() private readonly db?: StorageService) {}
+
+  /**
+   * 服务端强制：本地 Agent 桥未安装/未启用/授权关闭时拒绝桥接调用（现读现判）。
+   * 平台级模型行（owner 为空）查全局开关；无 db（单测直构）时不拦截。
+   */
+  private assertBridgeEnabled(m: LlmModelRow): void {
+    if (!this.db) return;
+    const ownerType = (m as any).owner_type || 'user';
+    const ownerId = (m as any).owner_user_id || '';
+    const gate = checkPluginGate(
+      this.db,
+      ownerType === 'admin' ? 'admin' : 'user',
+      ownerType === 'platform' ? '' : ownerId,
+      'local-agent-bridge',
+      'local_engine.invoke',
+    );
+    if (!gate.ok) throw new Error(gate.message);
+  }
   private readonly catalogTtlMs = 60 * 60 * 1000; // 目录缓存 1h，抄 DSH 的 pollIntervalMs
   private readonly cache = new Map<string, { at: number; models: DiscoveredModel[] }>();
 
@@ -53,6 +75,7 @@ export class BridgeAdapter implements ModelAdapter {
   }
 
   async listModels(m: LlmModelRow, signal?: AbortSignal, force = false): Promise<DiscoveredModel[]> {
+    this.assertBridgeEnabled(m);
     const key = `${m.endpoint}|${m.provider}`;
     const hit = this.cache.get(key);
     if (!force && hit && Date.now() - hit.at < this.catalogTtlMs) return hit.models;
@@ -159,6 +182,7 @@ export class BridgeAdapter implements ModelAdapter {
   }
 
   async chat(m: LlmModelRow, req: ChatRequest): Promise<ChatResult> {
+    this.assertBridgeEnabled(m);
     const { name, path } = this.bin(m);
     if (isEngineDisabled(name, ownerScopeKey((m as any).owner_type || 'user', (m as any).owner_user_id || ''))) throw new Error(`引擎 ${name} 已在本地桥接中禁用，请先启用开关`);
     const modelId = m.model_id || '';
@@ -260,7 +284,12 @@ export class BridgeAdapter implements ModelAdapter {
     if (!version) {
       return { ok: false, latencyMs: Date.now() - started, detail: `未发现可执行 ${bin}（或 --version 失败）` };
     }
-    const models = await this.listModels(m);
+    let models: DiscoveredModel[] = [];
+    try {
+      models = await this.listModels(m);
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - started, detail: (e as Error).message };
+    }
     const latencyMs = Date.now() - started;
     return {
       ok: true,

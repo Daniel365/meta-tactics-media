@@ -219,6 +219,8 @@ export class KnowledgeService implements OnModuleInit {
       provider,
       installed,
       enabled: state.enabled,
+      // 分级授权投影（插件中心授权开关即时生效的单一真相，仍在 knowledge_connectors）
+      permissions: state.permissions,
       status,
       status_message,
       index_entry_count: index?.entry_count ?? 0,
@@ -233,6 +235,21 @@ export class KnowledgeService implements OnModuleInit {
   setPluginEnabled(ownerId: string, providerRaw: string, enabled: boolean) {
     const provider = requireProvider(providerRaw);
     this.updateConnector(ownerId, provider, { enabled: !!enabled });
+    return this.pluginState(ownerId, provider);
+  }
+
+  /**
+   * 插件中心分级授权即时生效：只改 permissions（read/import/write），
+   * enabled 与配置原样保留；后续 search/import/export 现读现判（assertConnectorAction）。
+   * 配置不迁移、不双写，单一真相仍是 knowledge_connectors。
+   */
+  setPluginPermissions(ownerId: string, providerRaw: string, permissions: Record<string, any>) {
+    const provider = requireProvider(providerRaw);
+    const picked: Record<string, boolean> = {};
+    for (const key of ['read', 'import', 'write'] as const) {
+      if (typeof permissions?.[key] === 'boolean') picked[key] = permissions[key];
+    }
+    this.updateConnector(ownerId, provider, { permissions: picked });
     return this.pluginState(ownerId, provider);
   }
 

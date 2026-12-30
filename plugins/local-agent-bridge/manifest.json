@@ -1,4 +1,5 @@
 {
+  "manifest_version": 1,
   "id": "local-agent-bridge",
   "name": "本地 Agent 桥",
   "version": "1.0.0",
@@ -6,7 +7,82 @@
   "author": "元弈梦媒内置",
   "provider": "George / 元弈",
   "icon": "bot",
-  "capabilities": ["ai.completion", "local.agent", "offline"],
+  "type": "local_bridge",
+  "category": "model",
+  "builtin": true,
+  "capabilities": [
+    "ai.completion",
+    "local.agent",
+    "offline"
+  ],
+  "permissions": [
+    {
+      "key": "local_engine.invoke",
+      "reason": "调用你电脑上的本地引擎写作，用你自己的账号额度，数据不出本机"
+    }
+  ],
+  "config_schema": [
+    {
+      "key": "agent",
+      "label": "首选本地引擎",
+      "type": "select",
+      "default": "codex",
+      "options_from": "installed-engines",
+      "group": "basic",
+      "help": "对应环境变量 AI_LOCAL_AGENT；选项与「桥接与探测」的已安装引擎一致（动态检测，不写死）。改这里仅记录偏好，实际切换需同步 .env 并重启 API。"
+    },
+    {
+      "key": "host",
+      "label": "桥接 Host",
+      "type": "text",
+      "default": "127.0.0.1",
+      "group": "advanced",
+      "help": "本机或局域网内 Agent 桥地址；后端探测读取此值。"
+    },
+    {
+      "key": "port",
+      "label": "桥接 Port",
+      "type": "number",
+      "default": 18472,
+      "min": 1,
+      "max": 65535,
+      "group": "advanced",
+      "help": "opencode-bridge 默认 18472。"
+    },
+    {
+      "key": "timeout",
+      "label": "单次超时（秒）",
+      "type": "text",
+      "default": "120",
+      "group": "advanced",
+      "help": "对应 AI_CODEX_TIMEOUT。"
+    },
+    {
+      "key": "enabled_hint",
+      "label": "记录本机状态",
+      "type": "boolean",
+      "default": true,
+      "group": "advanced",
+      "help": "是否在插件页展示本机 agent 的可用性探测。"
+    }
+  ],
+  "pricing": {
+    "mode": "free",
+    "points_price": null,
+    "per_use_points": null,
+    "member_tier": "none",
+    "member_access": "none",
+    "member_points_price": null,
+    "trial_days": 0
+  },
+  "entry": {
+    "kind": "external",
+    "handler": "local_agent_bridge"
+  },
+  "lifecycle": {
+    "install": "enable_only",
+    "uninstall": "keep_or_purge"
+  },
   "uiSlots": [
     {
       "section": "resources",
@@ -27,7 +103,7 @@
       "type": "string",
       "default": "127.0.0.1",
       "help": "本机或局域网内 Agent 桥地址；后端探测读取此值。",
-      "group": "bridge"
+      "group": "advanced"
     },
     {
       "key": "port",
@@ -37,7 +113,7 @@
       "min": 1,
       "max": 65535,
       "help": "opencode-bridge 默认 18472。",
-      "group": "bridge"
+      "group": "advanced"
     },
     {
       "key": "agent",
@@ -45,21 +121,29 @@
       "type": "select",
       "default": "codex",
       "optionsFrom": "installed-engines",
-      "help": "对应环境变量 AI_LOCAL_AGENT；选项与「桥接与探测」的已安装引擎一致（动态检测，不写死）。改这里仅记录偏好，实际切换需同步 .env 并重启 API。"
+      "help": "对应环境变量 AI_LOCAL_AGENT；选项与「桥接与探测」的已安装引擎一致（动态检测，不写死）。改这里仅记录偏好，实际切换需同步 .env 并重启 API。",
+      "group": "basic"
     },
     {
       "key": "timeout",
       "label": "单次超时（秒）",
       "type": "string",
       "default": "120",
-      "help": "对应 AI_CODEX_TIMEOUT。"
+      "help": "对应 AI_CODEX_TIMEOUT。",
+      "group": "advanced"
     },
     {
       "key": "enabledHint",
       "label": "记录本机状态",
       "type": "boolean",
       "default": true,
-      "help": "是否在插件页展示本机 agent 的可用性探测。"
+      "help": "是否在插件页展示本机 agent 的可用性探测。",
+      "group": "advanced"
     }
+  ],
+  "keywords": [
+    "agent",
+    "local",
+    "offline"
   ]
 }

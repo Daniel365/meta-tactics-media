@@ -3,8 +3,8 @@
  * PluginSettingsForm —— 插件配置的唯一渲染实现。
  *
  * 单一配置来源：schema 来自 manifest（后端 /plugins 返回），值来自 plugins.config（sqlite）。
- * PluginCard（卡片内嵌）/ pages/plugins/[id] 两处都只渲染本组件，
- * 不再各自手写 v-for 表单。
+ * plugin-core/PluginConfigForm 只渲染本组件做字段级渲染，
+ * 不再各处手写 v-for 表单。
  *
  * 受控约定：不改 props.modelValue，内部维护 draft 副本，
  * 每次改动后 emit('update:modelValue', next)——父组件保存 draft，本组件只负责展示与校验。
@@ -114,7 +114,7 @@ const fieldError = (s: PluginSetting): string => {
 
   if (s.type === 'url' && !urlPattern.test(asText(v).trim())) return '请输入 http:// 或 https:// 开头的地址'
 
-  if (s.type === 'path' && /\s/.test(asText(v).trim())) return '路径中不能包含空格'
+  if ((s.type === 'path' || s.type === 'file_path') && /\s/.test(asText(v).trim())) return '路径中不能包含空格'
 
   if (s.type === 'select') {
     const opts = normalizeSettingOptions(s.options).map((o) => o.value)
@@ -218,7 +218,7 @@ defineExpose({ revealAllErrors, hasError })
 
       <!-- path：等宽字体 + 本机绝对路径提示 -->
       <Input
-        v-else-if="s.type === 'path'"
+        v-else-if="s.type === 'path' || s.type === 'file_path'"
         :id="`psf-${s.key}`"
         size="sm"
         class="font-mono text-[12.5px]"
@@ -254,6 +254,17 @@ defineExpose({ revealAllErrors, hasError })
         </option>
       </Select>
 
+      <!-- folder_scope / multi_select：逗号分隔编辑，保存为数组 -->
+      <Input
+        v-else-if="s.type === 'folder_scope' || s.type === 'multi_select'"
+        :id="`psf-${s.key}`"
+        size="sm"
+        :model-value="Array.isArray(draft[s.key]) ? draft[s.key].join(', ') : asText(draft[s.key])"
+        :placeholder="s.placeholder ?? '多个用逗号分隔'"
+        :disabled="disabled"
+        @update:model-value="(v: string | number) => setValue(s.key, String(v).split(',').map((x) => x.trim()).filter(Boolean))"
+      />
+
       <!-- string 与未知类型 -->
       <Input
         v-else-if="s.type === 'string'"
@@ -275,7 +286,7 @@ defineExpose({ revealAllErrors, hasError })
 
       <!-- help + 错误行 -->
       <p v-if="s.help" class="text-[11.5px] text-muted-foreground">{{ s.help }}</p>
-      <p v-if="s.type === 'path'" class="text-[11.5px] text-muted-foreground">本机绝对路径</p>
+      <p v-if="s.type === 'path' || s.type === 'file_path'" class="text-[11.5px] text-muted-foreground">本机绝对路径</p>
       <p v-if="errorOf(s)" class="text-[12px] text-destructive">{{ errorOf(s) }}</p>
       <p v-if="!isKnownSettingType(String(s.type))" class="text-[11px] text-muted-foreground">
         该类型暂不支持编辑

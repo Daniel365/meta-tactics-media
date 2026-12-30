@@ -196,6 +196,17 @@ export class AdminOpsController {
     });
   }
 
+  /**
+   * 我的插件可见性守卫：知识连接器只进用户端（PluginService.visible 对 admin
+   * 已排除），运维插件（surface=admin）在 /plugins，两者都不许经本中心操作，
+   * 避免管理员资产与用户插件/运维插件串线。
+   */
+  private async myPluginOr404(req: any, id: string) {
+    const plugin: any = await this.plugins.detail(id, this.admin(req).id, 'admin');
+    if (!plugin || plugin.surface === 'admin') throw new NotFoundException(`插件不存在：${id}`);
+    return plugin;
+  }
+
   @RequirePermission('my-plugins:read')
   @Get('plugin-center')
   async pluginCenter(@Req() req: any) {
@@ -208,7 +219,8 @@ export class AdminOpsController {
       linked_user: null,
       can_write: canWrite,
       candidates: [],
-      // 只列用户插件形态；surface=admin 的运维插件在 /plugins，不混进我的插件
+      // 只列管理员自己的插件形态：知识连接器只进用户端（service 对 admin 已排除，
+      // 既有过滤口径保持），surface=admin 的运维插件在 /plugins，不混进我的插件
       plugins: (await this.plugins.list(admin.id, 'admin')).filter((p: any) => p.surface !== 'admin'),
       engines: (await this.plugins.engines('local-agent-bridge', false, admin.id, 'admin')) ?? [],
     };
@@ -224,21 +236,25 @@ export class AdminOpsController {
   @Post('plugin-center/plugins/:id/toggle')
   async toggleMyPlugin(@Req() req: any, @Param('id') id: string, @Body() body: any) {
     const admin = this.admin(req);
+    await this.myPluginOr404(req, id);
     const plugin = await this.plugins.toggle(id, !!body?.enabled, admin.id, 'admin');
     if (!plugin) throw new NotFoundException(`插件不存在：${id}`);
     this.auditPlugin(req, 'plugin_center:plugin_toggle', id, { enabled: !!body?.enabled });
     return { plugin };
   }
 
-  @RequirePermission('my-plugins:write')
+  // 探测只读：只读角色也能真实检测本人插件状态，不改配置
+  @RequirePermission('my-plugins:read')
   @Post('plugin-center/plugins/:id/probe')
   async probeMyPlugin(@Req() req: any, @Param('id') id: string) {
+    await this.myPluginOr404(req, id);
     return { probe: await this.plugins.probe(id, this.admin(req).id, 'admin') };
   }
 
   @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/config')
   async saveMyPluginConfig(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    await this.myPluginOr404(req, id);
     const plugin = await this.plugins.saveConfig(id, body?.config ?? {}, this.admin(req).id, 'admin');
     if (!plugin) throw new NotFoundException(`插件不存在：${id}`);
     this.auditPlugin(req, 'plugin_center:plugin_config', id, { keys: Object.keys(body?.config ?? {}) });
@@ -248,6 +264,7 @@ export class AdminOpsController {
   @RequirePermission('my-plugins:write')
   @Post('plugin-center/plugins/:id/settings')
   async saveMyPluginSettings(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    await this.myPluginOr404(req, id);
     const values = (body?.settings ?? body ?? {}) as Record<string, any>;
     delete (values as any).settings;
     const result = await this.plugins.saveSettings(id, values, this.admin(req).id, 'admin');
@@ -256,6 +273,29 @@ export class AdminOpsController {
       errors: result.errors?.length ?? 0,
     });
     return result;
+  }
+
+  /**
+   * 授权即时生效（规范 §4.4）：拨开关即落库，与配置表单保存生效区分；
+   * 只收 manifest 声明过的权限 key（service 内过滤），审计只记 key 不记值正文。
+   */
+  @RequirePermission('my-plugins:write')
+  @Put('plugin-center/plugins/:id/permissions')
+  async setMyPluginPermissions(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    await this.myPluginOr404(req, id);
+    const permissions = (body?.permissions ?? body ?? {}) as Record<string, any>;
+    const plugin = await this.plugins.setPermissions(id, permissions, this.admin(req).id, 'admin');
+    if (!plugin) throw new NotFoundException(`插件不存在：${id}`);
+    this.auditPlugin(req, 'plugin_center:plugin_permissions', id, { keys: Object.keys(permissions) });
+    return { plugin };
+  }
+
+  /** 详情记录层：只回管理员本人记录（owner 过滤），不混用户端事件。 */
+  @RequirePermission('my-plugins:read')
+  @Get('plugin-center/plugins/:id/events')
+  async myPluginEvents(@Req() req: any, @Param('id') id: string) {
+    await this.myPluginOr404(req, id);
+    return { events: this.plugins.events(id, this.admin(req).id, 'admin') };
   }
 
   @RequirePermission('my-plugins:read')

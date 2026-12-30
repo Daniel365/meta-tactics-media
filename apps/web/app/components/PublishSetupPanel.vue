@@ -1,5 +1,5 @@
 <template>
-  <Panel title="发布准备" description="三步完成：装扩展 → 绑账号 → 多账号时用指纹浏览器隔离环境。">
+  <Panel title="发布准备" description="扩展与账号绑定在插件详情里维护，这里只展示状态；发布时选目标平台不受影响。">
     <template #actions>
       <Badge :tone="ready ? 'success' : 'muted'" data-setup-ready>{{ ready ? '可以发布' : '待准备' }}</Badge>
     </template>
@@ -16,14 +16,9 @@
         </div>
         <p class="text-[11.5px] leading-relaxed text-muted">{{ bridgeDesc }}</p>
         <div class="flex flex-wrap gap-1.5">
-          <Button
-            size="sm" :variant="bridgeStatus === 'not-installed' ? 'primary' : 'default'" data-setup-install
-            @click="guideOpen = true"
-          >安装指引</Button>
-          <Button
-            v-if="bridgeStatus === 'untrusted'" size="sm" variant="primary" :disabled="trusting" data-setup-trust
-            @click="askTrust"
-          >{{ trusting ? '等待弹窗确认…' : '授权本站点' }}</Button>
+          <Button size="sm" :variant="bridgeStatus === 'connected' ? 'default' : 'primary'" data-setup-install @click="navigateTo(pluginPath)">
+            {{ bridgeStatus === 'untrusted' ? '去插件详情授权' : bridgeStatus === 'connected' ? '插件详情' : '去插件详情安装' }}
+          </Button>
           <Button size="sm" variant="ghost" :disabled="bridgeStatus === 'checking'" @click="redetect">重新检测</Button>
         </div>
       </div>
@@ -38,15 +33,11 @@
           <Badge :tone="boundCount ? 'success' : 'muted'" data-setup-bound>已绑定 {{ boundCount }} / {{ platforms.length || 8 }}</Badge>
         </div>
         <p class="text-[11.5px] leading-relaxed text-muted">
-          只记录昵称 / 账号 ID 用于发布前比对，不保存密码与 cookie；可自动识别的平台先点检测，其余平台手动登记。
+          只记录昵称 / 账号 ID 用于发布前比对，不保存密码与 cookie。绑定与检测在插件详情里做，这里只看结果。
         </p>
         <div class="flex flex-wrap gap-1.5">
-          <Button
-            size="sm" :variant="platforms.length && boundCount >= platforms.length ? 'default' : 'primary'" data-setup-bind
-            @click="bindOpen = true"
-          >绑定账号</Button>
-          <Button v-if="bridgeStatus === 'connected'" size="sm" variant="ghost" data-setup-detect @click="detectInDrawer">
-            检测浏览器账号
+          <Button size="sm" :variant="platforms.length && boundCount >= platforms.length ? 'default' : 'primary'" data-setup-bind @click="navigateTo(pluginPath)">
+            去插件详情绑定
           </Button>
         </div>
       </div>
@@ -69,16 +60,15 @@
       </div>
     </div>
 
-    <PublishExtensionGuideDialog v-model="guideOpen" @open-fingerprint="guideOpen = false; fpOpen = true" />
-    <PublishAccountBindDrawer v-model="bindOpen" @changed="onAccountsChanged" />
     <PublishFingerprintBrowserDialog v-model="fpOpen" />
   </Panel>
 </template>
 
 <script setup lang="ts">
 /**
- * 发布准备面板（/distribute 等页面复用）：
- * 把「安装扩展 → 绑定账号 → 指纹浏览器」三步收成三个按钮，各自打开安装指引弹窗 / 账号绑定侧边栏 / 指纹浏览器指引弹窗。
+ * 发布准备面板（配置单入口，规范 §4.1）：
+ * 扩展安装/授权与账号绑定只在插件详情维护，本面板只展示状态并跳转；
+ * 发布时的临时选择（目标平台等）在发布抽屉里，不算配置、保留。
  */
 import type { PublishAccount, PublishPlatformMeta } from '~/composables/usePublish';
 
@@ -91,11 +81,16 @@ const { status: bridgeStatus } = bridge;
 
 const meta = ref<{ platforms: PublishPlatformMeta[] } | null>(null);
 const accounts = ref<PublishAccount[]>([]);
-const guideOpen = ref(false);
-const bindOpen = ref(false);
 const fpOpen = ref(false);
-const trusting = ref(false);
 
+const pluginCenter = usePluginCenter();
+const pluginPath = computed(() => {
+  const hit = pluginCenter.plugins.value.find(
+    (p: any) => p.type === 'extension_guide' || p.runtime === 'browser_extension'
+      || (p.capabilities ?? []).some((c: string) => c.startsWith('publish.browser-extension')),
+  );
+  return hit ? `/plugins/${encodeURIComponent(hit.id)}` : '/plugins';
+});
 const platforms = computed<PublishPlatformMeta[]>(() => meta.value?.platforms ?? []);
 const boundCount = computed(() => platforms.value.filter((p) => accounts.value.some((a) => a.platform === p.key)).length);
 const ready = computed(() => bridgeStatus.value === 'connected' && boundCount.value > 0);
@@ -121,8 +116,8 @@ const bridgeTone = computed<'accent' | 'muted' | 'success' | 'danger' | 'outline
 const bridgeDesc = computed(() => {
   switch (bridgeStatus.value) {
     case 'connected': return `扩展${bridge.version.value ? ` v${bridge.version.value}` : ''} 已连接，可读取浏览器账号并打开平台发布页。`;
-    case 'untrusted': return '扩展已安装，还没有授权本站点；点「授权本站点」后在扩展弹窗里点信任。';
-    case 'not-installed': return '一键发布需要在 Chrome / Edge 里安装 MultiPost 扩展，装好后刷新本页。';
+    case 'untrusted': return '扩展已安装，还没有授权本站点；去插件详情点「授权本站点」。';
+    case 'not-installed': return '一键发布需要在 Chrome / Edge 里安装 MultiPost 扩展，去插件详情看安装入口。';
     case 'error': return bridge.message.value || '扩展未就绪，请刷新重试。';
     default: return '正在检测 MultiPost 扩展…';
   }
@@ -144,39 +139,8 @@ const redetect = async () => {
   await bridge.detect();
 };
 
-const askTrust = async () => {
-  if (trusting.value) return;
-  trusting.value = true;
-  try {
-    const res = await bridge.requestTrust();
-    if (res.trusted) notify('已授权本站点，可以检测浏览器账号了');
-    else if (res.timeout) notify('还没有在扩展弹窗里确认授权');
-    else notify('未授权本站点');
-  } finally {
-    trusting.value = false;
-  }
-};
-
-const onAccountsChanged = async () => {
-  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
-  if (id) await loadAccounts(id);
-  emit('changed');
-};
-
-/** 从面板入口直接进侧边栏并触发账号检测 */
-const detectInDrawer = () => {
-  bindOpen.value = true;
-  // 等 PublishAccountPanel 挂载后自动点一次「检测浏览器账号」
-  nextTick(() => {
-    setTimeout(() => {
-      const btn = document.querySelector('[data-account-bind-drawer] [data-panel-detect]') as HTMLButtonElement | null;
-      btn?.click();
-    }, 250);
-  });
-};
-
 watch(() => workspace.value?.id, (id, old) => {
   if (id && id !== old) load();
 });
-onMounted(load);
+onMounted(() => { void load(); void pluginCenter.refresh(); });
 </script>
