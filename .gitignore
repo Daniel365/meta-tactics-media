@@ -46,10 +46,7 @@ apps/agent/data/*.sqlite3-*
 e2e/_*.js
 e2e/_*.mjs
 
-# 临时验收日志目录（带日期戳的过程产物）
-/admin-plugins-20261223/
-/picker-dropdown-20261223/
-/picker-verify-20261223/
+
 
 # 系统/编辑器
 .DS_Store
@@ -57,8 +54,3 @@ e2e/_*.mjs
 .idea/
 .vscode/
 
-# 临时验收/排障目录（带日期戳，过程产物不进版本库）
-/*-2026122*/
-
-# 临时排障脚本（带日期戳的过程产物）
-/scripts/*-2026122*.command
