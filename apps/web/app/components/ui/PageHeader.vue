@@ -4,9 +4,9 @@
     <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
       <div class="min-w-0 grid gap-2">
         <div class="flex items-center gap-1">
-          <!-- 纯图标返回（George 定版不要圆圈白底）：44px 不可见触控区，hover 只变色微移 -->
+          <!-- 纯图标返回（George 定版不要圆圈白底）：触控高 44px、宽收窄贴标题，视觉间距约 7px -->
           <button v-if="backLabel" type="button" data-page-back :aria-label="`返回${backLabel}`" :title="`返回${backLabel}`"
-            class="group -ml-3 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-transparent text-foreground/65 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/45 active:scale-90 active:opacity-70 motion-safe:transition-[color,transform,opacity] motion-safe:duration-150"
+            class="group -ml-1 grid h-11 w-7 shrink-0 cursor-pointer place-items-center rounded-full bg-transparent text-foreground/65 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/45 active:scale-90 active:opacity-70 motion-safe:transition-[color,transform,opacity] motion-safe:duration-150"
             @click="$emit('back')">
             <svg class="size-[22px] motion-safe:transition-transform motion-safe:duration-150 group-hover:-translate-x-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14.5 5.5-6.5 6.5 6.5 6.5" /></svg>
           </button>
