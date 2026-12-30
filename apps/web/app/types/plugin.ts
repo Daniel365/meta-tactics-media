@@ -375,7 +375,14 @@ export interface PluginManifestDraft {
   permissions: Array<{ key: string; reason: string }>;
   config_schema: PluginSetting[];
   pricing: PluginPricing & { mode: string };
-  entry: { kind: 'declarative'; handler?: string };
+  entry: { kind: 'declarative' | 'script'; handler?: string };
+  script?: {
+    system_capabilities?: string[];
+    network_domains?: string[];
+    file_scope_keys?: string[];
+    data_categories?: string[];
+    credits_cap_per_run?: number;
+  };
   lifecycle: { install: string; uninstall: string };
   declarative?: {
     system_capabilities: string[];

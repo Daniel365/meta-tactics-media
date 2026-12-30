@@ -151,6 +151,24 @@ export class PluginController {
     return result;
   }
 
+  /** 制作抽屉统一创建：声明配置与脚本同单（script_source 可选），内部分审核档 */
+  @Post('custom')
+  async createCustom(@Req() req: Request, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.importCustomManifest(body, uid, 'user');
+    if (!result.ok) throw new BadRequestException(result.errors.join('；'));
+    return result;
+  }
+
+  /** 制作抽屉统一更新本人自制插件（脚本原文省略=保留旧版） */
+  @Put('custom/:id')
+  async updateCustom(@Req() req: Request, @Param('id') id: string, @Body() body: any) {
+    const uid = this.requireUser(req);
+    const result = await this.svc.updateCustomManifest(id, body, uid, 'user');
+    if (!result.ok) throw new BadRequestException(result.errors.join('；'));
+    return result;
+  }
+
   /** 分享预览：未审核标识 + 权限清单 + 来源哈希（不落库） */
   @Get('shares/:code')
   previewShare(@Req() req: Request, @Param('code') code: string) {

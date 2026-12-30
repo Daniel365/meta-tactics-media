@@ -172,6 +172,39 @@ async function main() {
     assert.equal(after.member_gate.grant_source, 'member');
   });
 
+  await check('制作抽屉统一更新：免代码改名、转脚本、转回清脚本、他人拒绝', async () => {
+    const renamed = JSON.parse(JSON.stringify(connector));
+    renamed.name = '张三连接器改名';
+    const r1 = await svc.updateCustomManifest(connector.id, { manifest: renamed }, 'u1');
+    assert.equal(r1.ok, true, JSON.stringify(r1.errors));
+    assert.equal(r1.plugin.name, '张三连接器改名');
+    const scriptTpl = JSON.parse(JSON.stringify(svc.templates().find((t) => t.key === 'script')!.manifest));
+    scriptTpl.id = connector.id;
+    scriptTpl.name = '张三脚本版';
+    const r2 = await svc.updateCustomManifest(connector.id,
+      { manifest: scriptTpl, script_source: 'async function run(ctx) { return { ok: true }; }' }, 'u1');
+    assert.equal(r2.ok, true, JSON.stringify(r2.errors));
+    assert.equal(storage.get('SELECT COUNT(*) AS n FROM plugin_scripts WHERE plugin_id=?', connector.id).n, 1);
+    const r3 = await svc.updateCustomManifest(connector.id, { manifest: renamed }, 'u1');
+    assert.equal(r3.ok, true, JSON.stringify(r3.errors));
+    assert.equal(storage.get('SELECT COUNT(*) AS n FROM plugin_scripts WHERE plugin_id=?', connector.id).n, 0);
+    const r4 = await svc.updateCustomManifest(connector.id, { manifest: renamed }, 'u2');
+    assert.equal(r4.ok, false);
+  });
+
+  await check('收费方式草稿定价：买断/按次/会员双通道可存，超限被拦', async () => {
+    const priced = JSON.parse(JSON.stringify(connector));
+    priced.pricing = { mode: 'buyout', points_price: 600, member_tier: 'member', member_access: 'included', trial_days: 7 };
+    const r1 = await svc.updateCustomManifest(connector.id, { manifest: priced }, 'u1');
+    assert.equal(r1.ok, true, JSON.stringify(r1.errors));
+    assert.deepEqual(r1.plugin.price_types, ['member', 'points']);
+    const over = JSON.parse(JSON.stringify(priced));
+    over.pricing = { mode: 'per_use', per_use_points: 1001, member_tier: 'none', member_access: 'none', trial_days: 0 };
+    const r2 = await svc.updateCustomManifest(connector.id, { manifest: over }, 'u1');
+    assert.equal(r2.ok, false);
+    assert.match(r2.errors.join(' '), /上限 1000/);
+  });
+
   await check('审计作者视图与水印查询', () => {
     const authorLogs = svc.auditLogs('u1', 'user', 'author', connector.id);
     assert.ok(authorLogs.some((l: any) => l.action === 'import' || l.action === 'share'));

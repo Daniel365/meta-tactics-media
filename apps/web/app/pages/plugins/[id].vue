@@ -1,8 +1,7 @@
 <template>
   <div class="page-stack">
-    <PageHeader eyebrow="插件中心" :title="view?.name ?? '插件详情'" :description="view?.description">
+    <PageHeader eyebrow="插件中心" back-label="插件中心" :title="view?.name ?? '插件详情'" :description="view?.description" @back="goBack">
       <template #actions>
-        <Button size="sm" @click="goBack">← 插件中心</Button>
         <Button v-if="view" size="sm" :disabled="loading || host.probing.value[view.id]" @click="() => reload(true)"> 
           {{ host.probing.value[view.id] ? '检测中…' : '重新检测' }}
         </Button>
@@ -13,9 +12,7 @@
     <Panel v-if="loading && !view" title="插件详情" description="正在读取…">
       <div class="min-h-[320px]"><SkeletonRows :count="4" /></div>
     </Panel>
-    <Panel v-else-if="!view" title="未找到该插件" description="插件目录里没有这个插件，或它尚未接入。">
-      <Button size="sm" variant="primary" @click="goBack">回插件中心看全部插件</Button>
-    </Panel>
+    <Panel v-else-if="!view" title="未找到该插件" description="插件目录里没有这个插件，或它尚未接入。点标题左侧返回看全部插件。" />
 
     <!-- 知识连接器：五层由知识积木拼装（授权/范围/索引/回写都在详情单入口） -->
     <KnowledgeConnectCenter

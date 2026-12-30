@@ -168,7 +168,8 @@ export const usePluginMarket = () => {
   /** 付费开关：优先市场接口，兜底会员门禁接口（paid_enabled 同源配置） */
   const loadPaidEnabled = async (sampleId?: string): Promise<boolean | null> => {
     if (paidEnabled.value !== null) return paidEnabled.value;
-    const id = sampleId ?? products.value[0]?.id;
+    if (!sampleId && !products.value.length && !center.plugins.value.length) await center.refresh();
+    const id = sampleId ?? products.value[0]?.id ?? center.plugins.value[0]?.id;
     if (id) {
       const ctx = await center.loadPricingContext(id);
       if (ctx) paidEnabled.value = ctx.paid_enabled;

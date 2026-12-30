@@ -1559,6 +1559,11 @@ export class PluginService implements OnModuleInit {
     const v = validateManifest(manifest);
     errors.push(...v.errors);
     if (manifest?.builtin === true) errors.push('自制插件不得声明 builtin=true（内置名保留）');
+    // 定价上限与制作抽屉一致（服务端强制，不信前端）：草稿定价可存，超限拒绝
+    const pricing: any = (manifest as any)?.pricing ?? {};
+    if (pricing.mode === 'buyout' && Number(pricing.points_price) > 100000) errors.push('买断价超过平台上限 100000 积分');
+    if (pricing.mode === 'per_use' && Number(pricing.per_use_points) > 1000) errors.push('按次单价超过平台上限 1000 积分');
+    if (pricing.trial_days != null && Number(pricing.trial_days) > 30) errors.push('试用天数上限 30 天');
     if (manifest?.entry?.kind === 'script') {
       errors.push(...validateScript(manifest as any, SYSTEM_CAPABILITIES));
     } else {
@@ -1574,7 +1579,8 @@ export class PluginService implements OnModuleInit {
           'SELECT owner_type, owner_user_id, author_id, author_name, source_kind FROM plugin_custom_manifests WHERE plugin_id=?',
           manifest.id,
         );
-        const ownAuthorId = rows.find((r) => r.owner_type === ownerType && r.owner_user_id === ownerUserId && r.source_kind === 'custom')?.author_id;
+        // 只有本人自制行算作者身份；分享/市场副本的 author_id 是原作者，不能当本人
+        const ownAuthorId = rows.find((r) => r.owner_type === ownerType && r.owner_user_id === ownerUserId && ['custom', 'self'].includes(r.source_kind))?.author_id;
         const others = rows.filter((r) => !(r.owner_type === ownerType && r.owner_user_id === ownerUserId)
           // 市场安装副本不是作者注册，不参与查重（否则作者更新自己插件会被买家副本拦）
           && r.source_kind !== 'market'
@@ -1695,6 +1701,36 @@ export class PluginService implements OnModuleInit {
       ok: true as const, errors: [] as string[], warnings: check.warnings,
       plugin: await this.detail(manifest.id, ownerUserId, ownerType),
     };
+  }
+
+  /**
+   * 统一更新本人自制插件（制作抽屉合并入口）：声明配置与脚本同单提交，
+   * 内部按 entry.kind 分审核档（界面不暴露分级）。脚本原文可省略=保留旧版；
+   * 由脚本改回免代码时清掉旧脚本行，避免残留可执行代码。
+   */
+  async updateCustomManifest(id: string, input: any, ownerUserId: string, ownerType: PluginOwnerType = 'user') {
+    const row = this.customRow(id, ownerUserId, ownerType);
+    if (!row || row.source_kind === 'market') {
+      return { ok: false as const, errors: ['自制插件不存在或不属于你'], warnings: [] as string[], plugin: null };
+    }
+    const manifest = { ...((input?.manifest ?? input ?? {}) as PluginManifest), id };
+    const result = await this.importCustomManifest(
+      { manifest, script_source: typeof input?.script_source === 'string' && input.script_source ? input.script_source : undefined },
+      ownerUserId, ownerType,
+    );
+    if (result.ok && manifest.entry?.kind !== 'script') {
+      try {
+        this.db.run('DELETE FROM plugin_scripts WHERE owner_type=? AND owner_user_id=? AND plugin_id=?', ownerType, ownerUserId, id);
+      } catch { /* 脚本表未就绪 */ }
+    }
+    if (result.ok) {
+      this.audit({
+        plugin_id: id, action: 'update', actor_owner_type: ownerType, actor_owner_id: ownerUserId,
+        author_owner_type: ownerType, author_owner_id: ownerUserId,
+        detail: { entry_kind: manifest.entry?.kind ?? 'declarative' },
+      });
+    }
+    return result;
   }
 
   /** 删除本人自制插件（manifest + 安装状态；审计留痕）。 */

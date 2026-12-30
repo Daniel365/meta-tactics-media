@@ -1,8 +1,7 @@
 <template>
   <div class="page-stack">
-    <PageHeader eyebrow="插件市场" :title="product?.name ?? '商品详情'" :description="product?.summary || product?.description">
+    <PageHeader eyebrow="插件市场" back-label="插件市场" :title="product?.name ?? '商品详情'" :description="product?.summary || product?.description" @back="navigateTo('/plugins/market')">
       <template #actions>
-        <NuxtLink to="/plugins/market"><Button size="sm">← 插件市场</Button></NuxtLink>
         <Button v-if="product" size="sm" variant="ghost" @click="openReport('report')">举报</Button>
         <Button v-if="product" size="sm" variant="ghost" @click="openReport('copyright')">侵权投诉</Button>
       </template>
@@ -11,9 +10,7 @@
     <Panel v-if="loading && !product" title="商品详情" description="正在读取…">
       <div class="min-h-[240px]"><SkeletonTable :rows="5" :cols="3" /></div>
     </Panel>
-    <Panel v-else-if="!product" title="未找到该商品" description="市场里没有这个插件，或它已下架。">
-      <NuxtLink to="/plugins/market"><Button size="sm" variant="primary">回插件市场</Button></NuxtLink>
-    </Panel>
+    <Panel v-else-if="!product" title="未找到该商品" description="市场里没有这个插件，或它已下架。点标题左侧返回市场。" />
 
     <template v-else>
       <!-- 价格与动作：金额只在价格区，按钮只写业务动作；市场不放配置控件 -->

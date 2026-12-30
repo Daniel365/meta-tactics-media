@@ -2051,7 +2051,7 @@ export class PluginP2 {
   authorMine(ownerType: string, ownerId: string) {
     this.ensureTables();
     const customs = this.db.all(
-      `SELECT * FROM plugin_custom_manifests WHERE owner_type=? AND owner_user_id=? AND source_kind='custom'
+      `SELECT * FROM plugin_custom_manifests WHERE owner_type=? AND owner_user_id=? AND source_kind IN ('custom','self')
        ORDER BY updated_at DESC`, ownerType, ownerId);
     return { items: customs.map((c: any) => {
       const m = parse(c.manifest_json);

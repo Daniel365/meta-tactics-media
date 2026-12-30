@@ -5,8 +5,7 @@
       description="自制插件都在这里：创建、编辑、分享导入、提交上架、收益与审核状态。已安装插件的配置在插件中心，发现安装在插件市场。"
     >
       <template #actions>
-        <Button size="sm" @click="createOpen = true">新建 L1 声明式</Button>
-        <Button size="sm" variant="primary" @click="openScript(null)">新建脚本插件</Button>
+        <Button size="sm" variant="primary" data-maker-open @click="openMaker(null)">制作插件</Button>
       </template>
     </PageHeader>
 
@@ -17,7 +16,7 @@
     <Panel title="我的自制插件" description="自用不审核；上市场要审核+签名，付费必须付费专项审核。改定价/扩权要复审。">
       <div v-if="loading && !mine.length" class="py-6 text-center text-[13px] text-muted-foreground">正在读取…</div>
       <div v-else-if="!mine.length" class="py-6 text-center text-[13px] text-muted-foreground">
-        还没有自制插件。点右上新建 L1 声明式或脚本插件，右侧抽屉里完成。
+        还没有自制插件。点右上「制作插件」，右侧抽屉里选模板、勾能力，需要时再展开脚本。
       </div>
       <ul v-else class="divide-y divide-border">
         <li v-for="item in mine" :key="item.plugin_id" class="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
@@ -25,7 +24,7 @@
             <p class="flex flex-wrap items-center gap-1.5 text-[13.5px] font-medium">
               {{ item.name }}
               <span class="rounded-md border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                {{ item.runtime_kind === 'script' ? 'L2 脚本' : 'L1 声明式' }}
+                {{ item.runtime_kind === 'script' ? '含脚本' : '免代码' }}
               </span>
               <span
                 class="rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
@@ -40,23 +39,14 @@
               <template v-if="item.review_note"> · 审核意见：{{ item.review_note }}</template>
             </p>
           </div>
-          <Button v-if="item.runtime_kind === 'script'" size="sm" @click="openScript(item)">编辑脚本</Button>
-          <NuxtLink v-else :to="`/plugins/${encodeURIComponent(item.plugin_id)}`"><Button size="sm">配置</Button></NuxtLink>
+          <Button size="sm" @click="openMaker(item)">编辑</Button>
+          <NuxtLink :to="`/plugins/${encodeURIComponent(item.plugin_id)}`"><Button size="sm">配置</Button></NuxtLink>
           <Button size="sm" variant="primary" @click="openSubmit(item)">提交上架审核</Button>
         </li>
       </ul>
     </Panel>
 
-    <SideDrawer
-      v-model="scriptOpen"
-      size="lg"
-      storage-key="plugin-script-editor"
-      :title="editing ? `编辑脚本插件 · ${editing.name}` : '新建脚本插件 · L2'"
-      description="脚本在服务端沙箱运行：域名白名单、文件/数据范围、积分上限四维强制，越权即拒绝。保存后抽屉关闭、列表刷新。"
-    >
-      <PluginScriptEditor :editing="editing" @saved="onSaved" />
-    </SideDrawer>
-    <PluginCreateDialog v-model="createOpen" @created="onCreated" />
+    <PluginMakerDrawer v-model="makerOpen" :editing="editing" @saved="onSaved" />
 
     <div class="grid gap-4 lg:grid-cols-2">
       <Panel title="作者收益" description="收益先以积分入账，可在系统内消费；积分转现金涉及合规与税务，后排明示、不承诺现金结算。">
@@ -201,7 +191,7 @@
 
 <script setup lang="ts">
 /**
- * 作者工作台（§6/§11.4/§12.2/§13.4）：L2 脚本创建编辑、提交上架审核状态、
+ * 插件开发（§6/§11.4/§12.2/§13.4）：统一制作抽屉创建编辑、提交上架审核状态、
  * 作者收益（积分+会员池）与审计视图、侵权投诉入口状态与申诉。
  * 审计复用 PluginAuditPanel（作者/用户双视图）。
  */
@@ -218,8 +208,7 @@ const mine = ref<PluginAuthorPlugin[]>([]);
 const message = ref('');
 const loading = ref(true);
 const editing = ref<PluginAuthorPlugin | null>(null);
-const scriptOpen = ref(false);
-const createOpen = ref(false);
+const makerOpen = ref(false);
 const earnings = ref<PluginAuthorEarnings>({ items: [], member_pool: null });
 const complaints = ref<PluginReportItem[]>([]);
 const complaintsMessage = ref('');
@@ -260,17 +249,11 @@ const reviewTone = (status?: string) => {
   return 'border-border text-muted-foreground';
 };
 
-const openScript = (item: PluginAuthorPlugin | null) => {
+const openMaker = (item: PluginAuthorPlugin | null) => {
   editing.value = item;
-  scriptOpen.value = true;
+  makerOpen.value = true;
 };
 const onSaved = async () => {
-  scriptOpen.value = false;
-  editing.value = null;
-  await loadMine();
-};
-const onCreated = async () => {
-  createOpen.value = false;
   await loadMine();
 };
 

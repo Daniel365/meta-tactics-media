@@ -333,6 +333,19 @@ export const usePluginCenter = () => {
       return { ok: true as const, plugin: data?.plugin ?? null, message: '' };
     } catch (e: any) { const r = p1Fail(e, '创建失败'); notify(r.message); return { ...r, plugin: null }; }
   };
+  /** 制作抽屉统一保存：声明配置与脚本同单；id 为空创建、非空更新（脚本原文省略=保留旧版） */
+  const saveCustom = async (id: string | null, manifest: PluginManifestDraft, scriptSource?: string) => {
+    try {
+      const body: Record<string, any> = { manifest };
+      if (scriptSource) body.script_source = scriptSource;
+      const data = id
+        ? await api.put<{ plugin: PluginItem | null }>(`/plugins/custom/${encodeId(id)}`, body)
+        : await api.post<{ plugin: PluginItem | null }>('/plugins/custom', body);
+      if (data?.plugin) plugins.value = [...plugins.value.filter((x) => x.id !== data.plugin!.id), data.plugin];
+      notify(id ? `插件「${manifest.name}」已保存` : `插件「${manifest.name}」已创建，只对你自己可见`);
+      return { ok: true as const, plugin: data?.plugin ?? null, message: '' };
+    } catch (e: any) { const r = p1Fail(e, '保存失败'); notify(r.message); return { ...r, plugin: null }; }
+  };
   const sharePlugin = async (id: string) => {
     try {
       const data = await api.post<{ share?: { share_code: string; review_status?: string } }>(
@@ -484,6 +497,7 @@ export const usePluginCenter = () => {
     loadCapabilities,
     validateDeclarative,
     createDeclarative,
+    saveCustom,
     sharePlugin,
     loadPricingContext,
     purchasePlugin,
