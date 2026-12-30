@@ -587,6 +587,9 @@ export interface ScopeNode {
   is_sensitive: boolean;
   is_disabled: boolean;
   disabled_reason: string | null;
+  /** 与另一叶同一批数据（如作品/指标、素材/采纳记录）：展示条数但不重复计入父级与已选总数 */
+  counts_toward_total?: boolean;
+  count_note?: string | null;
   children: ScopeNode[];
 }
 

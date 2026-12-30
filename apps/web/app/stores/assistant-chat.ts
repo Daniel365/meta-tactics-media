@@ -302,6 +302,26 @@ export const useAssistantChatStore = defineStore('assistant-chat', {
         return data;
       });
     },
+    /** 分析确认卡批准/取消：接后端 decide 接口，批准后等运行终态再刷新对话（简报回对话） */
+    async decideAnalysis(conf: any, approved: boolean) {
+      return this.runBusy(`analysis-confirm:${conf.id}`, async () => {
+        const data = await useApi().post<any>(
+          `/analysis/assistant/confirmations/${encodeURIComponent(conf.id)}/decide`,
+          { approved, budget_credits: conf.budget_credits });
+        if (approved && data?.run?.id && data.run.status === 'running') {
+          for (let i = 0; i < 45; i++) {
+            await new Promise((r) => setTimeout(r, 2000));
+            try {
+              const runs = await useApi().get<any>('/analysis/runs?limit=3');
+              const run = (runs?.runs ?? []).find((r: any) => r.id === data.run.id);
+              if (run && run.status !== 'running') { data.run = run; break; }
+            } catch { break; }
+          }
+        }
+        await this.refresh();
+        return data;
+      });
+    },
     async answer(conf: any, answers: Record<string, string>) {
       return this.runBusy(`confirm:${conf.id}`, async () => {
         const data = await useApi().post<any>(`/assistant/confirmations/${encodeURIComponent(conf.id)}/answer`, {

@@ -226,10 +226,22 @@ export class PersonalAgentService implements OnModuleInit {
         `SELECT * FROM assistant_messages WHERE surface='user' AND owner_id=?
          ORDER BY created_at DESC LIMIT ${limit}`, principal.id);
     return {
-      messages: rows.reverse().map((r) => ({
-        id: r.id, role: r.role, content: r.content, run_id: r.run_id || null,
-        workspace_id: r.workspace_id, payload: safeJson(r.payload_json), created_at: r.created_at,
-      })),
+      messages: rows.reverse().map((r) => {
+        const payload = safeJson(r.payload_json);
+        // 分析确认卡刷新后仍显已处理状态，不重复出批准按钮
+        if (payload?.kind === 'analysis_confirmation' && payload?.confirmation?.id) {
+          try {
+            const conf: any = this.db.get(
+              'SELECT status FROM analysis_confirmations WHERE id=? AND owner_id=?',
+              payload.confirmation.id, principal.id);
+            if (conf) payload.confirmation = { ...payload.confirmation, status: conf.status };
+          } catch { /* 表未建时保持原 payload */ }
+        }
+        return {
+          id: r.id, role: r.role, content: r.content, run_id: r.run_id || null,
+          workspace_id: r.workspace_id, payload, created_at: r.created_at,
+        };
+      }),
       agent: this.agentState(principal.id),
     };
   }

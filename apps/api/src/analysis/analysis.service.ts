@@ -239,15 +239,29 @@ export class AnalysisService implements OnModuleInit {
     const group = (
       node_id: string, display_name: string, children: ScopeNode[],
       extra: Partial<ScopeNode> = {},
-    ): ScopeNode => ({
+    ): ScopeNode => {
+      // 父级汇总只算已连接可选叶：未连接（disabled/null）不计入，
+      // 同一批数据的镜像叶（counts_toward_total=false）不双计；
+      // 无任何可计叶时 null 明示未知/未连接，不假零也不拿存量冒充。
+      const countable = collectLeaves(children).filter(
+        (l) => !l.is_disabled && l.item_count !== null && l.counts_toward_total !== false);
+      const hasUnknown = collectLeaves(children).some(
+        (l) => !l.is_disabled && l.item_count === null);
+      const hasMirror = collectLeaves(children).some(
+        (l) => !l.is_disabled && l.item_count !== null && l.counts_toward_total === false);
+      return {
       node_id, node_level: 'group', display_name,
-      item_count: children.some((c) => c.item_count === null)
-        ? null : children.reduce((n, c) => n + (c.item_count ?? 0), 0),
+      item_count: countable.length
+        ? countable.reduce((n, c) => n + (c.item_count ?? 0), 0)
+        : hasMirror ? 0 : null,
+      count_note: hasUnknown && countable.length ? '含条数未知项，未计入'
+        : hasMirror ? '含同批镜像叶，不重复计入' : null,
       updated_at: children.map((c) => c.updated_at).filter(Boolean).sort().slice(-1)[0] ?? null,
       is_sensitive: false,
       is_disabled: children.length > 0 && children.every((c) => c.is_disabled),
       disabled_reason: null, children, ...extra,
-    });
+      };
+    };
     const source = (
       node_id: string, display_name: string, children: ScopeNode[],
       extra: Partial<ScopeNode> = {},
@@ -332,7 +346,8 @@ export class AnalysisService implements OnModuleInit {
       leaf('library:topic:adopted', '采纳记录',
         wsIds.length ? this.count(
           `SELECT COUNT(*) AS n FROM sources WHERE workspace_id IN (${wsMarks}) AND COALESCE(saved,0)=1`,
-          ...wsIds) : 0, null),
+          ...wsIds) : 0, null,
+        { counts_toward_total: false, count_note: '与已加入素材同一批，不重复计入总数' }),
       leaf('library:topic:ignored', '忽略记录',
         this.tableExists('benchmark_candidates') && wsIds.length ? this.count(
           `SELECT COUNT(*) AS n FROM benchmark_candidates WHERE workspace_id IN (${wsMarks}) AND status='ignored'`,
@@ -354,31 +369,55 @@ export class AnalysisService implements OnModuleInit {
       wsIds.length && this.tableExists('content_threads') ? this.count(
         `SELECT COUNT(*) AS n FROM content_threads
          WHERE workspace_id IN (${wsMarks}) AND review IS NOT NULL AND review NOT IN ('','[]')`,
-        ...wsIds) : null, null);
+        ...wsIds) : null, null,
+      { counts_toward_total: false, count_note: '与已发布作品同一批，不重复计入总数' });
 
     // 4 对标监控（公开数据，明示纳入才交叉）
+    // 计数口径：只算监控账号关联作品（author_id=external_uid 或 author=name，
+    // 与 account-monitor 同口径）；无监控账号=未连接，叶条数 null 不计入父级，
+    // 平台全量存量（如选题池小红书 28 条）绝不冒充对标可分析条数。
     const benchmarkGroups: ScopeNode[] = [];
-    const platforms: Array<[string, string]> = [
-      ['douyin', '抖音'], ['xiaohongshu', '小红书'], ['wechat_mp', '公众号'],
+    const platforms: Array<[string, string, string[]]> = [
+      ['douyin', '抖音', ['douyin']],
+      ['xiaohongshu', '小红书', ['xiaohongshu']],
+      ['wechat_mp', '公众号', ['wechat_mp', 'wechat']],
     ];
-    for (const [platform, label] of platforms) {
+    for (const [platform, label, aliases] of platforms) {
+      const marks = aliases.map(() => '?').join(',');
       const accounts = wsIds.length && this.tableExists('video_intel_accounts') ? this.count(
         `SELECT COUNT(*) AS n FROM video_intel_accounts
-         WHERE workspace_id IN (${wsMarks}) AND platform=? AND COALESCE(status,'active')='active'`,
-        ...wsIds, platform) : null;
-      const works = wsIds.length ? this.count(
-        `SELECT COUNT(*) AS n FROM sources WHERE workspace_id IN (${wsMarks}) AND platform=?`,
-        ...wsIds, platform) : null;
-      const upd: any = wsIds.length ? this.db.get(
-        `SELECT MAX(created_at) AS u FROM sources WHERE workspace_id IN (${wsMarks}) AND platform=?`,
-        ...wsIds, platform) : null;
+         WHERE workspace_id IN (${wsMarks}) AND platform IN (${marks}) AND COALESCE(status,'active')='active'`,
+        ...wsIds, ...aliases) : null;
+      const connected = (accounts ?? 0) > 0;
+      const works = connected ? this.count(
+        `SELECT COUNT(*) AS n FROM sources s
+         WHERE s.workspace_id IN (${wsMarks}) AND s.platform IN (${marks})
+           AND EXISTS (SELECT 1 FROM video_intel_accounts a
+             WHERE a.workspace_id=s.workspace_id AND a.platform IN (${marks})
+               AND COALESCE(a.status,'active')='active'
+               AND ((COALESCE(a.external_uid,'')<>'' AND s.author_id=a.external_uid)
+                 OR (COALESCE(a.name,'')<>'' AND s.author=a.name)))`,
+        ...wsIds, ...aliases, ...aliases) : null;
+      const upd: any = connected ? this.db.get(
+        `SELECT MAX(s.created_at) AS u FROM sources s
+         WHERE s.workspace_id IN (${wsMarks}) AND s.platform IN (${marks})
+           AND EXISTS (SELECT 1 FROM video_intel_accounts a
+             WHERE a.workspace_id=s.workspace_id AND a.platform IN (${marks})
+               AND COALESCE(a.status,'active')='active'
+               AND ((COALESCE(a.external_uid,'')<>'' AND s.author_id=a.external_uid)
+                 OR (COALESCE(a.name,'')<>'' AND s.author=a.name)))`,
+        ...wsIds, ...aliases, ...aliases) : null;
+      const off = connected ? {} : {
+        is_disabled: true,
+        disabled_reason: '暂无监控账号 · 未连接不计入',
+      };
       benchmarkGroups.push(group(`benchmark:${platform}`,
         `${label} · 监控账号${accounts !== null ? `（${accounts} 个）` : ''}`, [
-          leaf(`benchmark:${platform}:works`, '作品', works, upd?.u ?? null,
-            accounts === 0 ? { is_disabled: true, disabled_reason: '暂无监控账号 · 添加后可选' } : {}),
+          leaf(`benchmark:${platform}:works`, '作品', works, upd?.u ?? null, { ...off }),
           leaf(`benchmark:${platform}:metrics`, '指标数据', works, upd?.u ?? null,
-            accounts === 0 ? { is_disabled: true, disabled_reason: '暂无监控账号 · 添加后可选' } : {}),
-        ], { item_count: works }));
+            { ...off, counts_toward_total: false,
+              count_note: connected ? '与作品同一批，不重复计入总数' : null }),
+        ]));
     }
 
     const tree: ScopeNode[] = [
@@ -429,7 +468,8 @@ export class AnalysisService implements OnModuleInit {
     const selected: string[] = safeJson(s.selected_leaf_ids_json, []);
     const leaves = collectLeaves(tree);
     const selectedLeaves = leaves.filter((l) => selected.includes(l.node_id));
-    const itemCount = selectedLeaves.reduce((n, l) => n + (l.item_count ?? 0), 0);
+    const itemCount = selectedLeaves.filter((l) => l.counts_toward_total !== false)
+      .reduce((n, l) => n + (l.item_count ?? 0), 0);
     const lastRun: any = this.db.get(
       'SELECT * FROM analysis_runs WHERE owner_id=? ORDER BY created_at DESC LIMIT 1', ownerId);
     const profileCounts = PROFILE_CATEGORIES.map((c) => ({
@@ -454,6 +494,7 @@ export class AnalysisService implements OnModuleInit {
         leaves: selectedLeaves.map((l) => ({
           node_id: l.node_id, display_name: l.display_name,
           item_count: l.item_count, is_sensitive: l.is_sensitive,
+          counts_toward_total: l.counts_toward_total !== false, count_note: l.count_note ?? null,
         })),
       },
       trust_questions: [
@@ -597,7 +638,7 @@ export class AnalysisService implements OnModuleInit {
   /* ---------------- 采集（第 1 步） ---------------- */
 
   private collectItems(ownerId: string, selected: string[]): {
-    items: AnalysisItem[]; degraded: string[]; completeness: Record<string, any>;
+    items: AnalysisItem[]; unique_count: number; degraded: string[]; completeness: Record<string, any>;
   } {
     const wsIds = this.workspaceIds(ownerId);
     const wsMarks = wsIds.length ? wsIds.map(() => '?').join(',') : "''";
@@ -716,10 +757,21 @@ export class AnalysisService implements OnModuleInit {
           if (!rows.length) degraded.push('发布复盘暂无已发布作品数据，本轮该类画像缺失不编造');
         } else if (leafId.startsWith('benchmark:')) {
           const platform = leafId.split(':')[1];
+          const aliases = platform === 'wechat_mp' ? ['wechat_mp', 'wechat'] : [platform];
+          const marks = aliases.map(() => '?').join(',');
+          // 只采集监控账号关联作品，与范围树计数同口径，不超范围读平台全量存量
           const rows = wsIds.length ? this.db.all(
-            `SELECT id,title,digest,form,platform,published_at,created_at,likes,reads,plays,collects,author
-             FROM sources WHERE workspace_id IN (${wsMarks}) AND platform=?
-             ORDER BY COALESCE(likes,0) DESC LIMIT 300`, ...wsIds, platform) as any[] : [];
+            `SELECT s.id,s.title,s.digest,s.form,s.platform,s.published_at,s.created_at,
+                    s.likes,s.reads,s.plays,s.collects,s.author
+             FROM sources s
+             WHERE s.workspace_id IN (${wsMarks}) AND s.platform IN (${marks})
+               AND EXISTS (SELECT 1 FROM video_intel_accounts a
+                 WHERE a.workspace_id=s.workspace_id AND a.platform IN (${marks})
+                   AND COALESCE(a.status,'active')='active'
+                   AND ((COALESCE(a.external_uid,'')<>'' AND s.author_id=a.external_uid)
+                     OR (COALESCE(a.name,'')<>'' AND s.author=a.name)))
+             ORDER BY COALESCE(s.likes,0) DESC LIMIT 300`,
+            ...wsIds, ...aliases, ...aliases) as any[] : [];
           for (const r of rows) {
             push({
               item_key: `benchmark:${r.id}`, leaf_id: leafId, source_kind: 'benchmark',
@@ -736,20 +788,28 @@ export class AnalysisService implements OnModuleInit {
       }
     }
 
+    // 同一批数据被作品/指标两叶同时勾选时按 item_key 去重，不双计条数与报价
+    const seenKeys = new Set<string>();
+    const uniqueItems = items.filter((i) => {
+      if (seenKeys.has(i.item_key)) return false;
+      seenKeys.add(i.item_key);
+      return true;
+    });
     // 热点池（交叉用，不单独授权：只用已纳入素材/对标范围内的高互动条目，避免超范围读取）
-    const hotspots = items
+    const hotspots = uniqueItems
       .filter((i) => ['library', 'benchmark'].includes(i.source_kind) && (i.metrics?.likes ?? 0) > 0)
       .sort((a, b) => (b.metrics?.likes ?? 0) - (a.metrics?.likes ?? 0))
       .slice(0, 60)
       .map((i) => ({ ...i, source_kind: 'hotspot' as const }));
 
     return {
-      items: [...items, ...hotspots],
+      items: [...uniqueItems, ...hotspots],
+      unique_count: uniqueItems.length,
       degraded,
       completeness: {
         selected_leaf_ids: selected,
         per_leaf_counts: perLeaf,
-        total_items: items.length,
+        total_items: uniqueItems.length,
         degraded,
         note: degraded.length ? '部分数据源本轮跳过，简报标注完整度，不拿旧数据冒充本轮' : '授权范围数据完整',
       },
@@ -816,7 +876,7 @@ export class AnalysisService implements OnModuleInit {
 
     // 先采集计数再报价（后端重算，不信前端 item_count/credits）
     const collected = this.collectItems(ownerId, selected);
-    const quote = this.quoteFor(ownerId, mode, collected.items.length);
+    const quote = this.quoteFor(ownerId, mode, collected.unique_count);
     if (typeof body?.budget_credits === 'number' && quote.credits > body.budget_credits) {
       throw new HttpException(
         `预计 ${quote.credits} 积分超过预算护栏 ${body.budget_credits} 积分，未开始、未扣费`, 402);
@@ -833,12 +893,12 @@ export class AnalysisService implements OnModuleInit {
         item_count,quote_credits,charged_credits,channel,degraded_json,started_at,created_at)
        VALUES (?,?,?,?,?,'running','collect',?,?,?,?,0,?,?,?,?)`,
       runId, ownerId, workspaceId, trigger, mode, JSON.stringify(steps),
-      JSON.stringify(selected), collected.items.length, quote.credits, quote.channel,
+      JSON.stringify(selected), collected.unique_count, quote.credits, quote.channel,
       JSON.stringify(collected.degraded), now(), now(),
     );
     this.audit(ownerId, 'run_started', {
       run_id: runId, trigger, mode, scope_leaf_ids: selected,
-      item_count: collected.items.length, quote_credits: quote.credits, channel: quote.channel,
+      item_count: collected.unique_count, quote_credits: quote.credits, channel: quote.channel,
       sensitive_leaf_ids: check.sensitive,
     });
     const state = { run_id: runId, cancelled: false };
@@ -886,9 +946,9 @@ export class AnalysisService implements OnModuleInit {
     };
     try {
       // 1 采集（已在 startRun 完成计数，这里落增量哈希）
-      this.setStep(runId, 'collect', 'running', `授权范围 ${collected.items.length} 条`);
+      this.setStep(runId, 'collect', 'running', `授权范围 ${collected.unique_count} 条`);
       await tick(); checkCancel();
-      const hash = itemsContentHash(collected.items);
+      const hash = itemsContentHash(collected.items.filter((i) => i.source_kind !== 'hotspot'));
       let incrementalNew = 0;
       for (const it of collected.items) {
         const h = sha256(`${it.title}\n${it.body}`);
@@ -904,7 +964,7 @@ export class AnalysisService implements OnModuleInit {
       }
       this.db.run('UPDATE analysis_runs SET content_hash=? WHERE id=?', hash, runId);
       this.setStep(runId, 'collect', 'done',
-        `${collected.items.length} 条，新增/变更 ${incrementalNew} 条${collected.degraded.length ? `，降级跳过 ${collected.degraded.length} 项` : ''}`);
+        `${collected.unique_count} 条，新增/变更 ${incrementalNew} 条${collected.degraded.length ? `，降级跳过 ${collected.degraded.length} 项` : ''}`);
 
       // 2 蒸馏
       this.setStep(runId, 'distill', 'running', '规则蒸馏六类画像（无 AI 不假装智能）');
@@ -1004,7 +1064,7 @@ export class AnalysisService implements OnModuleInit {
         this.billing.charge(
           'knowledge_analysis', `用户授权分析（${mode === 'deep' ? '深度蒸馏' : mode === 'weekly' ? '定时周报' : '基础分析'}）`,
           quote.credits, runId, workspaceId, ownerId,
-          { run_id: runId, mode, item_count: collected.items.length, channel: quote.channel },
+          { run_id: runId, mode, item_count: collected.unique_count, channel: quote.channel },
         );
         charged = quote.credits;
       }
@@ -1013,7 +1073,7 @@ export class AnalysisService implements OnModuleInit {
          charged_credits=?, finished_at=? WHERE id=? AND owner_id=?`,
         briefId, charged, now(), runId, ownerId);
       this.audit(ownerId, 'run_succeeded', {
-        run_id: runId, mode, item_count: collected.items.length,
+        run_id: runId, mode, item_count: collected.unique_count,
         charged_credits: charged, channel: quote.channel, brief_id: briefId,
         profile_added: profileAdded, profile_updated: profileUpdated,
       });
@@ -1345,7 +1405,7 @@ export class AnalysisService implements OnModuleInit {
       }
       const selected: string[] = safeJson(s.selected_leaf_ids_json, []);
       const collected = this.collectItems(ownerId, selected);
-      const hash = itemsContentHash(collected.items);
+      const hash = itemsContentHash(collected.items.filter((i) => i.source_kind !== 'hotspot'));
       const lastRun: any = this.db.get(
         "SELECT content_hash FROM analysis_runs WHERE owner_id=? AND status='succeeded' ORDER BY created_at DESC LIMIT 1",
         ownerId);
@@ -1354,7 +1414,7 @@ export class AnalysisService implements OnModuleInit {
       if (lastRun?.content_hash && lastRun.content_hash === hash) {
         // 增量跳过 0 成本，不假跑
         this.applyPatch(ownerId, { last_weekly_at: now(), next_weekly_at: nextWeekly });
-        this.audit(ownerId, 'weekly_skipped_no_change', { item_count: collected.items.length });
+        this.audit(ownerId, 'weekly_skipped_no_change', { item_count: collected.unique_count });
         this.realtime?.notify('user', ownerId, {
           level: 'info', title: '本周分析已跳过',
           body: '授权范围无新数据，本轮跳过 0 成本，不假跑。', refType: 'analysis_weekly',
@@ -1411,7 +1471,7 @@ export class AnalysisService implements OnModuleInit {
     }
     const mode: AnalysisMode = body?.mode === 'deep' ? 'deep' : 'basic';
     const collected = this.collectItems(ownerId, selected);
-    const quote = this.quoteFor(ownerId, mode, collected.items.length);
+    const quote = this.quoteFor(ownerId, mode, collected.unique_count);
     const budget = typeof body?.budget_credits === 'number' ? body.budget_credits : 20;
     const id = uid();
     this.db.run(
@@ -1419,7 +1479,7 @@ export class AnalysisService implements OnModuleInit {
        (id,owner_id,kind,mode,workspace_id,quote_json,status,expires_at,created_at)
        VALUES (?,?,'assistant_analysis',?,?,?,?,?,?)`,
       id, ownerId, mode, String(body?.workspace_id ?? ''),
-      JSON.stringify({ ...quote, item_count: collected.items.length, budget_credits: budget, scope_leaf_ids: selected }),
+      JSON.stringify({ ...quote, item_count: collected.unique_count, budget_credits: budget, scope_leaf_ids: selected }),
       'pending', new Date(Date.now() + 30 * 60_000).toISOString(), now(),
     );
     this.audit(ownerId, 'assistant_confirmation_created', { confirmation_id: id, quote_credits: quote.credits });
@@ -1427,9 +1487,9 @@ export class AnalysisService implements OnModuleInit {
       kind: 'analysis_confirmation',
       answer: quote.credits > budget
         ? `预计 ${quote.credits} 积分，超过预算护栏 ${budget} 积分，我先不跑。确认卡在下面，你可以改预算或取消。`
-        : `好，我按你勾选的 ${selected.length} 类范围（约 ${collected.items.length} 条）跑一遍分析，${quote.channel === 'free' ? '本轮免费' : quote.channel === 'member' ? '会员包含' : `预计 ${quote.credits} 积分`}。确认后我开跑，简报回这个对话。`,
+        : `好，我按你勾选的 ${selected.length} 类范围（约 ${collected.unique_count} 条）跑一遍分析，${quote.channel === 'free' ? '本轮免费' : quote.channel === 'member' ? '会员包含' : `预计 ${quote.credits} 积分`}。确认后我开跑，简报回这个对话。`,
       confirmation: {
-        id, mode, quote, item_count: collected.items.length,
+        id, mode, quote, item_count: collected.unique_count,
         scope_leaf_ids: selected, budget_credits: budget,
         over_budget: quote.credits > budget,
         expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
@@ -1480,6 +1540,16 @@ export class AnalysisService implements OnModuleInit {
       return { ok: false, message: 'Obsidian 回写档授权未开（连接器 write 档），未强写' };
     }
     const exported = this.exportProfile(ownerId, 'markdown') as any;
+    // 回写正本内容须稳定：去掉导出时间戳与重复标题，内容没变二次回写才幂等不另存冲突副本
+    const stableContent = String(exported.content ?? '')
+      .replace(/^# 我的画像\n+/, '')
+      .replace(/^> 导出时间：.*$/m, '> 画像正本 · 回写同步（内容变更才更新，手写段保留）');
+    const lastRecord: any = this.db.get(
+      `SELECT detail FROM analysis_writeback_records
+       WHERE owner_id=? AND target='obsidian' ORDER BY created_at DESC LIMIT 1`, ownerId);
+    let previousHash: string | null = null;
+    try { previousHash = JSON.parse(String(lastRecord?.detail ?? '{}')).content_hash ?? null; }
+    catch { previousHash = null; }
     const result = await obsidianExport({
       vault_path: conn.config.vault_path,
       export_folder: conn.config.export_folder || '元弈梦媒',
@@ -1493,13 +1563,14 @@ export class AnalysisService implements OnModuleInit {
         data_type: 'topic_brief',
         written_at: now(),
       },
-      content_markdown: exported.content,
-      file_name: `${sanitizeFileName('我的画像')}.md`,
+      content_markdown: stableContent,
+      previous_hash: previousHash,
+      file_name: sanitizeFileName('我的画像'),
     });
     this.db.run(
       'INSERT INTO analysis_writeback_records (id,owner_id,target,path,status,detail,created_at) VALUES (?,?,?,?,?,?,?)',
       uid(), ownerId, 'obsidian', result.path, result.conflict ? 'conflict_copy' : 'ok',
-      result.message, now());
+      JSON.stringify({ message: result.message, content_hash: result.content_hash }), now());
     this.audit(ownerId, 'profile_writeback', { path: result.path, conflict: result.conflict });
     return { ok: true, path: result.path, conflict: result.conflict, message: result.message };
   }

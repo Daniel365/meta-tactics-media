@@ -2,7 +2,7 @@
   <div>
     <div
       v-if="visible"
-      class="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-secondary/60"
+      class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-2 py-1.5 hover:bg-secondary/60"
       :class="node.is_disabled && 'opacity-50'"
       :style="{ paddingLeft: `${8 + depth * 22}px` }"
     >
@@ -35,9 +35,10 @@
       />
       <Badge v-if="node.is_sensitive" tone="danger">敏感 · 单独勾选</Badge>
       <Badge v-if="node.is_disabled" tone="outline">{{ node.disabled_reason || '未连接' }}</Badge>
-      <span class="ml-auto shrink-0 text-[12px] tabular-nums text-muted-foreground">
-        {{ node.item_count === null ? '条数未知' : `${node.item_count} 条` }}
-        <template v-if="node.updated_at"> · {{ fmtDate(node.updated_at) }}</template>
+      <span class="ml-auto shrink-0 text-right text-[12px] tabular-nums text-muted-foreground">
+        {{ node.item_count === null ? (node.is_disabled ? '— 未计入' : '条数未知') : `${node.item_count} 条` }}
+        <span v-if="node.updated_at" class="hidden sm:inline"> · {{ fmtDate(node.updated_at) }}</span>
+        <span v-if="node.count_note" class="block text-[11px]">{{ node.count_note }}</span>
       </span>
     </div>
     <template v-if="open || query">
@@ -72,6 +73,8 @@ export interface ScopeNode {
   is_sensitive: boolean;
   is_disabled: boolean;
   disabled_reason: string | null;
+  counts_toward_total?: boolean;
+  count_note?: string | null;
   children: ScopeNode[];
 }
 

@@ -76,7 +76,7 @@
             </p>
             <div v-if="selectedSummary.leaves.length" class="mt-2 flex flex-wrap gap-1.5">
               <Badge v-for="l in selectedSummary.leaves" :key="l.node_id" :tone="l.is_sensitive ? 'danger' : 'muted'">
-                {{ l.display_name }} {{ l.item_count === null ? '条数未知' : `${l.item_count} 条` }}
+                {{ l.display_name }} {{ l.item_count === null ? '条数未知' : `${l.item_count} 条` }}<template v-if="l.counts_toward_total === false">（不重复计入）</template>
               </Badge>
             </div>
           </div>
@@ -446,7 +446,8 @@ const selectedSummary = computed(() => {
   walk(state.value?.scope_tree ?? []);
   return {
     leaf_count: leaves.length,
-    item_count: leaves.reduce((n, l) => n + (l.item_count ?? 0), 0),
+    item_count: leaves.filter((l) => l.counts_toward_total !== false)
+      .reduce((n, l) => n + (l.item_count ?? 0), 0),
     leaves,
   };
 });

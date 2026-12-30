@@ -51,6 +51,42 @@
               <p class="whitespace-pre-wrap break-words">{{ m.content }}</p>
             </div>
           </div>
+          <div
+            v-if="m.payload?.kind === 'analysis_confirmation' && m.payload?.confirmation"
+            class="max-w-[88%] rounded-2xl border border-primary/30 bg-primary/5 px-3.5 py-3 text-[13px] sm:max-w-[78%]"
+            data-analysis-confirmation
+          >
+            <p class="font-semibold">分析确认</p>
+            <p class="mt-1 leading-relaxed text-muted-foreground">
+              范围 {{ m.payload.confirmation.scope_leaf_ids?.length ?? 0 }} 类 ·
+              约 {{ m.payload.confirmation.item_count ?? '—' }} 条 ·
+              {{ m.payload.confirmation.quote?.channel === 'free' ? '本轮免费'
+                : m.payload.confirmation.quote?.channel === 'member' ? '会员包含'
+                : `预计 ${m.payload.confirmation.quote?.credits ?? '—'} 积分` }}
+              （{{ m.payload.confirmation.quote?.reason || '' }}）·
+              预算护栏 {{ m.payload.confirmation.budget_credits ?? 20 }} 积分
+            </p>
+            <p v-if="m.payload.confirmation.over_budget" class="mt-1 text-destructive">
+              预计积分超过预算护栏，批准前请确认；取消不扣费。
+            </p>
+            <p v-if="analysisState(m.payload.confirmation)" class="mt-2 font-medium">
+              {{ analysisState(m.payload.confirmation) }}
+            </p>
+            <div v-else class="mt-2.5 flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+                :disabled="chat.isBusy(`analysis-confirm:${m.payload.confirmation.id}`)"
+                @click="decideAnalysis(m.payload.confirmation, true)"
+              >{{ chat.isBusy(`analysis-confirm:${m.payload.confirmation.id}`) ? '分析中…' : '批准分析' }}</button>
+              <button
+                type="button"
+                class="rounded-lg border border-border bg-background px-3 py-1.5 font-medium transition-colors hover:bg-secondary disabled:opacity-50"
+                :disabled="chat.isBusy(`analysis-confirm:${m.payload.confirmation.id}`)"
+                @click="decideAnalysis(m.payload.confirmation, false)"
+              >取消</button>
+            </div>
+          </div>
           <AssistantRunCard v-if="m.run_id && chat.runs[String(m.run_id)]" :run-id="String(m.run_id)" />
         </template>
         <!-- 别处/定时发起的进行中活，也回到同一段对话里 -->
@@ -160,6 +196,32 @@ watch(() => [chat.messages.length, chat.revision, chat.sending_count], async () 
   scrollToBottom(false);
 });
 
+const analysisDecided = ref<Record<string, string>>({});
+function analysisState(conf: any): string {
+  if (analysisDecided.value[conf.id]) return analysisDecided.value[conf.id];
+  if (conf.status === 'rejected') return '已取消，未扣费';
+  if (conf.status === 'approved') return '已批准，分析产物见对话与「我的画像」页';
+  if (conf.status === 'expired') return '确认卡已过期，重新说一句再跑';
+  return '';
+}
+async function decideAnalysis(conf: any, approved: boolean) {
+  error.value = '';
+  try {
+    const data = await chat.decideAnalysis(conf, approved);
+    analysisDecided.value = {
+      ...analysisDecided.value,
+      [conf.id]: !approved ? '已取消，未扣费'
+        : data?.already_handled ? '这张确认卡已处理过，不重复扣费'
+        : data?.run?.status === 'succeeded' ? '分析完成，简报已回对话，画像在「我的画像」页'
+        : data?.run?.status ? `分析${data.run.status === 'running' ? '进行中，完成后简报回对话' : '已结束'}`
+        : '已批准，分析进行中',
+    };
+  } catch (e: any) {
+    error.value = e?.message ?? '确认失败，未扣费';
+  }
+  await nextTick();
+  scrollToBottom(false);
+}
 function context() {
   return {
     thread_id: String(route?.query?.content ?? route?.query?.threadId ?? '') || undefined,
