@@ -5,8 +5,7 @@
       description="点任意插件看权限与价格，安装后到插件中心配置。"
     >
       <template #actions>
-        <NuxtLink to="/plugins/author"><Button size="sm">作者工作台</Button></NuxtLink>
-        <NuxtLink to="/plugins"><Button size="sm" variant="primary">我的插件</Button></NuxtLink>
+        <NuxtLink to="/plugins/develop"><Button size="sm" variant="primary">插件开发</Button></NuxtLink>
       </template>
     </PageHeader>
 

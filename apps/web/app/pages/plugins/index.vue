@@ -6,9 +6,6 @@
       description="列表只看状态和下一步，配置只在插件详情里改。一个插件、一处配置、一个状态。"
     >
       <template #actions>
-        <NuxtLink to="/plugins/market"><Button size="sm">插件市场</Button></NuxtLink>
-        <NuxtLink to="/plugins/author"><Button size="sm">作者工作台</Button></NuxtLink>
-        <Button size="sm" variant="primary" @click="createOpen = true">自制插件</Button>
         <Button size="sm" :disabled="center.loading.value" @click="() => host.refreshAll(true)">重新检测</Button>
       </template>
     </PageHeader>
@@ -128,7 +125,6 @@
 
     <PluginOwnedPanel />
     <PluginAuditPanel />
-    <PluginCreateDialog v-model="createOpen" @created="onCreated" />
     <PluginMemberGateDialog v-model="gateOpen" :view="gateView" :ctx="pricingCtx" @done="() => host.refreshAll(true)" />
     <PublishExtensionGuideDialog v-model="host.guideOpen.value" />
   </div>
@@ -167,7 +163,6 @@ const ui = useState('plugin-list-ui', () => ({
 if (typeof route.query.category === 'string') ui.value.category = route.query.category;
 /** 详情页「← 插件中心」据此走浏览器后退，恢复滚动位置。 */
 useState('plugin-list-visited', () => false).value = true;
-const createOpen = ref(false);
 const gateOpen = ref(false);
 const gateView = ref<PluginView | null>(null);
 const pricingCtx = ref<PluginPricingContext | null>(null);
@@ -268,10 +263,6 @@ const onInstall = async (row: PluginView) => {
     return;
   }
   openDetail(row);
-};
-const onCreated = (id: string) => {
-  createOpen.value = false;
-  void host.refreshAll(true).then(() => navigateTo(`/plugins/${encodeURIComponent(id)}`));
 };
 onMounted(async () => {
   window.addEventListener('scroll', onScroll, { passive: true });

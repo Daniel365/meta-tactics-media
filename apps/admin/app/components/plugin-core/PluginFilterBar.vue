@@ -7,16 +7,18 @@
   -->
   <div class="grid gap-3" data-plugin-filter-bar>
     <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <SearchBox
-        :model-value="query"
-        size="sm"
-        :placeholder="searchPlaceholder"
-        class="min-w-[200px] flex-1 sm:max-w-sm"
-        @update:model-value="emit('update:query', String($event ?? ''))"
-      />
+      <div class="min-w-[240px] flex-1 basis-full sm:basis-auto">
+        <SearchBox
+          :model-value="query"
+          size="sm"
+          :placeholder="searchPlaceholder"
+          class="w-full"
+          @update:model-value="emit('update:query', String($event ?? ''))"
+        />
+      </div>
 
       <!-- 排行：分段轨道，与筛选 chips 层级分开 -->
-      <div v-if="sort" class="ml-auto flex flex-wrap items-center gap-2">
+      <div v-if="sort" class="ml-auto flex shrink-0 flex-wrap items-center gap-2">
         <span class="text-xs text-muted-foreground">{{ sort.label }}</span>
         <div
           class="inline-flex flex-wrap gap-1 rounded-lg bg-secondary/70 p-1"

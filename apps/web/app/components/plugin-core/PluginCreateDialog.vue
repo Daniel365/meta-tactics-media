@@ -1,7 +1,7 @@
 <template>
-  <Dialog v-model="open" class="sm:max-w-4xl" title="自制插件 · L1 声明式"
+  <SideDrawer v-model="open" size="xl" storage-key="plugin-create-l1" title="自制插件 · L1 声明式"
     description="不写代码：选模板、勾能力与权限、配字段，宿主按 manifest 渲染。自用不审核、只对你可见；分享会标「未经审核」。">
-    <div class="grid max-h-[70vh] gap-4 overflow-y-auto pr-1 lg:grid-cols-2">
+    <div class="grid gap-4 lg:grid-cols-2">
       <div class="grid content-start gap-3.5">
         <div class="grid gap-1.5">
           <span class="text-[12px] font-medium text-muted-foreground">从模板开始</span>
@@ -123,7 +123,7 @@
       <Button :disabled="busy || !createdId" @click="makeShare">生成分享链接</Button>
       <Button variant="primary" :disabled="busy" @click="submit">{{ busy ? '创建中…' : '创建自用插件' }}</Button>
     </template>
-  </Dialog>
+  </SideDrawer>
 </template>
 
 <script setup lang="ts">

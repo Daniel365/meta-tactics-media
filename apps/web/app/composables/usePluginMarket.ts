@@ -271,7 +271,7 @@ export const usePluginMarket = () => {
         detail,
         proof_ref: proofRef || undefined,
       });
-      notify(reasonType === 'copyright' ? '侵权投诉已提交，处理状态可在作者工作台查看' : '举报已提交，我们会核查');
+      notify(reasonType === 'copyright' ? '侵权投诉已提交，处理状态可在插件开发查看' : '举报已提交，我们会核查');
       return data;
     });
 
