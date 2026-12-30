@@ -6,7 +6,7 @@ import { GatewayProxyService, isCollectBackoffError } from '../collect/gateway-p
 import { toVideoItems, unavailableReasonOf } from '../collect/gateway-item';
 import {
   blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, parseManualPaste,
-  kindOfForm, numOrNull, parseJson, posOrNull, videoDownloadEligible,
+  kindOfForm, numOrNull, parseJson, posOrNull, sanitizeDetailReason, videoDownloadEligible,
   strOrNull, toAsset, toAssets, type ContentForm, type DetailStatus, type PlatformContent,
 } from '../content/platform-content';
 import { resolveMedia, type ResolvedMedia } from '../resources/resolvers';
@@ -373,7 +373,7 @@ export class SourcesService {
       completeness,
       detail_status: (strOrNull(r.detail_status) as DetailStatus | null)
         ?? classifyDetailLink(String(r.platform ?? ''), String(r.url ?? ''), r.aweme_id)?.status ?? null,
-      detail_reason: strOrNull(r.detail_reason)
+      detail_reason: sanitizeDetailReason(strOrNull(r.detail_reason))
         ?? classifyDetailLink(String(r.platform ?? ''), String(r.url ?? ''), r.aweme_id)?.reason ?? null,
       detail_next_retry_at: strOrNull(r.detail_next_retry_at),
       body_source: strOrNull(r.body_source),

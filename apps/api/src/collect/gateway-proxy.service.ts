@@ -230,9 +230,9 @@ export class GatewayProxyService {
       const backoff = res.status === 429 && detail?.collect_backoff === true;
       const throttled = !backoff && (res.status === 429 || code === 'RATE_LIMITED' || riskCode === 'COLLECT_RISK_THROTTLED');
       const message = backoff
-        ? '定时采集退避跳过：上次该平台/关键词全部通道返回 0 条或失败，退避期内不重复真打上游；手动采集不受退避限制。'
+        ? '定时采集本轮跳过：该平台/关键词刚采过，稍后再自动重试；手动采集不受限制。'
         : throttled
-          ? '采集被风控限流（429 RATE_LIMITED / COLLECT_RISK_THROTTLED）：采集频率过高，请稍后再试。采集免费，本次不扣费。'
+          ? '采集频率过高，请稍后再试。采集免费，本次不扣费。'
           : `gateway: ${errObj.message ?? data?.message ?? code ?? `HTTP ${res.status}`}`;
       const err: any = new Error(message);
       err.status = res.status;
@@ -421,7 +421,8 @@ export class GatewayProxyService {
     mode: 'sync' | 'async' | 'auto' = 'sync',
   ) {
     if (!this.configured) {
-      const err: any = new Error('网关未配置：请在后台配置中心填写 gateway.base_url 与 gateway.api_key');
+      this.logger.warn('文章解析未配置：后台配置中心缺 gateway.base_url / gateway.api_key');
+      const err: any = new Error('文章解析暂时不可用，请稍后再试');
       err.code = 'gateway_not_configured';
       throw err;
     }
@@ -449,7 +450,8 @@ export class GatewayProxyService {
   /** 文章解析 async 任务代理（P1）：查进度/取消/重试失败，密钥只在服务端 */
   private assertParseConfigured() {
     if (!this.configured) {
-      const err: any = new Error('网关未配置：请在后台配置中心填写 gateway.base_url 与 gateway.api_key');
+      this.logger.warn('文章解析未配置：后台配置中心缺 gateway.base_url / gateway.api_key');
+      const err: any = new Error('文章解析暂时不可用，请稍后再试');
       err.code = 'gateway_not_configured';
       throw err;
     }

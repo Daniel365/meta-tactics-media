@@ -57,7 +57,7 @@ export const FROM_GATEWAY: Record<string, Platform> = {
 export function toGatewayPlatform(p: Platform): string {
   const mapped = TO_GATEWAY[p];
   if (!mapped) {
-    throw new Error(`gateway 暂不支持平台：${p}（已支持：${Object.keys(TO_GATEWAY).join(', ')}）`);
+    throw new Error(`该平台暂不支持采集：${p}`);
   }
   return mapped;
 }

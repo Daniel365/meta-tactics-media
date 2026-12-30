@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, kindOfForm, parseManualPaste, toAssets, videoDownloadEligible } from './platform-content';
+import { blocksFromText, classifyDetailError, classifyDetailLink, completenessOf, deriveForm, detailDue, kindOfForm, parseManualPaste, sanitizeDetailReason, toAssets, videoDownloadEligible } from './platform-content';
+
+test('存量 detail_reason 净化：带上游名的旧文案不展示', () => {
+  assert.doesNotMatch(sanitizeDetailReason('genesis-gateway 评论接口暂不可用') ?? '', /genesis/i);
+  assert.equal(sanitizeDetailReason('原作可能已删除/失效，详情取不到，不再自动补采'), '原作可能已删除/失效，详情取不到，不再自动补采');
+  assert.equal(sanitizeDetailReason(''), null);
+});
 
 test('形态判定：平台+媒体事实，不靠页面猜', () => {
   assert.equal(deriveForm({ platform: 'xiaohongshu', image_count: 6 }), 'card_note');
@@ -112,7 +118,9 @@ test('P1 分因与 download 资格：无令牌 vs 上游不给直链，仅手动
   const blocked = classifyDetailError('小红书分享页被安全验证拦截（/404/sec_x）', 'xiaohongshu');
   assert.equal(blocked.status, 'upstream_blocked');
   assert.match(blocked.reason, /无分享令牌/);
-  assert.match(blocked.reason, /xsec_token/);
+  // 展示文案不暴露上游名/内部参数名
+  assert.doesNotMatch(blocked.reason, /xsec_token|上游|genesis|gateway/i);
+  assert.doesNotMatch(classifyDetailError('gateway: something broke').reason, /gateway|something/i);
   // 已判视频无直链 + force → 可调 download；自动永不调
   assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'short_video', force: true }), true);
   assert.equal(videoDownloadEligible({ platform: 'xiaohongshu', form: 'short_video', force: false }), false);

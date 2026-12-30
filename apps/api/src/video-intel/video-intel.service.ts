@@ -740,12 +740,13 @@ export class VideoIntelService implements OnModuleInit {
 
     let comments: any[] = [];
     let commentsSource = 'unavailable';
-    let commentsNote = '评论暂不可用';
+    // comments_note 不再下发展示文案：没取到评论前端走正常空态，
+    // 不暴露上游名/接口不可用；失败原因只进日志（见 catch 的 logger.warn）。
+    let commentsNote = '';
     let gatewayDetail: any = null;
 
     if (this.gateway.configured && aweme) {
-      // 评论样本：gateway /v1/collect/comments（douyin 通道由 G1 迁移后提供；
-      // 暂不可用时空列表 + 文案说明，不阻断预览）
+      // 评论样本：取不到时空列表走正常空态，不阻断预览、不下发接口文案
       try {
         const r = await this.gateway.comments('douyin', aweme);
         const list = Array.isArray(r?.comments) ? r.comments : [];
@@ -757,17 +758,10 @@ export class VideoIntelService implements OnModuleInit {
           likes: Number(c.likes ?? c.like_count ?? 0),
           created_at: c.created_at ?? c.create_time ?? null,
         })).filter((c: any) => c.content);
-        if (comments.length) {
-          // 沿用前端既有标签键（upstream = 来自上游；gateway 就是现在的上游）
-          commentsSource = 'upstream';
-          commentsNote = '评论样本由 genesis-gateway 提供';
-        } else {
-          commentsSource = 'upstream_empty';
-          commentsNote = 'genesis-gateway 未返回评论样本，已展示空列表';
-        }
+        // comments_source 只作机器状态保留，不再配展示文案
+        commentsSource = comments.length ? 'upstream' : 'upstream_empty';
       } catch (e) {
         commentsSource = 'unavailable';
-        commentsNote = 'genesis-gateway 评论接口暂不可用';
         this.logger.warn(`预览评论获取失败(${vid}): ${(e as Error).message}`);
       }
       // 作品详情（duration / 收藏 / 作者粉丝等）：可选端点 /v1/collect/detail（§4），

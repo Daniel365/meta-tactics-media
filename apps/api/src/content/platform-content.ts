@@ -124,15 +124,29 @@ export function classifyDetailError(message: string, platform?: string): { statu
     return {
       status: 'upstream_blocked',
       reason: platform === 'xiaohongshu'
-        ? '链接无分享令牌（xsec_token），上游要求登录/安全验证，详情暂取不到，已暂停自动补采；可打开原作复制带分享令牌的链接重新导入，或手动重新补采走付费详情'
-        : '上游要求登录/安全验证，详情暂取不到，已暂停自动补采；可打开原作查看，或稍后手动重新补采',
+        ? '链接无分享令牌，原站要求登录/安全验证，详情暂取不到，已暂停自动补采；可打开原作复制带分享令牌的链接重新导入，或手动重新补采'
+        : '原站要求登录/安全验证，详情暂取不到，已暂停自动补采；可打开原作查看，或稍后手动重新补采',
       retry_ms: 7 * 86400e3,
     };
   }
   if (/不存在|已删除|已失效|下架|not_found|item_list[^0-9]*空|没有返回作品数据/i.test(m)) {
     return { status: 'not_found', reason: '原作可能已删除/失效，详情取不到，不再自动补采', retry_ms: 0 };
   }
-  return { status: 'upstream_incomplete', reason: `详情补采未取全：${m.slice(0, 120)}`, retry_ms: 86400e3 };
+  // 兜底不把原始错误拼进展示文案（可能带上游名/接口细节），原文只进日志
+  return { status: 'upstream_incomplete', reason: '详情补采未取全，可稍后手动重新补采', retry_ms: 86400e3 };
+}
+
+/**
+ * 存量 detail_reason 展示前净化：旧行可能存了带上游名/原始错误的文案，
+ * 命中就换成中性说法，不把内部接口细节展示给用户。
+ */
+export function sanitizeDetailReason(reason?: string | null): string | null {
+  const r = String(reason ?? '').trim();
+  if (!r) return null;
+  if (/genesis|gateway|上游|xsec_token/i.test(r) || r.startsWith('详情补采未取全：')) {
+    return '详情暂取不到，可打开原作查看，或稍后手动重新补采';
+  }
+  return r;
 }
 
 /**

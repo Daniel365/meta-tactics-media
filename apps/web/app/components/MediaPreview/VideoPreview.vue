@@ -90,8 +90,8 @@
             <section v-if="detail.summary" class="mt-3 rounded-lg bg-white/5 p-3"><h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">摘要</h3><p class="whitespace-pre-wrap text-[12px] leading-relaxed text-white/80">{{ detail.summary }}</p></section>
             <section v-if="detail.breakdown" class="mt-2 rounded-lg bg-white/5 p-3"><h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">拆解</h3><p class="whitespace-pre-wrap text-[12px] leading-relaxed text-white/80">{{ detail.breakdown }}</p></section>
             <section class="mt-4">
-              <div class="flex items-center justify-between"><h3 class="text-[12px] font-semibold">热评 <span class="font-normal text-white/40">({{ detail.comments?.length || 0 }})</span></h3><span class="text-[10px] text-white/40">{{ commentSourceLabel }}</span></div>
-              <p v-if="commentNote" class="mt-1 text-[11px] text-white/45">{{ commentNote }}</p>
+              <h3 class="text-[12px] font-semibold">热评 <span class="font-normal text-white/40">({{ detail.comments?.length || 0 }})</span></h3>
+              <p v-if="!detail.comments?.length" class="mt-1 text-[11px] text-white/45">暂无热评</p>
               <ul v-if="detail.comments?.length" class="mt-2 grid gap-2.5" data-preview-comments>
                 <li v-for="c in detail.comments" :key="c.id" class="flex gap-2 text-[12px]">
                   <img v-if="c.avatar_url" :src="c.avatar_url" alt="" class="h-6 w-6 shrink-0 rounded-full object-cover" referrerpolicy="no-referrer" />
@@ -196,8 +196,7 @@ const publishedLabel = computed(() => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
 });
 const sourceLabelOf = (v?: string) => platformLabel(normalizePlatform(v ?? 'other')) || '其他来源';
-const commentSourceLabel = computed(() => ({ upstream: '来自上游', apify: '来自热评抓取', upstream_empty: '上游暂无评论', unavailable: '评论暂不可用' }[detail.value?.comments_source] ?? '评论'));
-const commentNote = computed(() => detail.value?.comments_source === 'unavailable' || detail.value?.comments_source === 'upstream_empty' ? (detail.value?.comments_note ?? '评论区暂不可用') : '');
+// 热评区不展示来源/接口状态：没取到就是正常空态「暂无热评」，不暴露上游名与接口文案。
 
 const close = () => emit('update:open', false);
 // 上游直链过期时会回「后台刷新中，请数秒后重试」(502)，刷新需要几秒。
@@ -263,7 +262,7 @@ const loadDetail = async () => {
     if (seq !== loadSeq) return;
     detailError.value = e?.message ?? '详情加载失败';
     if (canResolveSource(item)) {
-      detail.value = { ...detail.value, comments_source: 'unavailable', comments_note: '该选题未关联原视频情报，可点「打开原视频」查看' };
+      detail.value = { ...detail.value, comments_source: 'unavailable', comments_note: '' };
     }
   } finally {
     if (seq === loadSeq) loading.value = false;
