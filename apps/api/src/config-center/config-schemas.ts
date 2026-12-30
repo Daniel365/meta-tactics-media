@@ -147,6 +147,7 @@ export const CONFIG_SCHEMAS: ConfigSchemaItem[] = [
   // ---- meta-tactics-gateway 网关（模型/音色/数字人资产目录同步） ----
   { key: 'gateway.base_url', component: 'gateway', label: '网关地址', desc: 'meta-tactics-gateway API 根地址（如 http://127.0.0.1:3101/api，与 gateway-proxy 的 GATEWAY_URL 同口径），同步拼接 /v1/models、/v1/voices、/v1/digital-humans、/v1/cost/internal；不写死在代码里', type: 'string', defaultValue: '', env: 'GATEWAY_URL' },
   { key: 'gateway.api_key', component: 'gateway', label: '网关密钥', desc: 'meta-tactics-gateway 鉴权密钥，请求以 X-API-KEY（现有 gateway-proxy 方式）+ Authorization: Bearer 携带；加密落库、后台只回掩码', type: 'string', defaultValue: '', secret: true, env: 'GATEWAY_KEY' },
+  { key: 'knowledge.embedding_model', component: 'gateway', label: '知识索引向量模型', desc: '个人知识索引向量走网关供给通道（gateway.base_url + /v1/embeddings）的模型 id；留空 = 关键词模式诚实降级，不假装语义检索', type: 'string', defaultValue: '' },
   { key: 'gateway.sync_enabled', component: 'gateway', label: '资产定时同步', desc: '开启后按 gateway.sync_interval_minutes 定时增量同步网关目录（ETag 304 不更新）；默认关闭、仅后台手动同步', type: 'boolean', defaultValue: false },
   { key: 'gateway.sync_interval_minutes', component: 'gateway', label: '资产同步间隔（分钟）', desc: '定时同步开启时的间隔（分钟），默认 5；0 = 不自动同步', type: 'number', defaultValue: 5 },
 
