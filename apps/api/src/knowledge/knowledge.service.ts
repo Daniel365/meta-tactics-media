@@ -1049,13 +1049,27 @@ export class KnowledgeService implements OnModuleInit {
     let input: WriteRuleInput;
     try { input = this.validateWriteTarget(ownerId, normalizeWriteRule(body)); }
     catch (e) { throw this.toHttp(e); }
+    const targetJson = JSON.stringify(input.target);
+    // 幂等去重：同参数规则（含推荐规则）已存在时返回已有，不重复生成
+    const existing: any = this.db.get(
+      `SELECT * FROM knowledge_write_rules WHERE owner_id=? AND provider=? AND data_type=?
+       AND target_json=? AND trigger_type=? AND name_template=? AND conflict_strategy=?
+       ORDER BY is_recommended DESC, created_at LIMIT 1`,
+      ownerId, input.provider, input.data_type, targetJson, input.trigger_type,
+      input.name_template, input.conflict_strategy);
+    if (existing) {
+      return { ...this.writeRuleView(ownerId, existing), deduplicated: true };
+    }
+    const providerLabel = { obsidian: 'Obsidian', feishu: '飞书', ima: 'ima' }[input.provider as KnowledgeProvider];
+    const label = String(body?.label ?? '').trim().slice(0, 120)
+      || `${WRITE_DATA_LABELS[input.data_type as WriteDataType] ?? input.data_type} → ${providerLabel}`;
     const id = uid();
     this.db.run(
       `INSERT INTO knowledge_write_rules
        (id,owner_id,label,data_type,provider,target_json,trigger_type,name_template,conflict_strategy,enabled,is_recommended,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)`,
-      id, ownerId, String(body?.label ?? '').slice(0, 120), input.data_type, input.provider,
-      JSON.stringify(input.target), input.trigger_type, input.name_template,
+      id, ownerId, label, input.data_type, input.provider,
+      targetJson, input.trigger_type, input.name_template,
       input.conflict_strategy, input.enabled ? 1 : 0, now(), now());
     this.audit(ownerId, input.provider, 'write_rule_create', 'ok', {
       rule_id: id, data_type: input.data_type, enabled: input.enabled,

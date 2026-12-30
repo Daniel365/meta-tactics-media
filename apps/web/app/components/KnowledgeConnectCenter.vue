@@ -1231,8 +1231,10 @@ const createWriteRule = async () => {
   creatingRule.value = true;
   writeRuleError.value = '';
   try {
-    await knowledge.createWriteRule(newRuleBody());
-    notify('回写规则已保存（默认关闭，打开开关并确认回写授权后可试写）');
+    const created = await knowledge.createWriteRule(newRuleBody());
+    notify(created?.deduplicated
+      ? '同参数规则已存在，没有重复添加（在上方列表打开开关即可）'
+      : '回写规则已保存（默认关闭，打开开关并确认回写授权后可试写）'); 
     await loadWriteRules();
   } catch (e: any) {
     writeRuleError.value = `保存规则失败：${e?.message ?? '请稍后重试'}`;
