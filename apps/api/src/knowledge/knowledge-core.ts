@@ -238,6 +238,9 @@ export interface ObsidianExportMeta {
   saved_from: string;
   metadream_id: string;
   tags?: string[];
+  data_type?: string;
+  written_at?: string;
+  write_rule_id?: string;
 }
 export function buildFrontmatter(meta: ObsidianExportMeta): string {
   const tags = (meta.tags ?? []).map(String).filter(Boolean);
@@ -252,6 +255,9 @@ export function buildFrontmatter(meta: ObsidianExportMeta): string {
     `saved_from: ${yamlStr(meta.saved_from)}`,
     `metadream_id: ${yamlStr(meta.metadream_id)}`,
     tags.length ? `tags: [${tags.map(yamlStr).join(', ')}]` : 'tags: []',
+    ...(meta.data_type ? [`data_type: ${yamlStr(meta.data_type)}`] : []),
+    ...(meta.written_at ? [`written_at: ${yamlStr(meta.written_at)}`] : []),
+    ...(meta.write_rule_id ? [`write_rule_id: ${yamlStr(meta.write_rule_id)}`] : []),
     '---',
     '',
   ].join('\n');
@@ -380,6 +386,8 @@ export async function obsidianExport(opts: {
   content_markdown: string;
   previous_hash?: string | null;
   fetch_image?: (url: string) => Promise<Buffer | null>;
+  file_name?: string;
+  conflict_strategy?: 'copy' | 'skip' | 'overwrite';
 }): Promise<ObsidianExportResult> {
   const vault = validateVaultPath(opts.vault_path);
   const exportDir = resolveInsideVault(vault, opts.export_folder || '元弈梦媒', '导出文件夹');
@@ -450,6 +458,25 @@ export async function obsidianExport(opts: {
     const handModified = opts.previous_hash
       ? currentHash !== opts.previous_hash
       : true; // 无回执 hash 又内容不同：保守按冲突处理，不静默覆盖
+    if (handModified && opts.conflict_strategy === 'skip') {
+      return {
+        path: existing, external_id: path.relative(vault, existing).split(path.sep).join('/'),
+        conflict: true, updated: false, content_hash: contentHash,
+        attachments_saved: attachmentsSaved, attachments_failed: attachmentsFailed,
+        message: 'skipped_conflict：原文件已被手动修改，按规则跳过，保留用户版',
+      };
+    }
+    if (handModified && opts.conflict_strategy === 'overwrite') {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      fs.writeFileSync(path.join(exportDir, `${sanitizeFileName(opts.meta.title)}-覆盖前备份-${stamp}.md`), current, 'utf8');
+      fs.writeFileSync(existing, compose(handwritten), 'utf8');
+      return {
+        path: existing, external_id: path.relative(vault, existing).split(path.sep).join('/'),
+        conflict: true, updated: true, content_hash: contentHash,
+        attachments_saved: attachmentsSaved, attachments_failed: attachmentsFailed,
+        message: '按规则覆盖（覆盖前已备份旧版），手写段已保留',
+      };
+    }
     if (handModified) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       const conflictPath = path.join(
@@ -472,7 +499,7 @@ export async function obsidianExport(opts: {
   }
 
   // 新文件：同名文件已存在但不是我们导出的（无 metadream_id）→ 不覆盖，另存冲突副本
-  let target = path.join(exportDir, `${sanitizeFileName(opts.meta.title)}.md`);
+  let target = path.join(exportDir, `${sanitizeFileName(opts.file_name || opts.meta.title)}.md`);
   let conflict = false;
   if (fs.existsSync(target)) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -863,4 +890,45 @@ export function parseImaWikiItems(data: any, limit: number): KnowledgeSearchItem
     if (items.length >= limit) break;
   }
   return items;
+}
+
+/* ------------------------------------------------------------------ */
+/* P1 索引枚举：只枚举勾选范围内的笔记元数据+正文（正文仅供上层算   */
+/* 哈希/词项/向量，索引不存原文）。无勾选返回空，绝不全库扫描。     */
+/* ------------------------------------------------------------------ */
+export interface ObsidianIndexNote {
+  external_id: string; title: string; content_markdown: string;
+  source_url: string | null; updated_at: string | null;
+}
+export function obsidianListNotes(
+  config: { vault_path: string; read_folders: string[] },
+  cap = 2000,
+): ObsidianIndexNote[] {
+  const folders = (config.read_folders ?? []).filter(Boolean);
+  if (!folders.length) return [];
+  const vault = validateVaultPath(config.vault_path);
+  const dirs = validateReadFolders(vault, folders);
+  const out: ObsidianIndexNote[] = [];
+  const seen = new Set<string>();
+  for (const dir of dirs) {
+    for (const file of walkMarkdown(dir, cap)) {
+      const rel = path.relative(vault, file).split(path.sep).join('/');
+      if (seen.has(rel)) continue;
+      seen.add(rel);
+      let text = '';
+      try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+      const { data, body } = parseFrontmatter(text);
+      let updated: string | null = null;
+      try { updated = fs.statSync(file).mtime.toISOString(); } catch { /* 忽略 */ }
+      out.push({
+        external_id: rel,
+        title: String(data.title || path.basename(file, '.md')),
+        content_markdown: body.trim(),
+        source_url: data.source_url ? String(data.source_url) : null,
+        updated_at: updated,
+      });
+      if (out.length >= cap) return out;
+    }
+  }
+  return out;
 }

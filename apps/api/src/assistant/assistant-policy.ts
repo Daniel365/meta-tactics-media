@@ -52,7 +52,7 @@ export const ASSISTANT_TOOLS: AssistantToolDef[] = [
   { name: 'user.repurpose', surface: 'user', title: '一稿多吃（生成多平台产物）', risk: 'medium', confirmRequired: true, quoteKind: 'deep_article', requiredArgs: [] },
   { name: 'user.review', surface: 'user', title: '复盘只读（指标/账号/日历）', risk: 'read', confirmRequired: false, requiredArgs: [] },
   // 知识库对接 P0：查 ima/Obsidian/飞书（只读）、导入进选题池、导出回存（写操作确认）
-  { name: 'knowledge_search', surface: 'user', title: '查我的知识库（ima/Obsidian/飞书）', risk: 'read', confirmRequired: false, requiredArgs: ['provider', 'query'], input_schema: { provider: 'obsidian|feishu|ima', query: 'string', limit: 'number?' }, output_schema: { items: 'array' } },
+  { name: 'knowledge_search', surface: 'user', title: '查我的知识库（ima/Obsidian/飞书）', risk: 'read', confirmRequired: false, requiredArgs: ['query'], input_schema: { provider: 'obsidian|feishu|ima（可空=查全部个人索引）', query: 'string', limit: 'number?' }, output_schema: { items: 'array' } },
   { name: 'knowledge_import', surface: 'user', title: '把知识条目导入选题池/素材库', risk: 'low', confirmRequired: true, requiredArgs: ['provider'], input_schema: { provider: 'obsidian|feishu|ima', external_id: 'string?', save_to_library: 'boolean?' }, output_schema: { source_id: 'string', saved: 'boolean' } },
   { name: 'knowledge_export', surface: 'user', title: '存到 Obsidian/发到飞书/存 ima', risk: 'low', confirmRequired: true, requiredArgs: ['provider', 'title'], input_schema: { provider: 'obsidian|feishu|ima', title: 'string', content_markdown: 'string?', source_id: 'string?' }, output_schema: { external_id: 'string', url: 'string?', path: 'string?' } },
   // P1 真发布：高风险，默认必停确认卡；仅本 run 发布预授权全匹配才免二次确认（见 publishPreauthDecision）

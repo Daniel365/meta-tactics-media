@@ -320,6 +320,273 @@
         </Panel>
       </div>
 
+      <!-- P1 个人索引 -->
+      <Panel
+        class="bg-card/80 backdrop-blur"
+        title="个人知识索引"
+        description="只索引你授权范围内的条目；索引只存向量与元数据，原文回源取。断开连接即删该方索引并明示条数。"
+      >
+        <div class="grid gap-3.5">
+          <div class="grid gap-2 sm:grid-cols-3">
+            <div
+              v-for="provider in KNOWLEDGE_PROVIDERS"
+              :key="`index-${provider}`"
+              class="grid content-start gap-1 rounded-lg border border-border bg-background/40 px-3 py-2.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <strong class="text-[13px] font-medium">{{ KNOWLEDGE_META[provider].name }} 索引</strong>
+                <Badge tone="outline">{{ server[provider].index?.entry_count ?? 0 }} 条</Badge>
+              </div>
+              <p class="text-[11.5px] leading-relaxed text-muted-foreground">
+                {{ server[provider].index?.mode_label ?? '关键词模式（向量上游未配置，不假装语义检索）' }}
+              </p>
+              <p v-if="server[provider].index?.last_indexed_at" class="text-[11px] text-muted-foreground">
+                上次更新 {{ formatTime(server[provider].index!.last_indexed_at!) }}
+              </p>
+              <p v-if="server[provider].index?.degraded_reason" class="text-[11px] leading-relaxed text-muted-foreground">
+                {{ server[provider].index!.degraded_reason }}
+              </p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="primary" :disabled="rebuildingIndex" @click="doRebuildIndex">
+              <Loader2 v-if="rebuildingIndex" class="size-3.5 animate-spin" />
+              {{ rebuildingIndex ? '建索引中…' : '更新索引' }}
+            </Button>
+            <span class="text-[11.5px] leading-relaxed text-muted-foreground">增量更新：内容没变的跳过，范围外旧条目删除并报数。0 积分。</span>
+          </div>
+          <ul v-if="rebuildResults.length" class="grid gap-1.5">
+            <li
+              v-for="r in rebuildResults"
+              :key="r.provider"
+              class="rounded-lg border border-border bg-secondary/50 px-3 py-2 text-[12px] leading-relaxed text-muted-foreground"
+            >
+              <strong class="text-foreground">{{ KNOWLEDGE_META[r.provider as KnowledgeProvider].name }}</strong>
+              <template v-if="r.skipped">：已跳过，{{ r.reason }}</template>
+              <template v-else-if="r.error">：失败，{{ r.error }}</template>
+              <template v-else>：新增 {{ r.added }}、更新 {{ r.updated }}、未变 {{ r.unchanged }}、删除 {{ r.removed }}、失败 {{ r.failed }}，现有 {{ r.entry_count }} 条（{{ r.mode_label }}）</template>
+            </li>
+          </ul>
+          <p v-if="indexError" class="text-[12.5px] leading-relaxed text-destructive">{{ indexError }}</p>
+
+          <div class="grid gap-2 border-t border-border/70 pt-3.5">
+            <p class="text-[12px] font-medium text-muted-foreground">查我的知识（带出处）</p>
+            <div class="flex gap-1.5">
+              <SearchBox
+                v-model="indexQuery"
+                size="sm"
+                class="min-w-0 flex-1"
+                placeholder="搜你授权范围内的资料…"
+                aria-label="搜索个人知识索引"
+                @submit="doSearchIndex"
+              />
+              <Button size="sm" :disabled="searchingIndex || !indexQuery.trim()" @click="doSearchIndex">
+                <Loader2 v-if="searchingIndex" class="size-3.5 animate-spin" />
+                {{ searchingIndex ? '检索中…' : '检索' }}
+              </Button>
+              <Button size="sm" :disabled="draftingCited || !indexQuery.trim()" @click="doCitedDraft">
+                <Loader2 v-if="draftingCited" class="size-3.5 animate-spin" />
+                {{ draftingCited ? '组装中…' : '引用写稿' }}
+              </Button>
+            </div>
+            <p v-if="indexModeLabel" class="text-[11.5px] text-muted-foreground">{{ indexModeLabel }} · 引用组装 0 积分，AI 润色另计</p>
+            <p
+              v-if="searchedIndex && !indexHits.length"
+              class="rounded-lg border border-dashed border-border px-3 py-3 text-center text-[12px] leading-relaxed text-muted-foreground"
+            >索引里没有命中。先点「更新索引」，或确认资料在已授权范围内。</p>
+            <ul v-else-if="indexHits.length" class="grid gap-1.5">
+              <li
+                v-for="hit in indexHits"
+                :key="`${hit.provider}:${hit.external_id}`"
+                class="grid gap-1.5 rounded-lg border border-border bg-background/40 px-3 py-2.5"
+              >
+                <div class="flex items-start gap-2">
+                  <strong class="min-w-0 flex-1 break-words text-[13px] font-medium leading-snug">{{ hit.title || '未命名' }}</strong>
+                  <a
+                    v-if="hit.source_url"
+                    :href="hit.source_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] text-primary underline-offset-4 hover:underline"
+                  >原文<ExternalLink class="size-3" /></a>
+                </div>
+                <p v-if="hit.excerpt" class="line-clamp-3 break-words text-[12px] leading-relaxed text-muted-foreground">{{ hit.excerpt }}</p>
+                <p v-else class="text-[12px] text-muted-foreground">原文片段回源失败（条目可能已移动或连接已断开），出处信息保留。</p>
+                <p class="text-[11px] text-muted-foreground">
+                  来源 {{ KNOWLEDGE_META[hit.provider].name }} · {{ hit.external_id }} · 第 {{ hit.paragraph_index + 1 }} 段 · 置信度 {{ hit.confidence }}
+                </p>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    :disabled="repurposingKey === `${hit.provider}:${hit.external_id}`"
+                    @click="doRepurposeFromIndex(hit)"
+                  >
+                    <Loader2 v-if="repurposingKey === `${hit.provider}:${hit.external_id}`" class="size-3.5 animate-spin" />
+                    旧笔记一稿多吃
+                  </Button>
+                </div>
+              </li>
+            </ul>
+            <div
+              v-if="citedDraft"
+              class="grid gap-1.5 rounded-lg border border-success/30 bg-success/10 px-3 py-2.5 text-[12.5px] leading-relaxed"
+            >
+              <strong>引用稿已组装：{{ citedDraft.title }}（{{ citedDraft.citation_count }} 条引用，{{ citedDraft.credits }} 积分）</strong>
+              <p class="text-muted-foreground">{{ citedDraft.credits_note }}</p>
+              <ul class="grid gap-1">
+                <li v-for="(c, i) in citedDraft.citations" :key="i" class="text-[12px] text-muted-foreground">
+                  [{{ i + 1 }}] 《{{ c.title }}》{{ KNOWLEDGE_META[c.provider as KnowledgeProvider].name }} · 第 {{ c.paragraph_index + 1 }} 段 · 置信度 {{ c.confidence }}
+                </li>
+              </ul>
+              <button type="button" class="w-fit text-[12px] font-medium text-primary underline-offset-4 hover:underline" @click="navigateTo(citedDraft.href)">
+                打开引用稿继续加工 →
+              </button>
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <!-- 回写规则 P0 -->
+      <Panel
+        class="bg-card/80 backdrop-blur"
+        title="回写规则"
+        description="把成品按规则送回你的知识库。双重门：连接回写授权 × 规则启停，任一没开都不写并明示卡在哪一级。自动触发是后续期，本期手动试写。"
+      >
+        <div class="grid gap-3.5">
+          <ul v-if="writeRules.length" class="grid gap-1.5">
+            <li
+              v-for="rule in writeRules"
+              :key="rule.id"
+              :class="cn(
+                'grid gap-1.5 rounded-lg border px-3 py-2.5',
+                rule.gate_ready ? 'border-border bg-background/40' : 'border-border/60 bg-secondary/30 opacity-80',
+              )"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="min-w-0 flex-1 break-words text-[13px] font-medium">
+                  {{ rule.label || `${rule.data_type_label} → ${KNOWLEDGE_META[rule.provider as KnowledgeProvider].name}` }}
+                </strong>
+                <Badge v-if="rule.is_recommended" tone="outline">推荐</Badge>
+                <Badge tone="outline">{{ rule.trigger_type === 'manual' ? '手动' : rule.trigger_type }}</Badge>
+                <Switch
+                  size="sm"
+                  :model-value="rule.enabled"
+                  :label="`启用回写规则 ${rule.label || rule.data_type_label}`"
+                  @update:model-value="(v: boolean) => toggleWriteRule(rule, v)"
+                />
+              </div>
+              <p class="text-[11.5px] leading-relaxed text-muted-foreground">
+                {{ rule.data_type_label }} → {{ KNOWLEDGE_META[rule.provider as KnowledgeProvider].name }}
+                <template v-if="rule.target?.folder"> · {{ rule.target.folder }}/</template>
+                · 命名 {{ rule.name_template }} · 冲突{{ rule.conflict_strategy === 'copy' ? '另存副本' : rule.conflict_strategy === 'skip' ? '跳过' : '覆盖(先备份)' }}
+              </p>
+              <p v-if="!rule.gate_ready" class="text-[11.5px] leading-relaxed text-amber-700 dark:text-amber-400">
+                未生效：{{ rule.blocked_reason }}
+              </p>
+              <p v-if="rule.last_result" class="text-[11.5px] leading-relaxed text-muted-foreground">
+                上次写入：{{ rule.last_result.status === 'ok' ? '成功' : '失败' }} · {{ rule.last_result.message }}
+                <template v-if="rule.last_result.path"> · {{ rule.last_result.path }}</template>
+              </p>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <Button size="sm" :disabled="previewingRule === rule.id" @click="previewExistingRule(rule)">
+                  <Loader2 v-if="previewingRule === rule.id" class="size-3.5 animate-spin" />预览样例
+                </Button>
+                <Button
+                  size="sm"
+                  :variant="rule.gate_ready ? 'primary' : 'default'"
+                  :disabled="!rule.gate_ready || trialingRule === rule.id"
+                  @click="doTrialWrite(rule)"
+                >
+                  <Loader2 v-if="trialingRule === rule.id" class="size-3.5 animate-spin" />
+                  {{ trialingRule === rule.id ? '试写中…' : '试写一条' }}
+                </Button>
+                <button
+                  v-if="!rule.is_recommended"
+                  type="button"
+                  class="ml-auto text-[11.5px] text-destructive underline-offset-4 hover:underline"
+                  @click="removeWriteRule(rule)"
+                >删除规则</button>
+              </div>
+            </li>
+          </ul>
+          <p v-else class="text-[12px] text-muted-foreground">正在读取回写规则…</p>
+
+          <div v-if="writePreview" class="grid gap-1.5 rounded-lg border border-primary/25 bg-primary/[0.04] px-3 py-2.5 text-[12.5px] leading-relaxed">
+            <strong>预览：将写入 {{ writePreview.target_path }}</strong>
+            <p v-if="writePreview.sample_missing" class="text-muted-foreground">还没有真实数据，下面是样例结构；有真实数据后自动换成最近一条。</p>
+            <p class="break-all text-[11.5px] text-muted-foreground">
+              frontmatter：{{ Object.entries(writePreview.frontmatter).map(([k, v]) => `${k}=${Array.isArray(v) ? '[]' : v}`).join(' · ') }}
+            </p>
+            <p class="line-clamp-4 break-words text-muted-foreground">{{ writePreview.excerpt }}</p>
+            <p v-if="!writePreview.gate_ready" class="text-amber-700 dark:text-amber-400">当前未生效：{{ writePreview.blocked_reason }}</p>
+          </div>
+          <p v-if="writeRuleError" class="text-[12.5px] leading-relaxed text-destructive">{{ writeRuleError }}</p>
+          <p v-if="trialResult" class="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-[12.5px] leading-relaxed text-success">
+            {{ trialResult.message }}<template v-if="trialResult.path">：{{ trialResult.path }}</template>
+            <a v-if="trialResult.url" :href="trialResult.url" target="_blank" rel="noopener noreferrer" class="ml-1 underline">打开</a>
+          </p>
+
+          <!-- 新增四步 -->
+          <div class="grid gap-2.5 border-t border-border/70 pt-3.5">
+            <p class="text-[12px] font-medium text-muted-foreground">新增规则（四步：选数据 → 选目标落点 → 触发与模板 → 预览）</p>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <label class="grid gap-1">
+                <span class="text-[12px] text-muted-foreground">① 数据类型</span>
+                <select v-model="newRule.data_type" class="h-8 rounded-md border border-border bg-background px-2 text-[12.5px]">
+                  <option v-for="d in WRITE_DATA_OPTIONS" :key="d.value" :value="d.value">{{ d.label }}</option>
+                </select>
+              </label>
+              <label class="grid gap-1">
+                <span class="text-[12px] text-muted-foreground">② 目标连接器</span>
+                <select v-model="newRule.provider" class="h-8 rounded-md border border-border bg-background px-2 text-[12.5px]">
+                  <option v-for="p in KNOWLEDGE_PROVIDERS" :key="p" :value="p">
+                    {{ KNOWLEDGE_META[p].name }}{{ server[p].status === 'ready' && server[p].permissions.write ? '' : '（未就绪/未授权回写）' }}
+                  </option>
+                </select>
+              </label>
+              <label v-if="newRule.provider === 'obsidian'" class="grid gap-1">
+                <span class="text-[12px] text-muted-foreground">落点文件夹（导出专用文件夹内）</span>
+                <Input v-model="newRule.folder" size="sm" placeholder="元弈梦媒/成稿" autocomplete="off" />
+              </label>
+              <label class="grid gap-1">
+                <span class="text-[12px] text-muted-foreground">③ 命名模板</span>
+                <Input v-model="newRule.name_template" size="sm" placeholder="{{date}}_{{title}}" autocomplete="off" />
+              </label>
+              <label class="grid gap-1">
+                <span class="text-[12px] text-muted-foreground">冲突策略</span>
+                <select v-model="newRule.conflict_strategy" class="h-8 rounded-md border border-border bg-background px-2 text-[12.5px]">
+                  <option value="copy">另存副本（默认，不动原文）</option>
+                  <option value="skip">跳过（保留用户版）</option>
+                  <option value="overwrite">覆盖（先备份旧版）</option>
+                </select>
+              </label>
+              <p class="self-end text-[11.5px] leading-relaxed text-muted-foreground">触发：手动（自动触发后续期）。保存后可试写一条验证形态。</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <Button size="sm" :disabled="previewingRule === 'new'" @click="previewNewRule">
+                <Loader2 v-if="previewingRule === 'new'" class="size-3.5 animate-spin" />④ 预览真实样例
+              </Button>
+              <Button size="sm" variant="primary" :disabled="creatingRule" @click="createWriteRule">
+                <Loader2 v-if="creatingRule" class="size-3.5 animate-spin" />
+                {{ creatingRule ? '保存中…' : '保存规则（默认关闭）' }}
+              </Button>
+            </div>
+          </div>
+
+          <div v-if="writeRecords.length" class="grid gap-1.5 border-t border-border/70 pt-3.5">
+            <p class="text-[12px] font-medium text-muted-foreground">写入记录</p>
+            <ul class="grid gap-1">
+              <li v-for="rec in writeRecords.slice(0, 8)" :key="rec.id" class="break-all text-[11.5px] leading-relaxed text-muted-foreground">
+                {{ formatTime(rec.created_at) }} · {{ rec.provider }} · {{ rec.data_type }} ·
+                {{ rec.status === 'ok' ? '成功' : '失败' }}<template v-if="rec.path"> · {{ rec.path }}</template>
+                <template v-if="rec.detail?.message"> · {{ rec.detail.message }}</template>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </Panel>
+
       <!-- 测试导出 -->
       <Panel
         class="bg-card/80 backdrop-blur"
@@ -440,6 +707,7 @@ import {
   defaultConnector,
   type KnowledgeConnector,
   type KnowledgeExportReceipt,
+  type KnowledgeIndexHit,
   type KnowledgePermissions,
   type KnowledgeProvider,
   type KnowledgeSearchItem,
@@ -796,7 +1064,7 @@ const confirmDisconnect = async () => {
   disconnecting.value = provider;
   try {
     const result = await knowledge.disconnect(provider);
-    const counts = ['deleted_index_count', 'deleted_count', 'index_deleted', 'removed_count']
+    const counts = ['deleted_index_entries', 'deleted_index_count', 'deleted_count', 'index_deleted', 'removed_count']
       .filter((key) => typeof result?.[key] === 'number')
       .map((key) => `${result[key]} 条索引`);
     disconnectResult[provider] =
@@ -814,5 +1082,183 @@ const confirmDisconnect = async () => {
   }
 };
 
-onMounted(loadConnectors);
+/* ---------- P1 个人索引 ---------- */
+const rebuildingIndex = ref(false);
+const rebuildResults = ref<any[]>([]);
+const indexError = ref('');
+const indexQuery = ref('');
+const indexHits = ref<KnowledgeIndexHit[]>([]);
+const searchedIndex = ref(false);
+const searchingIndex = ref(false);
+const indexModeLabel = ref('');
+const draftingCited = ref(false);
+const citedDraft = ref<any>(null);
+const repurposingKey = ref('');
+
+const doRebuildIndex = async () => {
+  if (rebuildingIndex.value) return;
+  rebuildingIndex.value = true;
+  indexError.value = '';
+  try {
+    const out = await knowledge.rebuildIndex();
+    rebuildResults.value = Array.isArray(out?.results) ? out.results : [];
+    notify(`索引已更新：共 ${out?.total_entries ?? 0} 条`);
+    await loadConnectors();
+  } catch (e: any) {
+    indexError.value = `建索引失败：${e?.message ?? '请稍后重试'}`;
+  } finally {
+    rebuildingIndex.value = false;
+  }
+};
+
+const doSearchIndex = async () => {
+  const query = indexQuery.value.trim();
+  if (!query || searchingIndex.value) return;
+  searchingIndex.value = true;
+  indexError.value = '';
+  try {
+    const out = await knowledge.searchIndex(query);
+    indexHits.value = Array.isArray(out?.items) ? out.items : [];
+    indexModeLabel.value = out?.mode_label ?? '';
+    searchedIndex.value = true;
+  } catch (e: any) {
+    indexHits.value = [];
+    searchedIndex.value = false;
+    indexError.value = `检索失败：${e?.message ?? '请稍后重试'}`;
+  } finally {
+    searchingIndex.value = false;
+  }
+};
+
+const doCitedDraft = async () => {
+  const topic = indexQuery.value.trim();
+  if (!topic || draftingCited.value) return;
+  draftingCited.value = true;
+  indexError.value = '';
+  try {
+    const workspace = await ensureWorkspace();
+    if (!workspace?.id) throw new Error('还没有可用的工作台，请刷新后重试');
+    citedDraft.value = await knowledge.citedDraft({ workspace_id: workspace.id, topic });
+    notify(`引用稿已组装（${citedDraft.value?.citation_count ?? 0} 条引用，0 积分）`);
+  } catch (e: any) {
+    indexError.value = `引用写稿失败：${e?.message ?? '请稍后重试'}`;
+  } finally {
+    draftingCited.value = false;
+  }
+};
+
+const doRepurposeFromIndex = async (hit: KnowledgeIndexHit) => {
+  const key = `${hit.provider}:${hit.external_id}`;
+  if (repurposingKey.value) return;
+  repurposingKey.value = key;
+  try {
+    const workspace = await ensureWorkspace();
+    if (!workspace?.id) throw new Error('还没有可用的工作台，请刷新后重试');
+    const out = await knowledge.repurposeFromIndex({
+      provider: hit.provider, external_id: hit.external_id, workspace_id: workspace.id,
+    });
+    notify('已导入为母稿，去一稿多吃');
+    await navigateTo(out?.href ?? '/repurpose');
+  } catch (e: any) {
+    notify(`一稿多吃入口失败：${e?.message ?? '请稍后重试'}`);
+  } finally {
+    repurposingKey.value = '';
+  }
+};
+
+/* ---------- 回写规则 P0 ---------- */
+const WRITE_DATA_OPTIONS = [
+  { value: 'finished_draft', label: '成稿' },
+  { value: 'repurpose_output', label: '一稿多吃各平台版' },
+  { value: 'curated_material', label: '素材库精选' },
+  { value: 'review_report', label: '复盘沉淀' },
+  { value: 'profile_doc', label: '画像正本' },
+  { value: 'topic_brief', label: '选题简报' },
+];
+const writeRules = ref<any[]>([]);
+const writeRecords = ref<any[]>([]);
+const writePreview = ref<any>(null);
+const writeRuleError = ref('');
+const trialResult = ref<any>(null);
+const previewingRule = ref('');
+const trialingRule = ref('');
+const creatingRule = ref(false);
+const newRule = reactive({
+  data_type: 'finished_draft', provider: 'obsidian' as KnowledgeProvider,
+  folder: '元弈梦媒/成稿', name_template: '{{date}}_{{title}}', conflict_strategy: 'copy',
+});
+const loadWriteRules = async () => {
+  try {
+    const out = await knowledge.listWriteRules();
+    writeRules.value = Array.isArray(out?.rules) ? out.rules : [];
+    const rec = await knowledge.listWriteRecords();
+    writeRecords.value = Array.isArray(rec?.records) ? rec.records : [];
+  } catch (e: any) {
+    writeRuleError.value = `回写规则读取失败：${e?.message ?? '请稍后重试'}`;
+  }
+};
+const toggleWriteRule = async (rule: any, enabled: boolean) => {
+  try {
+    await knowledge.updateWriteRule(rule.id, { enabled });
+    await loadWriteRules();
+  } catch (e: any) {
+    notify(`规则启停失败：${e?.message ?? '请稍后重试'}`);
+    await loadWriteRules();
+  }
+};
+const previewExistingRule = async (rule: any) => {
+  previewingRule.value = rule.id;
+  writeRuleError.value = '';
+  try { writePreview.value = await knowledge.previewWriteRule({ rule_id: rule.id }); }
+  catch (e: any) { writeRuleError.value = `预览失败：${e?.message ?? '请稍后重试'}`; }
+  finally { previewingRule.value = ''; }
+};
+const newRuleBody = () => ({
+  data_type: newRule.data_type, provider: newRule.provider,
+  target: newRule.provider === 'obsidian' ? { folder: newRule.folder.trim() } : {},
+  trigger_type: 'manual', name_template: newRule.name_template.trim(),
+  conflict_strategy: newRule.conflict_strategy, enabled: false,
+});
+const previewNewRule = async () => {
+  previewingRule.value = 'new';
+  writeRuleError.value = '';
+  try { writePreview.value = await knowledge.previewWriteRule(newRuleBody()); }
+  catch (e: any) { writeRuleError.value = `预览失败：${e?.message ?? '请稍后重试'}`; }
+  finally { previewingRule.value = ''; }
+};
+const createWriteRule = async () => {
+  if (creatingRule.value) return;
+  creatingRule.value = true;
+  writeRuleError.value = '';
+  try {
+    await knowledge.createWriteRule(newRuleBody());
+    notify('回写规则已保存（默认关闭，打开开关并确认回写授权后可试写）');
+    await loadWriteRules();
+  } catch (e: any) {
+    writeRuleError.value = `保存规则失败：${e?.message ?? '请稍后重试'}`;
+  } finally { creatingRule.value = false; }
+};
+const doTrialWrite = async (rule: any) => {
+  if (trialingRule.value) return;
+  trialingRule.value = rule.id;
+  writeRuleError.value = '';
+  trialResult.value = null;
+  try {
+    trialResult.value = await knowledge.trialWrite(rule.id);
+    notify('试写完成，去你的知识库确认形态');
+    await loadWriteRules();
+  } catch (e: any) {
+    writeRuleError.value = `试写失败：${e?.message ?? '请稍后重试'}`;
+    await loadWriteRules();
+  } finally { trialingRule.value = ''; }
+};
+const removeWriteRule = async (rule: any) => {
+  try {
+    await knowledge.deleteWriteRule(rule.id);
+    notify('规则已删除，已写内容不回收');
+    await loadWriteRules();
+  } catch (e: any) { notify(`删除失败：${e?.message ?? '请稍后重试'}`); }
+};
+
+onMounted(() => { void loadConnectors(); void loadWriteRules(); });
 </script>

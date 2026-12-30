@@ -2096,13 +2096,31 @@ export class AssistantService implements OnModuleInit {
         return read(this.adminCreditsScan() as any, '积分异常扫描完成（只提议不自动退）');
       case 'knowledge_search': {
         if (!this.knowledge) throw new Error('知识库服务未注入（KnowledgeModule 未接线），未执行');
-        const out: any = await this.knowledge.search(principal.id, String(args.provider ?? ''), {
-          query: String(args.query ?? args.keyword ?? run.goal ?? ''),
-          limit: args.limit,
-        });
+        const provider = String(args.provider ?? '');
+        const query = String(args.query ?? args.keyword ?? run.goal ?? '');
+        // P1：先查个人索引（带出处/段落/置信度），索引无命中再回落实时搜索
+        const indexed: any = await this.knowledge.searchIndex(principal.id, {
+          query, limit: args.limit, ...(provider ? { provider } : {}),
+        }).catch(() => null);
+        const hits = Array.isArray(indexed?.items) ? indexed.items : [];
+        if (hits.length) {
+          const lines = hits.map((h: any, i: number) =>
+            `[${i + 1}] 《${h.title}》（${h.provider} · 第 ${(h.paragraph_index ?? 0) + 1} 段 · 置信度 ${h.confidence}）${h.excerpt ? `：${String(h.excerpt).slice(0, 160)}` : '（原文片段回源失败）'}`);
+          return read(
+            { provider, items: hits, mode: indexed.mode, source: 'personal_index' },
+            `在你的知识索引里找到 ${hits.length} 条（${indexed.mode_label}）：\n${lines.join('\n')}`,
+          );
+        }
+        if (!provider) {
+          return read(
+            { provider, items: [], mode: indexed?.mode ?? 'keyword', source: 'personal_index' },
+            '你的知识索引里没找到相关条目（索引为空或未命中；可在知识库连接中心勾范围建索引，或指定 ima/Obsidian/飞书实时查）',
+          );
+        }
+        const out: any = await this.knowledge.search(principal.id, provider, { query, limit: args.limit });
         const items = Array.isArray(out?.items) ? out.items : [];
         return read(
-          { provider: String(args.provider ?? ''), items },
+          { provider, items, source: 'live_search' },
           items.length ? `在知识库找到 ${items.length} 条` : '知识库里没找到相关条目',
         );
       }

@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, Param, Post, Put, Req, UnauthorizedException,
+  Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UnauthorizedException,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from '../auth/auth.service';
@@ -42,6 +42,78 @@ export class KnowledgeController {
   @Post('obsidian/folders')
   folders(@Req() req: Request, @Body() body: any) {
     return this.svc.obsidianFolders(this.requireUser(req), String(body?.vault_path ?? ''));
+  }
+
+  /* P1 个人索引 / 检索 / 引用（0 积分，owner 隔离） */
+  @Get('index/status')
+  indexStatus(@Req() req: Request) {
+    return this.svc.indexStatus(this.requireUser(req));
+  }
+
+  @Post('index/rebuild')
+  rebuildIndex(@Req() req: Request, @Body() body: any) {
+    return this.svc.rebuildIndex(this.requireUser(req), body?.provider || undefined);
+  }
+
+  @Post('index/search')
+  searchIndex(@Req() req: Request, @Body() body: any) {
+    return this.svc.searchIndex(this.requireUser(req), body ?? {});
+  }
+
+  @Post('index/cited-draft')
+  citedDraft(@Req() req: Request, @Body() body: any) {
+    return this.svc.citedDraft(this.requireUser(req), body ?? {});
+  }
+
+  @Get('index/citations/:contentId')
+  citations(@Req() req: Request, @Param('contentId') contentId: string) {
+    return this.svc.listCitations(this.requireUser(req), contentId);
+  }
+
+  @Get('index/topic-cross')
+  topicCross(@Req() req: Request, @Query('workspace_id') workspaceId: string) {
+    return this.svc.topicCross(this.requireUser(req), String(workspaceId ?? ''));
+  }
+
+  @Post('index/repurpose')
+  repurposeFromIndex(@Req() req: Request, @Body() body: any) {
+    return this.svc.repurposeFromIndex(this.requireUser(req), body ?? {});
+  }
+
+  /* 回写规则 P0 */
+  @Get('write-rules')
+  listWriteRules(@Req() req: Request) {
+    return this.svc.listWriteRules(this.requireUser(req));
+  }
+
+  @Post('write-rules')
+  createWriteRule(@Req() req: Request, @Body() body: any) {
+    return this.svc.createWriteRule(this.requireUser(req), body ?? {});
+  }
+
+  @Post('write-rules/preview')
+  previewWriteRule(@Req() req: Request, @Body() body: any) {
+    return this.svc.previewWriteRule(this.requireUser(req), body ?? {});
+  }
+
+  @Put('write-rules/:id')
+  updateWriteRule(@Req() req: Request, @Param('id') id: string, @Body() body: any) {
+    return this.svc.updateWriteRule(this.requireUser(req), id, body ?? {});
+  }
+
+  @Delete('write-rules/:id')
+  deleteWriteRule(@Req() req: Request, @Param('id') id: string) {
+    return this.svc.deleteWriteRule(this.requireUser(req), id);
+  }
+
+  @Post('write-rules/:id/trial')
+  trialWrite(@Req() req: Request, @Param('id') id: string, @Body() body: any) {
+    return this.svc.trialWrite(this.requireUser(req), id, body ?? {});
+  }
+
+  @Get('write-rules/records/list')
+  listWriteRecords(@Req() req: Request, @Query('rule_id') ruleId?: string) {
+    return this.svc.listWriteRecords(this.requireUser(req), ruleId || undefined);
   }
 
   @Post(':provider/search')

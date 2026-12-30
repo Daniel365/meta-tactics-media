@@ -12,6 +12,29 @@ export interface KnowledgePermissions {
   write: boolean;
 }
 
+export interface KnowledgeIndexStatus {
+  entry_count: number;
+  vector_count: number;
+  mode: 'keyword' | 'hybrid';
+  mode_label: string;
+  last_indexed_at: string | null;
+  degraded_reason: string | null;
+  credits: number;
+}
+
+export interface KnowledgeIndexHit {
+  provider: KnowledgeProvider;
+  external_id: string;
+  title: string;
+  source_url?: string | null;
+  source_id?: string | null;
+  excerpt?: string | null;
+  excerpt_missing?: boolean;
+  paragraph_index: number;
+  confidence: number;
+  score: number;
+}
+
 export interface KnowledgeConnector {
   provider: KnowledgeProvider;
   enabled: boolean;
@@ -20,6 +43,7 @@ export interface KnowledgeConnector {
   status: KnowledgeStatus;
   status_message?: string;
   updated_at?: string;
+  index?: KnowledgeIndexStatus | null;
 }
 
 export interface KnowledgeSearchItem {
@@ -130,6 +154,7 @@ export const normalizeConnector = (raw: any): KnowledgeConnector => {
         : 'disabled') as KnowledgeStatus,
     status_message: raw?.status_message ?? '',
     updated_at: raw?.updated_at,
+    index: raw?.index ?? null,
   };
 };
 
@@ -156,6 +181,24 @@ export const useKnowledgeApi = () => {
       provider: KnowledgeProvider,
       body: { workspace_id: string; source_id?: string; title: string; content_markdown: string },
     ) => api.post<KnowledgeExportReceipt>(`/knowledge/${provider}/export`, body),
+    indexStatus: () => api.get<any>('/knowledge/index/status'),
+    rebuildIndex: (provider?: KnowledgeProvider) =>
+      api.post<any>('/knowledge/index/rebuild', provider ? { provider } : {}),
+    searchIndex: (query: string, limit = 10) =>
+      api.post<any>('/knowledge/index/search', { query, limit }),
+    citedDraft: (body: { workspace_id: string; topic: string }) =>
+      api.post<any>('/knowledge/index/cited-draft', body),
+    repurposeFromIndex: (body: { provider: KnowledgeProvider; external_id: string; workspace_id: string }) =>
+      api.post<any>('/knowledge/index/repurpose', body),
+    topicCross: (workspace_id: string) =>
+      api.get<any>(`/knowledge/index/topic-cross?workspace_id=${encodeURIComponent(workspace_id)}`),
+    listWriteRules: () => api.get<any>('/knowledge/write-rules'),
+    createWriteRule: (body: any) => api.post<any>('/knowledge/write-rules', body),
+    updateWriteRule: (id: string, body: any) => api.put<any>(`/knowledge/write-rules/${id}`, body),
+    deleteWriteRule: (id: string) => api.del<any>(`/knowledge/write-rules/${id}`),
+    previewWriteRule: (body: any) => api.post<any>('/knowledge/write-rules/preview', body),
+    trialWrite: (id: string) => api.post<any>(`/knowledge/write-rules/${id}/trial`, {}),
+    listWriteRecords: () => api.get<any>('/knowledge/write-rules/records/list'),
     obsidianFolders: async (vault_path: string): Promise<string[]> => {
       const data = await api.post<any>('/knowledge/obsidian/folders', { vault_path });
       const folders: any[] = Array.isArray(data) ? data : (data?.folders ?? []);

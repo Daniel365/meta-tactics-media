@@ -89,12 +89,13 @@
           <div class="grid gap-0.5">
             <h4 class="text-[13px] font-semibold">参考原作推荐</h4>
             <p class="text-[11.5px] leading-relaxed text-muted-foreground">打开抽屉时按本工作台素材实时挑的，挑一条就能直接写稿。</p>
+            <p v-if="knowledgeNote" class="text-[11.5px] leading-relaxed text-primary">{{ knowledgeNote }}</p>
           </div>
           <div v-if="topicsLoading && !topics.length" aria-busy="true" aria-label="正在加载参考原作推荐">
             <SkeletonRows :count="3" />
           </div>
-          <ol v-else-if="topics.length" class="grid gap-2.5">
-            <li v-for="(t, i) in topics" :key="t.id">
+          <ol v-else-if="displayTopics.length" class="grid gap-2.5">
+            <li v-for="(t, i) in displayTopics" :key="t.id">
               <!-- 整卡点击弹详情；写稿走显式按钮（stop 不误触详情） -->
               <ContentCard :item="t" layout="horizontal" @open="openTopicPreview(i)">
                 <template #badges>
@@ -105,6 +106,9 @@
                 </template>
                 <template #footer>
                   <p class="text-[11.5px] leading-relaxed text-muted">{{ t.reason }}</p>
+                  <p v-if="t.knowledge_hits?.length" class="mt-1 text-[11.5px] leading-relaxed text-primary">
+                    引用你的资料：{{ t.knowledge_hits.map((h: any) => `《${h.title}》（置信度 ${h.confidence}）`).join('、') }}
+                  </p>
                 </template>
               </ContentCard>
             </li>
@@ -156,7 +160,7 @@ const topicPreviewOpen = ref(false);
 const topicPreviewIndex = ref(0);
 const topicPreviewItems = ref<any[]>([]);
 const openTopicPreview = (idx: number) => {
-  topicPreviewItems.value = props.topics.map((it) => ({ ...it, __preview_kind: 'source' }));
+  topicPreviewItems.value = displayTopics.value.map((it) => ({ ...it, __preview_kind: 'source' }));
   topicPreviewIndex.value = Math.min(Math.max(idx, 0), Math.max(topicPreviewItems.value.length - 1, 0));
   topicPreviewOpen.value = true;
 };
@@ -172,6 +176,17 @@ const trend = ref<any>(null);
 const loading = ref(false);
 const error = ref('');
 
+const crossTopics = ref<any[] | null>(null);
+const knowledgeNote = ref('');
+const displayTopics = computed(() => crossTopics.value ?? props.topics);
+const loadCross = async () => {
+  if (!props.workspaceId) return;
+  try {
+    const out: any = await api.get(`/knowledge/index/topic-cross?workspace_id=${encodeURIComponent(props.workspaceId)}`);
+    if (Array.isArray(out?.topics) && out.topics.length) crossTopics.value = out.topics;
+    knowledgeNote.value = out?.knowledge?.note ?? '';
+  } catch { /* 交叉失败保持原推荐，不假装 */ }
+};
 const load = async () => {
   if (!props.workspaceId) return;
   loading.value = true;
@@ -186,6 +201,6 @@ const load = async () => {
 };
 const setWindow = (v: number) => { windowDays.value = v; void load(); };
 // 打开抽屉才拉，关着不白跑；换工作台后旧结论作废
-watch(() => props.open, (open) => { if (open) void load(); });
-watch(() => props.workspaceId, () => { trend.value = null; if (props.open) void load(); });
+watch(() => props.open, (open) => { if (open) { void load(); void loadCross(); } });
+watch(() => props.workspaceId, () => { trend.value = null; crossTopics.value = null; if (props.open) { void load(); void loadCross(); } });
 </script>

@@ -182,6 +182,14 @@ export function rulePlan(message: string, ctx: { thread_id?: string; title?: str
       };
     }
   }
+  // P1：没指定哪一方也查个人索引（「查我的知识库/我的笔记里…」）
+  if (!knowledgeProvider && /(我的知识库|我的笔记|我资料里|我的资料|知识索引)/.test(q) && /(查|搜|找|有没有|看看)/.test(q)) {
+    const query = goal.replace(/(我的知识库|我的笔记|我的资料|知识索引|查一下|查查|搜一下|找一下|看看|里|中)/g, ' ').replace(/\s+/g, ' ').trim() || goal;
+    return {
+      plan_source: 'rule_knowledge', intent: 'knowledge_search', goal,
+      steps: [{ tool: 'knowledge_search', args: { provider: '', query } }],
+    };
+  }
   if (question && !topics && !draft && !review) {
     return {
       plan_source: 'rule_answer', intent: 'answer', goal, steps: [],

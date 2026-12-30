@@ -10,9 +10,15 @@ import * as path from 'node:path';
 import {
   ImaClient, KnowledgeError, assertConnectorAction, detectVaults,
   larkCreateDocArgv, larkFetchDocArgv, listVaultFolders, obsidianExport,
-  obsidianReadNote, obsidianSearch, parseFeishuExternalId, parseFeishuSearchItems,
+  obsidianListNotes, obsidianReadNote, obsidianSearch, parseFeishuExternalId, parseFeishuSearchItems,
   sanitizeConfig,
 } from './knowledge-core';
+import {
+  bestParagraph, buildCitedDraft, crossRank, scoreTerms, termFreq,
+} from './knowledge-index';
+import {
+  RECOMMENDED_RULES, normalizeWriteRule, renderNameTemplate, writeIdempotencyKey,
+} from './knowledge-writeback';
 
 async function main() {
   /* ---------- 权限分级 ---------- */
@@ -222,6 +228,94 @@ async function main() {
     (e: any) => e instanceof KnowledgeError && e.status === 401 && /凭证已失效/.test(e.message));
   const noCred = new ImaClient('', '', mockFetch as any);
   await assert.rejects(() => noCred.search('x', 5), /未配置凭证/);
+
+  /* ---------- P1 个人索引纯逻辑 ---------- */
+  // 枚举只在勾选范围；无勾选返回空不全库扫
+  const listed = obsidianListNotes(config);
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].external_id, '笔记/健身器材选题.md');
+  assert.deepEqual(obsidianListNotes({ vault_path: vault, read_folders: [] }), []);
+  // 词项哈希落库形态：不含明文词/正文
+  const freq = termFreq('健身器材选题', '健身器材赛道复盘，关键词哑铃。');
+  assert.ok(!JSON.stringify(freq).includes('哑铃'));
+  const hit = scoreTerms(freq, '哑铃');
+  assert.ok(hit.matched_terms > 0 && hit.confidence > 0);
+  const miss = scoreTerms(freq, '量子计算');
+  assert.equal(miss.confidence, 0);
+  // 段落级出处定位
+  const best = bestParagraph('第一段讲天气不错适合出门。\n\n第二段讲哑铃训练要渐进超负荷。', '哑铃');
+  assert.equal(best.paragraph_index, 1);
+  assert.ok(best.paragraph.includes('渐进超负荷'));
+  // 引用写稿带出处；无引用不编造
+  const cited = buildCitedDraft('哑铃怎么练', [{
+    provider: 'obsidian', external_id: '笔记/健身器材选题.md', title: '健身器材选题',
+    source_url: null, paragraph_index: 1, excerpt: best.paragraph, confidence: 0.8,
+  }]);
+  assert.ok(cited.body.includes('出处 [1] 健身器材选题'));
+  assert.ok(cited.body.includes('## 引用来源'));
+  assert.ok(buildCitedDraft('x', []).body.includes('没有引用就不编造出处'));
+  // 热点×你有料能写：有命中加权带理由，无命中保持原序不假装
+  const topics = [{ title: '热点甲', reason: 'r1' }, { title: '热点乙', reason: 'r2' }];
+  const ranked = crossRank(topics, new Map([['热点乙', [{
+    provider: 'obsidian', external_id: 'a.md', title: '我的笔记', source_url: null,
+    paragraph_index: 0, excerpt: 'x', confidence: 1,
+  }]]]));
+  assert.equal(ranked[0].title, '热点乙');
+  assert.ok(ranked[0].cross_reason?.includes('你有料能写'));
+  assert.equal(ranked[1].cross_reason, null);
+  const plain = crossRank(topics, new Map());
+  assert.deepEqual(plain.map((t) => t.title), ['热点甲', '热点乙']);
+
+  /* ---------- 回写规则 P0 纯逻辑 ---------- */
+  assert.equal(RECOMMENDED_RULES.length, 3);
+  assert.throws(() => normalizeWriteRule({ data_type: 'finished_draft', provider: 'obsidian', trigger_type: 'on_complete' }), /P1\/P2/);
+  assert.throws(() => normalizeWriteRule({ data_type: 'nope', provider: 'obsidian' }), /数据类型/);
+  const rule = normalizeWriteRule({ data_type: 'finished_draft', provider: 'obsidian', target: { folder: '元弈梦媒/成稿' } });
+  assert.equal(rule.trigger_type, 'manual');
+  assert.equal(rule.conflict_strategy, 'copy');
+  assert.equal(renderNameTemplate('{{date}}_{{title}}', { title: '成稿一', data_type: 'finished_draft', date: '2026-12-30' }), '2026-12-30_成稿一');
+  const idem1 = writeIdempotencyKey('u1', 'r1', 'finished_draft', 'c1', 'obsidian');
+  assert.equal(idem1, writeIdempotencyKey('u1', 'r1', 'finished_draft', 'c1', 'obsidian'));
+  assert.notEqual(idem1, writeIdempotencyKey('u1', 'r1', 'finished_draft', 'c2', 'obsidian'));
+
+  // 试写形态：命名模板文件名 + frontmatter 溯源 + 重复幂等 + 手改另存副本原文不动
+  const wbMeta = {
+    ...meta, title: '试写成稿', metadream_id: 'md_writeback1',
+    data_type: 'finished_draft', written_at: '2026-12-30T02:00:00.000Z', write_rule_id: 'rule1',
+  };
+  const wb1 = await obsidianExport({
+    vault_path: vault, export_folder: '元弈梦媒/成稿', meta: wbMeta,
+    content_markdown: '试写正文第一版。', file_name: '2026-12-30_试写成稿', conflict_strategy: 'copy',
+  });
+  assert.ok(wb1.path.endsWith('元弈梦媒/成稿/2026-12-30_试写成稿.md'));
+  const wbText = fs.readFileSync(wb1.path, 'utf8');
+  for (const key of ['data_type:', 'written_at:', 'write_rule_id:']) assert.ok(wbText.includes(key), `frontmatter 缺 ${key}`);
+  const wb2 = await obsidianExport({
+    vault_path: vault, export_folder: '元弈梦媒/成稿', meta: wbMeta,
+    content_markdown: '试写正文第一版。', file_name: '2026-12-30_试写成稿',
+    previous_hash: wb1.content_hash, conflict_strategy: 'copy',
+  });
+  assert.equal(wb2.updated, false);
+  assert.equal(wb2.path, wb1.path);
+  // 用户手改正文+手写段后新版写入：默认另存副本，原文不动、手写段保留在副本
+  fs.writeFileSync(wb1.path, wbText.replace('试写正文第一版。', '用户改过的正文。') + '我的手写心得。\n');
+  const wb3 = await obsidianExport({
+    vault_path: vault, export_folder: '元弈梦媒/成稿', meta: wbMeta,
+    content_markdown: '试写正文第二版。', file_name: '2026-12-30_试写成稿',
+    previous_hash: wb1.content_hash, conflict_strategy: 'copy',
+  });
+  assert.equal(wb3.conflict, true);
+  assert.notEqual(wb3.path, wb1.path);
+  assert.ok(fs.readFileSync(wb1.path, 'utf8').includes('用户改过的正文'));
+  assert.ok(fs.readFileSync(wb3.path, 'utf8').includes('试写正文第二版'));
+  assert.ok(fs.readFileSync(wb3.path, 'utf8').includes('我的手写心得'));
+  // skip 策略：保留用户版
+  const wb4 = await obsidianExport({
+    vault_path: vault, export_folder: '元弈梦媒/成稿', meta: wbMeta,
+    content_markdown: '试写正文第三版。', previous_hash: wb1.content_hash, conflict_strategy: 'skip',
+  });
+  assert.equal(wb4.updated, false);
+  assert.ok(wb4.message.includes('skipped_conflict'));
 
   fs.rmSync(vault, { recursive: true, force: true });
   fs.rmSync(home, { recursive: true, force: true });
