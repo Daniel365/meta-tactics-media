@@ -14,7 +14,7 @@ import {
   sanitizeConfig,
 } from './knowledge-core';
 import {
-  bestParagraph, buildCitedDraft, crossRank, scoreTerms, termFreq,
+  MIN_SEARCH_CONFIDENCE, bestParagraph, buildCitedDraft, crossRank, queryTerms, scoreTerms, termFreq,
 } from './knowledge-index';
 import {
   RECOMMENDED_RULES, normalizeWriteRule, renderNameTemplate, writeIdempotencyKey,
@@ -242,6 +242,16 @@ async function main() {
   assert.ok(hit.matched_terms > 0 && hit.confidence > 0);
   const miss = scoreTerms(freq, '量子计算');
   assert.equal(miss.confidence, 0);
+  // 查询分词：CJK 长段只用双字，不拆单字假阳性；真实词不回退
+  assert.deepEqual(queryTerms('不存在的词组'), ['不存', '存在', '在的', '的词', '词组']);
+  assert.deepEqual(queryTerms('AI 选题'), ['ai', '选题']);
+  const commonFreq = termFreq('自媒体选题', '这篇讲自媒体选题方法，存在很多误区，AI 工具也要会用。');
+  const absent = scoreTerms(commonFreq, '不存在的词组zzqxw98765');
+  assert.ok(absent.confidence < MIN_SEARCH_CONFIDENCE, `不存在词组置信应低于阈值，实际 ${absent.confidence}`);
+  for (const term of ['AI', '选题', '自媒体']) {
+    const real = scoreTerms(commonFreq, term);
+    assert.ok(real.confidence >= MIN_SEARCH_CONFIDENCE, `${term} 应命中，实际 ${real.confidence}`);
+  }
   // 段落级出处定位
   const best = bestParagraph('第一段讲天气不错适合出门。\n\n第二段讲哑铃训练要渐进超负荷。', '哑铃');
   assert.equal(best.paragraph_index, 1);

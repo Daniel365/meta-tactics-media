@@ -1,10 +1,24 @@
 import {
-  Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UnauthorizedException,
+  Body, CallHandler, Controller, Delete, ExecutionContext, Get, HttpException, NestInterceptor,
+  Param, Post, Put, Query, Req, UnauthorizedException, UseInterceptors,
 } from '@nestjs/common';
 import type { Request } from 'express';
+import { Observable, catchError, throwError } from 'rxjs';
 import { AuthService } from '../auth/auth.service';
 import { sessionCandidates } from '../common/session-cookie';
+import { KnowledgeError } from './knowledge-core';
 import { KnowledgeService } from './knowledge.service';
+
+/**
+ * KnowledgeError 是纯逻辑层错误（带 status），Nest 不认识会一律 500。
+ * 控制器层统一映射为 HttpException：400/403/404 等原样透传，空查询不再 500。
+ */
+class KnowledgeErrorInterceptor implements NestInterceptor {
+  intercept(_ctx: ExecutionContext, next: CallHandler): Observable<any> {
+    return next.handle().pipe(catchError((e: any) => throwError(() =>
+      e instanceof KnowledgeError ? new HttpException(e.message, e.status) : e)));
+  }
+}
 
 /**
  * 知识库对接 HTTP 入口（用户端连接中心）：接口全下划线、owner 隔离。
@@ -12,6 +26,7 @@ import { KnowledgeService } from './knowledge.service';
  * 权限分级与审计在服务层强制，控制器只做身份解析与转发。
  */
 @Controller('knowledge')
+@UseInterceptors(KnowledgeErrorInterceptor)
 export class KnowledgeController {
   constructor(
     private readonly svc: KnowledgeService,

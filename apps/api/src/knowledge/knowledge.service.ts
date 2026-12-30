@@ -20,7 +20,7 @@ import {
   validateFeishuToken, validateReadFolders, validateVaultPath,
 } from './knowledge-core';
 import {
-  bestParagraph, buildCitedDraft, cosine, crossRank, scoreTerms, termFreq,
+  MIN_SEARCH_CONFIDENCE, bestParagraph, buildCitedDraft, cosine, crossRank, scoreTerms, termFreq,
   type CitationRef,
 } from './knowledge-index';
 import {
@@ -739,6 +739,9 @@ export class KnowledgeService implements OnModuleInit {
     const query = String(body?.query ?? '').trim().slice(0, 200);
     const limit = clampLimit(body?.limit, 10, 30);
     const providerFilter = body?.provider ? requireProvider(body.provider) : null;
+    // 置信阈值：默认滤掉低覆盖假阳性；选题交叉长标题查询可传更低值（内部调用）
+    const minConfidence = typeof body?.min_confidence === 'number'
+      ? Math.min(1, Math.max(0, body.min_confidence)) : MIN_SEARCH_CONFIDENCE;
     if (!query) throw new KnowledgeError(400, '检索关键词不能为空');
     this.ensureTables();
     const rows: any[] = (providerFilter
@@ -755,7 +758,8 @@ export class KnowledgeService implements OnModuleInit {
       const sim = cosine(qVector, vector);
       const score = kw.score + (sim !== null ? Math.max(0, sim) * 50 : 0);
       return { row: r, kw, sim, score };
-    }).filter((x) => x.kw.matched_terms > 0 || (x.sim !== null && x.sim > 0.5))
+    }).filter((x) => (x.kw.matched_terms > 0 && x.kw.confidence >= minConfidence)
+      || (x.sim !== null && x.sim > 0.5))
       .sort((a, b) => b.score - a.score).slice(0, limit);
     const items: any[] = [];
     for (const { row, kw, sim, score } of scored) {
@@ -881,7 +885,7 @@ export class KnowledgeService implements OnModuleInit {
     const hitsByTitle = new Map<string, CitationRef[]>();
     for (const t of topics) {
       const q = String(t.title ?? '').replace(/^[^：:]{1,12}[：:]/, '').slice(0, 60);
-      const found = await this.searchIndex(ownerId, { query: q, limit: 3 });
+      const found = await this.searchIndex(ownerId, { query: q, limit: 3, min_confidence: 0.2 });
       const hits: CitationRef[] = found.items
         .filter((i: any) => i.confidence >= 0.2)
         .map((i: any) => ({

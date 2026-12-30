@@ -43,9 +43,30 @@ export function termFreq(title: string, body: string): Record<string, number> {
 
 export interface IndexScore { score: number; confidence: number; matched_terms: number; total_terms: number }
 
+/**
+ * 查询分词与索引分词不同：CJK 段长 ≥2 时只用双字词，不用单字。
+ * 单字（不/存/在/的…）几乎篇篇都有，拿来匹配会让不存在的词组也全库假阳性；
+ * 双字词才是词组语义。单字查询（段长 1）仍用单字，拉丁词原样。
+ */
+export function queryTerms(query: string): string[] {
+  const raw = String(query ?? '').toLowerCase();
+  const out: string[] = [];
+  for (const m of raw.matchAll(/[a-z0-9][a-z0-9_-]{1,30}/g)) out.push(m[0]);
+  const cjk = raw.replace(/[^一-鿿]/g, ' ');
+  for (const seg of cjk.split(/\s+/)) {
+    if (!seg) continue;
+    if (seg.length === 1) { out.push(seg); continue; }
+    for (let i = 0; i + 1 < seg.length; i++) out.push(seg.slice(i, i + 2));
+  }
+  return [...new Set(out)];
+}
+
+/** 检索置信阈值：覆盖率低于此不算命中（不存在词组靠个别双字撞上也滤掉） */
+export const MIN_SEARCH_CONFIDENCE = 0.34;
+
 /** 关键词评分：查询词覆盖率为主、词频为辅；confidence 0~1 只报真实覆盖 */
 export function scoreTerms(freq: Record<string, number>, query: string): IndexScore {
-  const qTerms = [...new Set(tokenize(query))];
+  const qTerms = queryTerms(query);
   if (!qTerms.length) return { score: 0, confidence: 0, matched_terms: 0, total_terms: 0 };
   let matched = 0;
   let tf = 0;
