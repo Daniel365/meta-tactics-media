@@ -330,7 +330,7 @@ export function median(nums: number[]): number {
 export function formLabel(form: string | null | undefined): string {
   return ({
     image_card: '图卡笔记', long_form: '富文本长文', short_video: '短视频',
-    video: '短视频', note: '图卡笔记', article: '富文本长文', card_note: '图卡笔记',
+    video: '短视频', note: '图卡笔记', article: '富文本长文', card_note: '图卡笔记', rich_article: '富文本长文',
   } as Record<string, string>)[String(form ?? '')] ?? (form || '未标注形态');
 }
 
@@ -359,7 +359,8 @@ export function crossAnalysis(input: {
   const points: CrossPoint[] = [];
   const publishedTitles = input.own_items.filter((i) => i.source_kind === 'publish')
     .map((i) => `${i.title} ${i.body.slice(0, 200)}`);
-  const hotThemes = themeClusters(input.hotspots, 10);
+  const hotThemes = themeClusters(input.hotspots, 10)
+    .filter((h) => /[一-鿿]/.test(h.theme) || h.theme.length >= 4);
   const benchByTheme = (theme: string) => input.benchmark.filter(
     (b) => b.title.includes(theme) || b.body.slice(0, 500).includes(theme));
   const benchMedianLikes = median(
@@ -438,11 +439,21 @@ export interface BriefTopic {
 
 export function buildTopics(cross: CrossPoint[], themes: ThemeCluster[], items: AnalysisItem[] = []): BriefTopic[] {
   const usable = cross.filter((c) => c.kind !== 'risk');
+  const usedAnchors = new Set<string>();
   const topics: BriefTopic[] = usable.slice(0, 8).map((c, idx) => ({
     topic_key: sha256(`${c.theme}\n${c.kind}`).slice(0, 16),
-    title: c.kind === 'opportunity' ? `${c.theme}：把你的资料写成一篇能落地的拆解`
-      : c.kind === 'gap_rich_unpublished' ? `${c.theme}全拆解：资料成体系还没发过`
-        : `${c.theme}值不值得跟：先补料再决定`,
+    title: (() => {
+      const anchor = c.evidence[0]?.title?.trim();
+      if (c.kind === 'gap_hot_no_material') return `${c.theme}值不值得跟：先补料再决定`;
+      if (anchor && usedAnchors.has(anchor)) {
+        return `${c.theme}：换个角度再拆一遍（与主推同源不同题）`;
+      }
+      if (anchor) usedAnchors.add(anchor);
+      return anchor && anchor.length >= 6
+        ? `把《${anchor.slice(0, 36)}》写成一篇能落地的拆解`
+        : c.kind === 'opportunity' ? `${c.theme}：把你的资料写成一篇能落地的拆解`
+          : `${c.theme}全拆解：资料成体系还没发过`;
+    })(),
     reason: c.reason,
     suggested_form: c.suggested_form,
     form_label: formLabel(c.suggested_form),
@@ -493,11 +504,11 @@ export function buildConclusion(topics: BriefTopic[], cross: CrossPoint[], itemC
   const top = topics[0];
   const opp = cross.filter((c) => c.kind === 'opportunity').length;
   const gaps = cross.filter((c) => c.kind.startsWith('gap')).length;
-  return `本周最值得写的是「${top.title}」。${top.reason}${opp ? `共 ${opp} 个机会点` : ''}${gaps ? `、${gaps} 个缺口` : ''}，主推 ${Math.min(3, topics.length)} 条在下面，备选 ${Math.max(0, topics.length - 3)} 条。`;
+  return `今天发这条：「${top.title}」。${top.reason}${opp ? `共 ${opp} 个机会点` : ''}${gaps ? `、${gaps} 个缺口` : ''}，备选按稳妥/蹭热点/长尾分工在下面，别发的也标了理由。`;
 }
 
 export interface StyleReport {
-  score: number | null;            // 无样本 null，不假零
+  // 自媒体人版：砍分数，只留偏离点（分数无动作，偏离点才有用）
   sample_count: number;
   deviations: string[];
   note: string;
@@ -507,8 +518,8 @@ export function styleReport(samples: AnalysisItem[], recentDrafts: AnalysisItem[
   const base = samples.filter((i) => (i.body ?? '').length >= 80);
   if (base.length < 2 || !recentDrafts.length) {
     return {
-      score: null, sample_count: base.length, deviations: [],
-      note: '风格样本不足（需至少 2 篇自写样本 + 近期成稿），不编造一致性分数。',
+      sample_count: base.length, deviations: [],
+      note: '风格样本不足（需至少 2 篇自写样本 + 近期成稿），不编造偏离结论。',
     };
   }
   const stats = (items: AnalysisItem[]) => {
@@ -523,23 +534,18 @@ export function styleReport(samples: AnalysisItem[], recentDrafts: AnalysisItem[
   const a = stats(base);
   const b = stats(recentDrafts);
   const deviations: string[] = [];
-  let penalty = 0;
   if (Math.abs(b.avg - a.avg) > 8) {
     deviations.push(`句长偏离：样本平均 ${Math.round(a.avg)} 字，近期 ${Math.round(b.avg)} 字`);
-    penalty += 15;
   }
   if (Math.abs(b.first - a.first) > 2) {
     deviations.push(`第一人称密度偏离：样本每千字 ${a.first.toFixed(1)} 次，近期 ${b.first.toFixed(1)} 次`);
-    penalty += 10;
   }
   if (Math.abs(b.exclaim - a.exclaim) > 1.5) {
     deviations.push('感叹号密度与样本不一致，语气可能过冲或过平');
-    penalty += 8;
   }
   const hook = recentDrafts.some((d) => /^(你|为什么|如何|别|不要|\d)/.test(d.body.trim()));
-  if (!hook) { deviations.push('近期成稿开头钩子偏弱，样本多以问题/数字开头'); penalty += 7; }
+  if (!hook) deviations.push('近期成稿开头钩子偏弱，样本多以问题/数字开头');
   return {
-    score: Math.max(0, 100 - penalty),
     sample_count: base.length,
     deviations,
     note: '只提示偏离点，不擅自改稿；可让助手按样本重写。',
@@ -574,6 +580,387 @@ export function mergedThemes(items: AnalysisItem[]) {
       theme: t.theme, item_count: t.item_count, providers: t.providers,
       note: `同主题在 ${t.providers.join('、')} 都有沉淀，已合并看待（关键词合并，非向量语义）`,
     }));
+}
+
+
+/* ---------------- 自媒体人决策简报（今日作战简报） ----------------
+ * 画像是后台燃料，前台只给决策：今天发什么、为什么、怎么做、别发什么，
+ * 账号哪病了、对标能不能复用、变现意图配比、上周对账与库存。
+ * 纪律：真实数据诚实缺项，缺失 null/明示，不假造漏斗/归因/水位。 */
+
+export type TopicRole = 'main' | 'steady' | 'hot' | 'long_tail';
+export type MonetizationIntent = 'traffic' | 'professional' | 'conversion' | 'search_long_tail';
+
+export interface DecisionTopic extends BriefTopic {
+  role: TopicRole;
+  role_label: string;
+  why_fire: string;
+  material_note: string;
+  how_to: string;
+  cost_minutes: number;
+  cost_note: string;
+  publish_time: string;
+  publish_time_basis: string;
+  search_terms: string[];
+  monetization_intent: MonetizationIntent;
+  monetization_label: string;
+  intent_reason: string;
+  validation: { search: string; audience: string; differentiation: string; monetization: string };
+}
+
+const ROLE_LABEL: Record<TopicRole, string> = {
+  main: '今天发这条', steady: '备选 · 稳妥', hot: '备选 · 蹭热点', long_tail: '备选 · 长尾搜索',
+};
+const INTENT_LABEL: Record<MonetizationIntent, string> = {
+  traffic: '引流', professional: '立专业', conversion: '直接转化', search_long_tail: '搜索长尾',
+};
+
+function intentOf(t: BriefTopic): { intent: MonetizationIntent; reason: string } {
+  const text = `${t.title} ${t.reason}`;
+  if (/(赚钱|变现|带货|课程|咨询|成交|私域|获客)/.test(text)) {
+    return { intent: 'conversion', reason: '选题直指付费/咨询场景，这条按转化设计承接' };
+  }
+  if (/(避坑|清单|教程|入门|怎么|如何|指南|实操)/.test(text)) {
+    return { intent: 'search_long_tail', reason: '清单/避坑类会被反复搜到，吃搜索长尾并涨精准粉' };
+  }
+  if (/(热点|在涨|爆款|倍)/.test(text) || (t.benchmark_multiple ?? 0) >= 3) {
+    return { intent: 'traffic', reason: '借热点/对标验证窗口引流，不指望它直接成交' };
+  }
+  return { intent: 'professional', reason: '用你的厚料立专业，涨的是精准粉不是泛流量' };
+}
+
+function searchTermsOf(t: BriefTopic): string[] {
+  const head = t.title.split(/[：:]/)[0].replace(/[「」《》]/g, '').trim();
+  const terms = [head];
+  for (const seg of t.title.split(/[《》\s·\-—：:，,]/)) {
+    const clean = seg.trim();
+    if (clean.length >= 3 && clean.length <= 8 && /[一-鿿]/.test(clean)) terms.push(clean);
+  }
+  if (/(避坑|坑)/.test(t.title)) terms.push('新手避坑');
+  if (/(清单|入门)/.test(t.title)) terms.push('入门清单');
+  if (/(工作流|自动化)/.test(t.title)) terms.push('工作流');
+  if (/(拆解|全拆解)/.test(t.title)) terms.push('实操拆解');
+  return [...new Set(terms.filter((x) => x && x.length <= 24))].slice(0, 3);
+}
+
+function enrichTopic(t: BriefTopic, role: TopicRole): DecisionTopic {
+  const { intent, reason: intentReason } = intentOf(t);
+  const baseCost = t.suggested_form === 'long_form' ? 90
+    : t.suggested_form === 'short_video' ? 120 : 40;
+  const hasMaterial = t.evidence.length > 0;
+  const cost = Math.max(20, baseCost + (hasMaterial ? -10 : 30));
+  const publishTime = t.suggested_form === 'long_form' ? '21:00'
+    : t.suggested_form === 'short_video' ? '19:30' : '20:00';
+  return {
+    ...t,
+    role, role_label: ROLE_LABEL[role],
+    why_fire: `${t.reason}${t.benchmark_multiple ? `对标同类相对表现约 ${t.benchmark_multiple} 倍。` : '暂无对标倍数证据，按你的料厚程度排序，不假装验证过。'}`,
+    material_note: hasMaterial
+      ? `你有料：${t.evidence.map((e) => `${e.source_label}《${e.title}》`).join('；')}`
+      : '你暂时没现成料：先补资料再开工，补料代价已计入制作成本',
+    how_to: t.suggested_form === 'long_form'
+      ? '富文本长文：结论先行，结构拆解 + 可照做步骤，封面大字结论'
+      : t.suggested_form === 'short_video'
+        ? '短视频：前 3 秒给结论钩子，中段清单推进，结尾给收藏/关注理由'
+        : '图卡笔记清单式：封面大字结论，每页一个要点，末页给行动清单',
+    cost_minutes: cost,
+    cost_note: hasMaterial ? '预计制作时间（已有料，估算）' : '预计制作时间（含补料，估算）',
+    publish_time: publishTime,
+    publish_time_basis: '经验建议时段；本人发布时段复盘数据未接通，待回流后校准',
+    search_terms: searchTermsOf(t),
+    monetization_intent: intent,
+    monetization_label: INTENT_LABEL[intent],
+    intent_reason: intentReason,
+    validation: {
+      search: `标题埋「${searchTermsOf(t)[0] ?? t.title.slice(0, 12)}」，吃搜索流量`,
+      audience: hasMaterial ? '与你已沉淀资料同题，受众已验证过兴趣' : '受众未验证，先小成本试',
+      differentiation: hasMaterial ? '差异化在你的出处与实操，不搬运对标文案' : '差异化未建立，补料时先定唯一角度',
+      monetization: `${INTENT_LABEL[intent]}：${intentReason}`,
+    },
+  };
+}
+
+export interface PreviousTopicOutcome {
+  title: string;
+  status: string;
+  published: boolean;
+  predicted_likes: number | null;
+  actual_likes: number | null;
+}
+
+export function buildDecisionBrief(input: {
+  topics: BriefTopic[];
+  cross: CrossPoint[];
+  items: AnalysisItem[];
+  previous_topics?: PreviousTopicOutcome[];
+  inventory?: { library_count: number | null; ready_count: number | null; published_count: number | null };
+  style_deviations?: string[];
+  now?: Date;
+}) {
+  const now = input.now ?? new Date();
+  const usable = input.topics.filter((t) => t.status !== 'ignored');
+  const mainRaw = usable[0] ?? null;
+  const rest = usable.slice(1);
+  // 备选三分工：稳妥=有料，蹭热点=倍数/机会，长尾=搜索意图/长文；互不重复，缺位按序补
+  const picked = new Map<TopicRole, BriefTopic>();
+  const take = (role: TopicRole, pred: (t: BriefTopic) => boolean) => {
+    const hit = rest.find((t) => pred(t) && ![...picked.values()].includes(t));
+    if (hit) picked.set(role, hit);
+  };
+  take('steady', (t) => t.evidence.length > 0);
+  take('hot', (t) => (t.benchmark_multiple ?? 0) >= 2 || /热点|在涨/.test(t.reason));
+  take('long_tail', (t) => intentOf(t).intent === 'search_long_tail' || t.suggested_form === 'long_form');
+  for (const role of ['steady', 'hot', 'long_tail'] as TopicRole[]) {
+    if (!picked.has(role)) take(role, () => true);
+  }
+  const mainTopic = mainRaw ? enrichTopic(mainRaw, 'main') : null;
+  const backups = (['steady', 'hot', 'long_tail'] as TopicRole[])
+    .filter((r) => picked.has(r)).map((r) => enrichTopic(picked.get(r)!, r));
+
+  const avoidList = input.cross
+    .filter((c) => c.kind === 'risk' || c.kind === 'gap_hot_no_material')
+    .slice(0, 3)
+    .map((c) => ({
+      theme: c.theme, title: c.title, reason: c.reason,
+      verdict: c.kind === 'risk' ? '别发' : '先别发',
+      cost_note: c.kind === 'risk' ? '与已否定方向冲突，放弃不补料' : '补料代价至少半天调研，或放弃等你有料的热点',
+    }));
+
+  /* ---- 账号诊断 ---- */
+  const published = input.items.filter((i) => i.source_kind === 'publish');
+  const benchmark = input.items.filter((i) => i.source_kind === 'benchmark');
+  const ownLikes = published.map((p) => p.metrics?.likes).filter((v): v is number => v != null);
+  const ownMedian = ownLikes.length ? median(ownLikes) : null;
+  const benchLikes = benchmark.map((b) => b.metrics?.likes).filter((v): v is number => v != null);
+  const benchMedian = benchLikes.length ? median(benchLikes) : null;
+  const exposures = published
+    .map((p) => p.metrics?.plays ?? p.metrics?.reads).filter((v): v is number => v != null);
+  const interactions = published
+    .map((p) => (p.metrics?.likes ?? 0) + (p.metrics?.collects ?? 0))
+    .filter((_, idx) => published[idx].metrics?.likes != null);
+  const interactionRate = exposures.length && interactions.length
+    ? Math.round((median(interactions) / Math.max(1, median(exposures))) * 1000) / 10 : null;
+  const missing: string[] = [];
+  if (!published.length) missing.push('发布复盘（已发布作品）未纳入范围或暂无数据');
+  if (published.length && !exposures.length) missing.push('曝光/播放/阅读指标未回传');
+  missing.push('点击率、完播率、涨粉、转化归因未接通');
+  if (benchmark.length < 8) missing.push(`对标样本 ${benchmark.length} 条（满 8 条水位参照才正式）`);
+  const funnel = [
+    { stage: '曝光', status: exposures.length ? 'known' : 'unknown',
+      note: exposures.length ? `已发布中位曝光/阅读 ${median(exposures)}` : '指标未回传，不判断权重' },
+    { stage: '点击', status: 'unknown', note: '点击率未接通，封面标题问题暂不能定性' },
+    { stage: '消费/完播', status: 'unknown', note: '完播数据未接通，前 3 秒问题暂不能定性' },
+    { stage: '互动', status: interactionRate !== null ? (interactionRate < 2 ? 'leak' : 'known') : 'unknown',
+      note: interactionRate !== null ? `互动/曝光中位约 ${interactionRate}%` : '互动指标不足' },
+    { stage: '关注', status: 'unknown', note: '涨粉数据未接通' },
+    { stage: '转化', status: 'unknown', note: '成交/咨询归因未接通' },
+  ];
+  const anomalies = ownMedian
+    ? published.filter((p) => p.metrics?.likes != null)
+      .map((p) => ({
+        title: p.title, likes: p.metrics!.likes as number,
+        multiple: Math.round(((p.metrics!.likes as number) / Math.max(1, ownMedian)) * 10) / 10,
+      }))
+      .filter((a) => a.multiple >= 2 || a.multiple <= 0.5)
+      .sort((a, b) => b.multiple - a.multiple).slice(0, 5)
+    : [];
+  const diagnosisHeadline = !published.length
+    ? '账号诊断数据不够：先把发布复盘纳入分析范围，才能判断漏斗漏在哪一环；现在不假装全知。'
+    : interactionRate !== null && interactionRate < 2
+      ? '漏斗主要漏在互动：曝光有了但没人点赞收藏，先改选题价值感与结尾互动设计，别急着换赛道。'
+      : anomalies.some((a) => a.multiple >= 2)
+        ? `有 ${anomalies.filter((a) => a.multiple >= 2).length} 条明显跑赢你自己的中位，优先复用这类选题结构；塌掉的少发。`
+        : '暂未发现单环明显塌陷；点击/完播/涨粉数据未接通，诊断只到互动层，补数据后才能定性封面与前 3 秒。';
+  const accountDiagnosis = {
+    headline: diagnosisHeadline,
+    funnel,
+    longitudinal_anomalies: anomalies,
+    own_median_likes: ownMedian,
+    published_count: published.length,
+    peer_water_level: {
+      own_median_likes: ownMedian,
+      benchmark_median_likes: benchMedian,
+      benchmark_sample_count: benchmark.length,
+      ratio: ownMedian !== null && benchMedian
+        ? Math.round((ownMedian / Math.max(1, benchMedian)) * 100) / 100 : null,
+      note: ownMedian !== null && benchMedian
+        ? `你的已发布点赞中位 ${ownMedian}，对标作品中位 ${benchMedian}（样本 ${benchmark.length} 条${benchmark.length < 8 ? '，样本不足仅供参考' : ''}）；相对位置看倍数，不拿绝对数制造焦虑`
+        : '同类水位参照数据不够：需要本人已发布指标 + 对标样本，不编造分位',
+    },
+    missing,
+  };
+
+  /* ---- 对标复用评估 ---- */
+  const ownText = input.items
+    .filter((i) => ['knowledge', 'library'].includes(i.source_kind))
+    .map((i) => `${i.title} ${i.body.slice(0, 300)}`).join('\n');
+  const byAuthor = new Map<string, AnalysisItem[]>();
+  for (const b of benchmark) {
+    const key = b.author || '未标注账号';
+    byAuthor.set(key, [...(byAuthor.get(key) ?? []), b]);
+  }
+  const reuseItems = benchmark
+    .filter((b) => b.metrics?.likes != null)
+    .map((b) => {
+      const authorItems = (byAuthor.get(b.author || '未标注账号') ?? [])
+        .map((x) => x.metrics?.likes).filter((v): v is number => v != null);
+      const formal = authorItems.length >= 8;
+      const base = authorItems.length >= 3 ? median(authorItems) : benchMedian;
+      const multiple = base ? Math.round(((b.metrics!.likes as number) / Math.max(1, base)) * 10) / 10 : null;
+      const ageDays = b.updated_at
+        ? Math.max(0, Math.round((now.getTime() - Date.parse(b.updated_at)) / 86400_000)) : null;
+      const titleTerms = [...new Set((b.title.match(/[一-鿿]{2,4}/g) ?? []))].slice(0, 6);
+      const hasMaterial = titleTerms.some((t) => ownText.includes(t));
+      const collectRatio = b.metrics?.collects != null && b.metrics.likes
+        ? Math.round((b.metrics.collects / Math.max(1, b.metrics.likes)) * 100) / 100 : null;
+      const checks = [
+        { key: 'material', label: '素材', pass: hasMaterial,
+          note: hasMaterial ? '你的资料里有同题料' : '你的资料里没找到同题料，需补' },
+        { key: 'shooting', label: '拍摄难度', pass: b.form !== 'short_video' || hasMaterial,
+          note: b.form === 'short_video' ? '短视频需拍摄/剪辑' : '图文形态不用拍摄' },
+        { key: 'expertise', label: '专业知识', pass: hasMaterial,
+          note: hasMaterial ? '同题沉淀可支撑观点' : '专业支撑不足，硬抄易翻车' },
+        { key: 'time', label: '时间成本', pass: b.form !== 'short_video',
+          note: b.form === 'short_video' ? '预计 2 小时级' : '预计 1 小时内' },
+      ];
+      const fails = checks.filter((c) => !c.pass).length;
+      return {
+        title: b.title, author: b.author ?? null, platform: b.platform ?? null,
+        form_label: formLabel(b.form), likes: b.metrics!.likes as number,
+        relative_multiple: multiple,
+        multiple_basis: formal ? '该账号自身中位（满 8 条正式）'
+          : authorItems.length >= 3 ? `该账号自身中位（样本 ${authorItems.length} 条，未满 8 仅供参考）`
+            : '对标整体中位（该账号样本不足）',
+        structure: {
+          hook: /[？?]|为什么|如何|怎么/.test(b.title) ? '提问钩子'
+            : /\d/.test(b.title) ? '数字清单钩子'
+              : /(别|不要|避坑|坑)/.test(b.title) ? '冲突/避坑钩子' : '结论钩子',
+          interaction: collectRatio === null ? '收藏数据缺失，互动结构未知'
+            : collectRatio >= 0.5 ? `收藏/点赞 ${collectRatio}，有用型（收藏驱动）`
+              : `收藏/点赞 ${collectRatio}，点赞驱动；评论数据未接通`,
+          transferable: '抄结构不抄文案：钩子类型、清单推进、结尾收藏/关注理由可迁移',
+        },
+        replicability: {
+          checks, fail_count: fails,
+          verdict: fails >= 2 ? '放弃' : fails === 1 ? '谨慎复用' : '可复用',
+        },
+        lifecycle: ageDays === null ? '发布时间缺失，窗口未知'
+          : ageDays <= 2 ? `发布 ${ageDays} 天，窗口正热，现在跟来得及`
+            : ageDays <= 7 ? `发布 ${ageDays} 天，还来得及但别拖`
+              : ageDays <= 30 ? `发布 ${ageDays} 天，烟花型已过窗口，长尾题材才值得跟`
+                : `发布 ${ageDays} 天，按长尾/常青题材评估，不追时效`,
+        age_days: ageDays,
+      };
+    })
+    .sort((a, b) => (b.relative_multiple ?? 0) - (a.relative_multiple ?? 0))
+    .slice(0, 3);
+  const authorDynamics = [...byAuthor.entries()].map(([author, list]) => {
+    const dates = list.map((x) => x.updated_at).filter(Boolean).sort() as string[];
+    const latest = dates[dates.length - 1] ?? null;
+    const recent7 = list.filter((x) => x.updated_at
+      && now.getTime() - Date.parse(x.updated_at) <= 7 * 86400_000).length;
+    const idleDays = latest
+      ? Math.max(0, Math.round((now.getTime() - Date.parse(latest)) / 86400_000)) : null;
+    return { author, work_count: list.length, recent_7d_count: recent7, idle_days: idleDays,
+      note: recent7 >= 3 ? '近 7 天连发，疑似在测方向，值得盯'
+        : idleDays !== null && idleDays >= 14 ? `已 ${idleDays} 天没新作，空位可占`
+          : '节奏正常' };
+  }).filter((d) => d.note !== '节奏正常').slice(0, 5);
+
+  /* ---- 变现意图 ---- */
+  const decisionTopics = [mainTopic, ...backups].filter(Boolean) as DecisionTopic[];
+  const intentMix = (Object.keys(INTENT_LABEL) as MonetizationIntent[]).map((k) => ({
+    intent: k, label: INTENT_LABEL[k],
+    count: decisionTopics.filter((t) => t.monetization_intent === k).length,
+  }));
+  const classMap = new Map<string, { n: number; likes: number[] }>();
+  for (const it of [...published, ...input.items.filter((i) => i.source_kind === 'library')]) {
+    const key = formLabel(it.form);
+    const g = classMap.get(key) ?? { n: 0, likes: [] };
+    g.n++;
+    if (it.metrics?.likes != null) g.likes.push(it.metrics.likes);
+    classMap.set(key, g);
+  }
+  const monetization = {
+    attribution_status: 'not_connected',
+    attribution_note: '真归因（咨询/成交/私域添加）未接通：下面只有选题意图标注与流量侧，不假装知道哪条赚钱',
+    intent_mix: intentMix,
+    mix_gap: intentMix.find((m) => m.intent === 'conversion')?.count === 0
+      ? '本周推荐缺一条直接转化内容：排期时补一条带承接（咨询/产品/私域）的内容'
+      : '引流/立专业/转化配比齐全，按节奏发即可',
+    content_classes: [...classMap.entries()].map(([label, g]) => ({
+      content_class: label, item_count: g.n,
+      traffic_median_likes: g.likes.length ? median(g.likes) : null,
+      intent_note: label === '富文本长文' ? '偏立专业/搜索长尾'
+        : label === '短视频' ? '偏引流' : '偏收藏/搜索长尾',
+      attribution: null,
+    })),
+  };
+
+  /* ---- 对账与库存 ---- */
+  const prev = input.previous_topics ?? [];
+  const reconciliation = {
+    previous_recommended: prev.length,
+    joined_library: prev.filter((t) => t.status === 'joined_library').length,
+    published: prev.filter((t) => t.published).length,
+    rows: prev.slice(0, 5).map((t) => ({
+      title: t.title, status: t.status, published: t.published,
+      predicted_likes: t.predicted_likes, actual_likes: t.actual_likes,
+      note: !t.published ? '还没发，对账等发布回流'
+        : t.actual_likes === null ? '已发但实际指标未回流，不假零'
+          : `预测 ${t.predicted_likes ?? '无'} vs 实际点赞 ${t.actual_likes}`,
+    })),
+    note: prev.length ? '信任来自对账：上轮推荐发了没、表现如何，逐条列明'
+      : '还没有上轮推荐可对账；从今天这条开始记账',
+  };
+  const inv = input.inventory ?? { library_count: null, ready_count: null, published_count: null };
+  const inventory = {
+    ready_count: inv.ready_count,
+    material_count: inv.library_count,
+    published_count: inv.published_count,
+    inventory_days: inv.ready_count,
+    warning: inv.ready_count === null
+      ? '库存数据不在本轮授权范围，断更预警未知，不编造天数'
+      : inv.ready_count === 0
+        ? (inv.library_count ? '断更预警：有素材但没有已排期可发库存，今天先把主推推进流水线' : '断更预警：可发库存为 0，今天必须立项一条')
+        : inv.ready_count <= 2 ? `库存偏紧：可发 ${inv.ready_count} 条（按日更约 ${inv.ready_count} 天），本周补深度`
+          : `可发库存 ${inv.ready_count} 条（按日更约 ${inv.ready_count} 天），节奏健康`,
+    basis: '可发库存=已加入素材库的推荐选题中尚未发布的；素材数=授权范围内素材库条目',
+  };
+
+  return {
+    headline: mainTopic
+      ? `今天发这条：「${mainTopic.title}」——${mainTopic.why_fire}`
+      : '今天先不硬凑选题：授权范围内依据不足，补范围或资料后再生成简报。',
+    main_topic: mainTopic,
+    backup_topics: backups,
+    avoid_list: avoidList,
+    account_diagnosis: accountDiagnosis,
+    benchmark_reuse: { items: reuseItems, author_dynamics: authorDynamics,
+      note: benchmark.length ? '相对倍数优先：低粉爆款比大号绝对数更有参考价值'
+        : '对标监控未纳入本轮范围或暂无作品，复用评估缺项明示' },
+    monetization,
+    reconciliation,
+    inventory,
+    style_deviations: input.style_deviations ?? [],
+  };
+}
+
+/** 范围树父级计数：只算已连接可选叶，未连接/镜像叶不计入；无可计叶 null 不假零。 */
+export function scopeParentCount(children: ScopeNode[]): { item_count: number | null; count_note: string | null } {
+  const leaves = collectLeaves(children);
+  const countable = leaves.filter(
+    (l) => !l.is_disabled && l.item_count !== null && l.counts_toward_total !== false);
+  const hasUnknown = leaves.some((l) => !l.is_disabled && l.item_count === null);
+  const hasMirror = leaves.some(
+    (l) => !l.is_disabled && l.item_count !== null && l.counts_toward_total === false);
+  return {
+    item_count: countable.length
+      ? countable.reduce((n, c) => n + (c.item_count ?? 0), 0)
+      : hasMirror ? 0 : null,
+    count_note: hasUnknown && countable.length ? '含条数未知项，未计入'
+      : hasMirror ? '含同批镜像叶，不重复计入' : null,
+  };
 }
 
 /* ---------------- 范围树校验 ---------------- */
@@ -747,7 +1134,7 @@ export function exportProfileMarkdown(input: {
     lines.push('');
   }
   if (input.brief) {
-    lines.push('## 最新行动简报', '', input.brief.conclusion, '');
+    lines.push('## 今日作战简报', '', input.brief.conclusion, '');
     input.brief.topics.forEach((t, i) => {
       lines.push(`${i + 1}. **${t.title}**（${t.form_label}）— ${t.reason}`);
     });

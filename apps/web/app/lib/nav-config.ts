@@ -133,11 +133,11 @@ export const NAV_TREE: NavNode[] = [
       },
       {
         key: 'profile',
-        label: '我的画像',
-        path: '/profile',
+        label: '作战简报',
+        path: '/brief',
         icon: 'brain',
-        subtitle: '授权分析：画像、行动简报与定时周报',
-        keywords: ['我的画像', '画像', '授权分析', '行动简报', 'profile', 'analysis'],
+        subtitle: '发什么、为什么、怎么发；画像理解是后台燃料',
+        keywords: ['作战简报', '今日简报', '本周简报', '我的画像', '画像理解', '授权分析', '行动简报', 'brief', 'profile', 'analysis'],
       },
       {
         key: 'tasks',

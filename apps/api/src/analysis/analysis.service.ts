@@ -12,9 +12,9 @@ import { KnowledgeService } from '../knowledge/knowledge.service';
 import { obsidianExport, obsidianListNotes, sanitizeFileName } from '../knowledge/knowledge-core';
 import {
   AnalysisItem, AnalysisMode, BriefTopic, PRICE_CHANNELS, PROFILE_CATEGORIES, ScopeNode,
-  buildConclusion, buildTopics, categoryLabel, collectLeaves, crossAnalysis, distillProfile,
-  evolutionTimeline, exportProfileMarkdown, formLabel, inQuietHours, isSensitiveName,
-  itemsContentHash, mergedThemes, nextWeeklyRun, quoteAnalysis, sha256, styleReport,
+  buildConclusion, buildDecisionBrief, buildTopics, categoryLabel, collectLeaves, crossAnalysis,
+  distillProfile, evolutionTimeline, exportProfileMarkdown, formLabel, inQuietHours, isSensitiveName,
+  itemsContentHash, mergedThemes, nextWeeklyRun, quoteAnalysis, scopeParentCount, sha256, styleReport,
   validateSelectedLeaves,
 } from './analysis-core';
 
@@ -63,7 +63,7 @@ export class AnalysisService implements OnModuleInit {
     this.ensureTables();
     // 定时周报调度：每分钟检查到期设置（静默时段顺延、增量跳过、连续失败暂停）
     this.realtime?.registerTask({
-      id: 'analysis-weekly', title: '用户授权分析 · 定时周报',
+      id: 'analysis-weekly', title: '用户授权分析 · 本周作战简报（定时）',
       intervalMs: 60_000, enabled: true,
       run: () => this.runDueWeekly(),
     });
@@ -144,6 +144,9 @@ export class AnalysisService implements OnModuleInit {
           status TEXT, detail TEXT, created_at TEXT
         );
       `);
+      try {
+        this.db.db.exec('ALTER TABLE analysis_briefs ADD COLUMN decision_json TEXT');
+      } catch { /* 列已存在 */ }
       this.tableReady = true;
     } catch (e) {
       this.logger.warn(`analysis tables init deferred: ${(e as Error).message}`);
@@ -240,22 +243,13 @@ export class AnalysisService implements OnModuleInit {
       node_id: string, display_name: string, children: ScopeNode[],
       extra: Partial<ScopeNode> = {},
     ): ScopeNode => {
-      // 父级汇总只算已连接可选叶：未连接（disabled/null）不计入，
-      // 同一批数据的镜像叶（counts_toward_total=false）不双计；
-      // 无任何可计叶时 null 明示未知/未连接，不假零也不拿存量冒充。
-      const countable = collectLeaves(children).filter(
-        (l) => !l.is_disabled && l.item_count !== null && l.counts_toward_total !== false);
-      const hasUnknown = collectLeaves(children).some(
-        (l) => !l.is_disabled && l.item_count === null);
-      const hasMirror = collectLeaves(children).some(
-        (l) => !l.is_disabled && l.item_count !== null && l.counts_toward_total === false);
+      // 父级汇总只算已连接可选叶（scopeParentCount 全数据源同口径）：
+      // 未连接来源（如无监控账号的小红书存量）绝不计入父级可分析条数。
+      const counted = scopeParentCount(children);
       return {
       node_id, node_level: 'group', display_name,
-      item_count: countable.length
-        ? countable.reduce((n, c) => n + (c.item_count ?? 0), 0)
-        : hasMirror ? 0 : null,
-      count_note: hasUnknown && countable.length ? '含条数未知项，未计入'
-        : hasMirror ? '含同批镜像叶，不重复计入' : null,
+      item_count: counted.item_count,
+      count_note: counted.count_note,
       updated_at: children.map((c) => c.updated_at).filter(Boolean).sort().slice(-1)[0] ?? null,
       is_sensitive: false,
       is_disabled: children.length > 0 && children.every((c) => c.is_disabled),
@@ -383,40 +377,23 @@ export class AnalysisService implements OnModuleInit {
       ['wechat_mp', '公众号', ['wechat_mp', 'wechat']],
     ];
     for (const [platform, label, aliases] of platforms) {
-      const marks = aliases.map(() => '?').join(',');
-      const accounts = wsIds.length && this.tableExists('video_intel_accounts') ? this.count(
-        `SELECT COUNT(*) AS n FROM video_intel_accounts
-         WHERE workspace_id IN (${wsMarks}) AND platform IN (${marks}) AND COALESCE(status,'active')='active'`,
-        ...wsIds, ...aliases) : null;
+      const bench = this.benchmarkWorks(wsIds, platform, aliases);
+      const accounts = bench.accounts;
       const connected = (accounts ?? 0) > 0;
-      const works = connected ? this.count(
-        `SELECT COUNT(*) AS n FROM sources s
-         WHERE s.workspace_id IN (${wsMarks}) AND s.platform IN (${marks})
-           AND EXISTS (SELECT 1 FROM video_intel_accounts a
-             WHERE a.workspace_id=s.workspace_id AND a.platform IN (${marks})
-               AND COALESCE(a.status,'active')='active'
-               AND ((COALESCE(a.external_uid,'')<>'' AND s.author_id=a.external_uid)
-                 OR (COALESCE(a.name,'')<>'' AND s.author=a.name)))`,
-        ...wsIds, ...aliases, ...aliases) : null;
-      const upd: any = connected ? this.db.get(
-        `SELECT MAX(s.created_at) AS u FROM sources s
-         WHERE s.workspace_id IN (${wsMarks}) AND s.platform IN (${marks})
-           AND EXISTS (SELECT 1 FROM video_intel_accounts a
-             WHERE a.workspace_id=s.workspace_id AND a.platform IN (${marks})
-               AND COALESCE(a.status,'active')='active'
-               AND ((COALESCE(a.external_uid,'')<>'' AND s.author_id=a.external_uid)
-                 OR (COALESCE(a.name,'')<>'' AND s.author=a.name)))`,
-        ...wsIds, ...aliases, ...aliases) : null;
+      const works = connected ? bench.works.length : null;
+      const upd = connected
+        ? { u: bench.works.map((w) => w.created_at).filter(Boolean).sort().slice(-1)[0] ?? null }
+        : null;
       const off = connected ? {} : {
         is_disabled: true,
         disabled_reason: '暂无监控账号 · 未连接不计入',
       };
       benchmarkGroups.push(group(`benchmark:${platform}`,
         `${label} · 监控账号${accounts !== null ? `（${accounts} 个）` : ''}`, [
-          leaf(`benchmark:${platform}:works`, '作品', works, upd?.u ?? null, { ...off }),
+          leaf(`benchmark:${platform}:works`, '对标池作品', works, upd?.u ?? null, { ...off }),
           leaf(`benchmark:${platform}:metrics`, '指标数据', works, upd?.u ?? null,
             { ...off, counts_toward_total: false,
-              count_note: connected ? '与作品同一批，不重复计入总数' : null }),
+              count_note: connected ? '与对标池作品同一批，不重复计入总数' : null }),
         ]));
     }
 
@@ -433,6 +410,33 @@ export class AnalysisService implements OnModuleInit {
       source('benchmark', '对标监控', benchmarkGroups),
     ];
     return tree;
+  }
+
+
+  /**
+   * 对标池作品：平台有监控账号才算已连接，池内作品（工作台该平台存量）
+   * 全量计入与采集——这正是用户勾选时看到的条数；无监控账号的平台
+   * 整组未连接，存量再多也不计入父级（George 计数问题根因）。
+   */
+  private benchmarkWorks(wsIds: string[], platform: string, aliases: string[]) {
+    if (!wsIds.length || !this.tableExists('video_intel_accounts')) {
+      return { accounts: null as number | null, works: [] as any[] };
+    }
+    const wsMarks = wsIds.map(() => '?').join(',');
+    const marks = aliases.map(() => '?').join(',');
+    const accounts = this.count(
+      `SELECT COUNT(*) AS n FROM video_intel_accounts
+       WHERE workspace_id IN (${wsMarks}) AND platform IN (${marks})
+         AND COALESCE(status,'active')='active'`,
+      ...wsIds, ...aliases);
+    if (!accounts) return { accounts: accounts ?? 0, works: [] as any[] };
+    const works = this.db.all(
+      `SELECT id,title,digest,form,platform,published_at,created_at,likes,reads,plays,collects,author,url
+         FROM sources WHERE workspace_id IN (${wsMarks}) AND platform IN (${marks})
+         ORDER BY COALESCE(likes,0) DESC`,
+      ...wsIds, ...aliases) as any[];
+    void platform;
+    return { accounts, works };
   }
 
   /* ---------------- 状态 / 授权 ---------------- */
@@ -468,7 +472,8 @@ export class AnalysisService implements OnModuleInit {
     const selected: string[] = safeJson(s.selected_leaf_ids_json, []);
     const leaves = collectLeaves(tree);
     const selectedLeaves = leaves.filter((l) => selected.includes(l.node_id));
-    const itemCount = selectedLeaves.filter((l) => l.counts_toward_total !== false)
+    const itemCount = selectedLeaves
+      .filter((l) => !l.is_disabled && l.counts_toward_total !== false)
       .reduce((n, l) => n + (l.item_count ?? 0), 0);
     const lastRun: any = this.db.get(
       'SELECT * FROM analysis_runs WHERE owner_id=? ORDER BY created_at DESC LIMIT 1', ownerId);
@@ -759,19 +764,10 @@ export class AnalysisService implements OnModuleInit {
           const platform = leafId.split(':')[1];
           const aliases = platform === 'wechat_mp' ? ['wechat_mp', 'wechat'] : [platform];
           const marks = aliases.map(() => '?').join(',');
-          // 只采集监控账号关联作品，与范围树计数同口径，不超范围读平台全量存量
-          const rows = wsIds.length ? this.db.all(
-            `SELECT s.id,s.title,s.digest,s.form,s.platform,s.published_at,s.created_at,
-                    s.likes,s.reads,s.plays,s.collects,s.author
-             FROM sources s
-             WHERE s.workspace_id IN (${wsMarks}) AND s.platform IN (${marks})
-               AND EXISTS (SELECT 1 FROM video_intel_accounts a
-                 WHERE a.workspace_id=s.workspace_id AND a.platform IN (${marks})
-                   AND COALESCE(a.status,'active')='active'
-                   AND ((COALESCE(a.external_uid,'')<>'' AND s.author_id=a.external_uid)
-                     OR (COALESCE(a.name,'')<>'' AND s.author=a.name)))
-             ORDER BY COALESCE(s.likes,0) DESC LIMIT 300`,
-            ...wsIds, ...aliases, ...aliases) as any[] : [];
+          // 只采集监控账号关联作品，与范围树计数/监控页同口径，不超范围读平台全量存量
+          void marks;
+          const rows = this.benchmarkWorks(wsIds, platform, aliases).works
+            .sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0)).slice(0, 300);
           for (const r of rows) {
             push({
               item_key: `benchmark:${r.id}`, leaf_id: leafId, source_kind: 'benchmark',
@@ -802,16 +798,17 @@ export class AnalysisService implements OnModuleInit {
       .slice(0, 60)
       .map((i) => ({ ...i, source_kind: 'hotspot' as const }));
 
+    const degradedUnique = [...new Set(degraded)];
     return {
       items: [...uniqueItems, ...hotspots],
       unique_count: uniqueItems.length,
-      degraded,
+      degraded: degradedUnique,
       completeness: {
         selected_leaf_ids: selected,
         per_leaf_counts: perLeaf,
         total_items: uniqueItems.length,
-        degraded,
-        note: degraded.length ? '部分数据源本轮跳过，简报标注完整度，不拿旧数据冒充本轮' : '授权范围数据完整',
+        degraded: degradedUnique,
+        note: degradedUnique.length ? '部分数据源本轮跳过，简报标注完整度，不拿旧数据冒充本轮' : '授权范围数据完整',
       },
     };
   }
@@ -856,7 +853,7 @@ export class AnalysisService implements OnModuleInit {
     this.ensureTables();
     const s = this.settingsRow(ownerId);
     if (!s.allow_analysis) {
-      throw new ForbiddenException('允许分析授权未开启：先在「我的画像」页亲手开启并勾选范围，系统不会替你开');
+      throw new ForbiddenException('允许分析授权未开启：先在「作战简报」的分析设置里亲手开启并勾选，系统不会替你开');
     }
     const selected: string[] = safeJson(s.selected_leaf_ids_json, []);
     if (!selected.length) throw new BadRequestException('尚未勾选分析范围，至少勾一项再开始');
@@ -1018,7 +1015,7 @@ export class AnalysisService implements OnModuleInit {
         `机会 ${cross.filter((c) => c.kind === 'opportunity').length}、缺口 ${cross.filter((c) => c.kind.startsWith('gap')).length}、风险 ${cross.filter((c) => c.kind === 'risk').length}`);
 
       // 4 简报
-      this.setStep(runId, 'brief', 'running', '结论先行，3 主推 + 5 备选');
+      this.setStep(runId, 'brief', 'running', '结论先行：主推 1 条 + 备选三分工 + 别发清单');
       await tick(); checkCancel();
       const topics = buildTopics(cross, themes, collected.items);
       const style = styleReport(
@@ -1027,11 +1024,25 @@ export class AnalysisService implements OnModuleInit {
       );
       const gaps = cross.filter((c) => c.kind.startsWith('gap') || c.kind === 'risk');
       const briefId = uid();
-      const conclusion = buildConclusion(topics, cross, collected.items.length);
+      const previousTopics = this.previousTopicOutcomes(ownerId, workspaceId);
+      const decision = buildDecisionBrief({
+        topics, cross,
+        items: collected.items.filter((i) => i.source_kind !== 'hotspot'),
+        previous_topics: previousTopics,
+        inventory: {
+          library_count: collected.items.filter((i) => i.source_kind === 'library').length || null,
+          ready_count: previousTopics.filter(
+            (t) => t.status === 'joined_library' && !t.published).length,
+          published_count: collected.items.filter((i) => i.source_kind === 'publish').length,
+        },
+        style_deviations: style.deviations,
+      });
+      const conclusion = decision.headline
+        || buildConclusion(topics, cross, collected.items.length);
       this.db.run(
         `INSERT INTO analysis_briefs
-         (id,owner_id,run_id,conclusion,topics_json,gaps_json,cross_json,style_json,completeness_json,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+         (id,owner_id,run_id,conclusion,topics_json,gaps_json,cross_json,style_json,completeness_json,decision_json,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
         briefId, ownerId, runId, conclusion, JSON.stringify(topics), JSON.stringify(gaps),
         JSON.stringify(cross), JSON.stringify(style),
         JSON.stringify({
@@ -1039,15 +1050,16 @@ export class AnalysisService implements OnModuleInit {
           incremental_new: incrementalNew,
           deep: mode === 'deep' ? this.deepExtras(collected.items) : null,
         }),
+        JSON.stringify(decision),
         now(),
       );
-      this.setStep(runId, 'brief', 'done', `简报已生成，选题 ${topics.length} 条带理由与出处`);
+      this.setStep(runId, 'brief', 'done', `今日作战简报已生成：主推 1 条、备选 ${decision.backup_topics.length} 条、别发 ${decision.avoid_list.length} 条`);
 
       // 5 回流：效果对账（上轮选题采纳/发布表现 vs 预测）+ 回写规则触发（已授权时）
       this.setStep(runId, 'feedback', 'running', '效果对账与产物沉淀');
       await tick(); checkCancel();
       const reconciliation = this.reconcileTopics(ownerId, workspaceId);
-      let writebackNote = '回写未授权，未强写（可在画像页开启回写授权）';
+      let writebackNote = '回写未授权，未强写（可在授权范围里开启回写授权）';
       const settings = this.settingsRow(ownerId);
       if (settings.writeback_enabled) {
         const wb = await this.writebackProfile(ownerId).catch((e: any) => ({
@@ -1062,7 +1074,7 @@ export class AnalysisService implements OnModuleInit {
       let charged = 0;
       if (quote.credits > 0) {
         this.billing.charge(
-          'knowledge_analysis', `用户授权分析（${mode === 'deep' ? '深度蒸馏' : mode === 'weekly' ? '定时周报' : '基础分析'}）`,
+          'knowledge_analysis', `用户授权分析（${mode === 'deep' ? '深度蒸馏' : mode === 'weekly' ? '本周作战简报' : '基础分析'}）`,
           quote.credits, runId, workspaceId, ownerId,
           { run_id: runId, mode, item_count: collected.unique_count, channel: quote.channel },
         );
@@ -1078,11 +1090,11 @@ export class AnalysisService implements OnModuleInit {
         profile_added: profileAdded, profile_updated: profileUpdated,
       });
       this.realtime?.notify('user', ownerId, {
-        level: 'success', title: '分析简报已生成',
+        level: 'success', title: '今日作战简报已生成',
         body: conclusion.slice(0, 120), refType: 'analysis_brief', refId: briefId,
       });
       this.appendAssistantMessage(ownerId, workspaceId,
-        `分析跑完了：${conclusion} 画像与简报在「我的画像」页，中置信条目等你确认。`);
+        `分析跑完了：${conclusion} 今日简报在「今日简报」页；画像降为后台燃料，在「系统对你的理解」折叠区可改可删。`);
     } catch (e: any) {
       const cancelled = e?.message === '__cancelled__' || e?.message === '__revoked__';
       this.db.run(
@@ -1112,6 +1124,28 @@ export class AnalysisService implements OnModuleInit {
       evolution_timeline: evolutionTimeline(items.filter((i) => i.source_kind !== 'hotspot')),
       merged_themes: mergedThemes(items.filter((i) => i.source_kind !== 'hotspot')),
     };
+  }
+
+  /** 上轮推荐对账输入：最新一份旧简报的选题 vs 实际加入/发布/指标 */
+  private previousTopicOutcomes(ownerId: string, workspaceId: string) {
+    const prev: any = this.db.get(
+      'SELECT id,topics_json FROM analysis_briefs WHERE owner_id=? ORDER BY created_at DESC LIMIT 1',
+      ownerId);
+    if (!prev) return [];
+    const topics: BriefTopic[] = safeJson(prev.topics_json, []);
+    return topics.map((t) => {
+      const src: any = t.source_id
+        ? this.db.get('SELECT likes FROM sources WHERE id=?', t.source_id) : null;
+      const thread: any = workspaceId && t.source_id ? this.db.get(
+        'SELECT publish FROM content_threads WHERE workspace_id=? AND source_id=? LIMIT 1',
+        workspaceId, t.source_id) : null;
+      return {
+        title: t.title, status: t.status,
+        published: !!(thread && thread.publish && thread.publish !== '{}'),
+        predicted_likes: t.predicted_likes ?? null,
+        actual_likes: src?.likes ?? null,
+      };
+    });
   }
 
   /** 效果对账：已加入素材库的选题，后续发布表现 vs 预测，写进下轮简报依据 */
@@ -1275,14 +1309,28 @@ export class AnalysisService implements OnModuleInit {
       joined_library: t.status === 'joined_library',
       ignored: t.status === 'ignored',
     }));
+    const cross = safeJson(r.cross_json, []);
+    const style = safeJson(r.style_json, {});
+    const decision = safeJson(r.decision_json, null) ?? buildDecisionBrief({
+      topics: topics as BriefTopic[], cross, items: [],
+      style_deviations: style.deviations ?? [],
+    });
     return {
       id: r.id, run_id: r.run_id, conclusion: r.conclusion,
       topics,
-      main_topics: topics.slice(0, 3),
-      backup_topics: topics.slice(3, 8),
+      decision_brief: decision,
+      main_topic: decision.main_topic,
+      main_topics: decision.main_topic ? [decision.main_topic] : [],
+      backup_topics: decision.backup_topics,
+      avoid_list: decision.avoid_list,
       gaps: safeJson(r.gaps_json, []),
-      cross: safeJson(r.cross_json, []),
-      style_report: safeJson(r.style_json, {}),
+      cross,
+      // 风格只留偏离点，不再回分数
+      style_report: {
+        sample_count: style.sample_count ?? 0,
+        deviations: style.deviations ?? [],
+        note: style.note ?? '',
+      },
       completeness: safeJson(r.completeness_json, {}),
       created_at: r.created_at,
     };
@@ -1356,7 +1404,7 @@ export class AnalysisService implements OnModuleInit {
   updateWeekly(ownerId: string, body: any) {
     const s = this.settingsRow(ownerId);
     if (body?.enabled && !s.allow_analysis) {
-      throw new ForbiddenException('先开启允许分析授权，才能开定时周报');
+      throw new ForbiddenException('先开启允许分析授权，才能开本周作战简报定时');
     }
     const day = Math.max(1, Math.min(7, Math.floor(Number(body?.day ?? s.weekly_day ?? 1)) || 1));
     const time = /^\d{1,2}:\d{2}$/.test(String(body?.time ?? ''))
@@ -1416,7 +1464,7 @@ export class AnalysisService implements OnModuleInit {
         this.applyPatch(ownerId, { last_weekly_at: now(), next_weekly_at: nextWeekly });
         this.audit(ownerId, 'weekly_skipped_no_change', { item_count: collected.unique_count });
         this.realtime?.notify('user', ownerId, {
-          level: 'info', title: '本周分析已跳过',
+          level: 'info', title: '本周作战简报已跳过',
           body: '授权范围无新数据，本轮跳过 0 成本，不假跑。', refType: 'analysis_weekly',
         });
         skipped++;
@@ -1438,9 +1486,9 @@ export class AnalysisService implements OnModuleInit {
         this.audit(ownerId, 'weekly_failed', { streak, paused, error: String(e?.message ?? e).slice(0, 200) });
         this.realtime?.notify('user', ownerId, {
           level: 'warning',
-          title: paused ? '定时周报已暂停' : '定时周报本轮失败',
+          title: paused ? '本周作战简报已暂停' : '本周作战简报本轮失败',
           body: paused
-            ? `连续失败 ${streak} 次已自动暂停，未扣费；到「我的画像」页检查授权与范围后恢复。`
+            ? `连续失败 ${streak} 次已自动暂停，未扣费；到「今日简报」页检查授权与范围后恢复。`
             : `本轮失败未扣费（连续 ${streak} 次）：${String(e?.message ?? e).slice(0, 100)}`,
           refType: 'analysis_weekly',
         });
@@ -1457,7 +1505,7 @@ export class AnalysisService implements OnModuleInit {
     if (!s.allow_analysis) {
       return {
         kind: 'analysis_blocked',
-        answer: '允许分析授权还没开，我不能替你开。去「我的画像」页亲手开启并勾选范围，回来跟我说「分析一下我最近该写什么」就行。',
+        answer: '允许分析授权还没开，我不能替你开。去「今日简报」页的授权范围里亲手开启并勾选，回来跟我说「分析一下我最近该写什么」就行。',
         confirmation: null,
       };
     }
@@ -1465,7 +1513,7 @@ export class AnalysisService implements OnModuleInit {
     if (!selected.length) {
       return {
         kind: 'analysis_blocked',
-        answer: '分析授权开着，但还没勾选范围。去「我的画像」页勾至少一项，我再跑。',
+        answer: '分析授权开着，但还没勾选范围。去「今日简报」页的授权范围勾至少一项，我再跑。',
         confirmation: null,
       };
     }
@@ -1532,7 +1580,7 @@ export class AnalysisService implements OnModuleInit {
   async writebackProfile(ownerId: string) {
     const s = this.settingsRow(ownerId);
     if (!s.writeback_enabled) {
-      return { ok: false, message: '画像回写授权未开，未强写；先在画像页开启回写授权' };
+      return { ok: false, message: '画像回写授权未开，未强写；先在授权范围里开启回写授权' };
     }
     const conn = this.knowledgeConnector(ownerId, 'obsidian');
     if (!conn?.enabled) return { ok: false, message: 'Obsidian 未连接，无法回写画像正本' };

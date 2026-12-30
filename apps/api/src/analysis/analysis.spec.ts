@@ -5,9 +5,9 @@
  */
 import assert from 'node:assert/strict';
 import {
-  AnalysisItem, ScopeNode, buildConclusion, buildTopics, crossAnalysis, distillProfile,
-  evolutionTimeline, exportProfileMarkdown, inQuietHours, itemsContentHash, nextWeeklyRun,
-  quoteAnalysis, styleReport, validateSelectedLeaves,
+  AnalysisItem, ScopeNode, buildConclusion, buildDecisionBrief, buildTopics, crossAnalysis,
+  distillProfile, evolutionTimeline, exportProfileMarkdown, inQuietHours, itemsContentHash,
+  nextWeeklyRun, quoteAnalysis, scopeParentCount, styleReport, validateSelectedLeaves,
 } from './analysis-core';
 
 let passed = 0;
@@ -131,11 +131,74 @@ check('交叉：机会/缺口/风险与爆款倍数', () => {
   assert.ok(cross.length >= 1);
   const topics = buildTopics(cross, themes);
   assert.ok(topics.length >= 1 && topics.length <= 8);
-  assert.ok(buildConclusion(topics, cross, items.length).includes('最值得写'));
+  assert.ok(buildConclusion(topics, cross, items.length).includes('今天发这条'));
 });
-check('风格报告：样本不足 score 为 null 不假零', () => {
+check('风格报告：砍分数只留偏离点，样本不足不编造', () => {
   const r = styleReport([], []);
-  assert.equal(r.score, null);
+  assert.equal('score' in r, false);
+  assert.deepEqual(r.deviations, []);
+});
+check('计数：未连接来源不计入父级，镜像叶不双计', () => {
+  // George 样本形态：对标父级含抖音已连接 131 + 小红书未连接存量 28，
+  // 父级只能算 131；指标镜像叶同批不双计。
+  const children: ScopeNode[] = [
+    { node_id: 'benchmark:douyin', node_level: 'group', display_name: '抖音', item_count: 131,
+      updated_at: null, is_sensitive: false, is_disabled: false, disabled_reason: null,
+      children: [
+        leaf('benchmark:douyin:works', { item_count: 131 }),
+        leaf('benchmark:douyin:metrics', { item_count: 131, counts_toward_total: false }),
+      ] },
+    { node_id: 'benchmark:xiaohongshu', node_level: 'group', display_name: '小红书', item_count: null,
+      updated_at: null, is_sensitive: false, is_disabled: true, disabled_reason: '未连接',
+      children: [
+        leaf('benchmark:xiaohongshu:works', { item_count: 28, is_disabled: true }),
+      ] },
+  ];
+  assert.equal(scopeParentCount(children).item_count, 131);
+  assert.equal(scopeParentCount([children[1]]).item_count, null);
+});
+check('决策简报：主推1+备选三分工+别发+诊断缺项+变现未接通明示', () => {
+  const bench = Array.from({ length: 9 }, (_, i) => item({
+    item_key: `bm${i}`, source_kind: 'benchmark', leaf_id: 'benchmark:douyin:works',
+    source_label: '对标监控 · douyin', author: '对标A', form: 'short_video',
+    title: i === 0 ? 'AI剪辑避坑：3个坑别踩' : `对标日常 ${i}`,
+    metrics: { likes: i === 0 ? 900 : 100, collects: i === 0 ? 600 : 10 },
+  }));
+  const all = [...items, ...bench];
+  const { themes } = distillProfile(all);
+  const cross = crossAnalysis({
+    themes, own_items: all,
+    hotspots: [item({ item_key: 'h9', source_kind: 'hotspot', title: 'AI剪辑热点', metrics: { likes: 9999 } })],
+    benchmark: bench, negated_themes: ['数字人带货'],
+  });
+  const topics = buildTopics(cross, themes, all);
+  const d = buildDecisionBrief({
+    topics, cross, items: all,
+    previous_topics: [{ title: '上轮选题', status: 'joined_library', published: false,
+      predicted_likes: 100, actual_likes: null }],
+    inventory: { library_count: 5, ready_count: 1, published_count: 1 },
+    style_deviations: ['开头钩子偏弱'],
+  });
+  assert.ok(d.main_topic, '主推 1 条');
+  assert.equal(d.main_topic!.role, 'main');
+  assert.ok(d.main_topic!.why_fire.length > 0);
+  assert.ok(d.main_topic!.search_terms.length >= 1);
+  assert.ok(d.main_topic!.cost_minutes > 0);
+  assert.ok(d.backup_topics.length >= 1 && d.backup_topics.length <= 3);
+  assert.ok(d.backup_topics.every((t) => ['steady', 'hot', 'long_tail'].includes(t.role)));
+  assert.ok(d.account_diagnosis.missing.some((m) => m.includes('未接通')));
+  assert.ok(d.benchmark_reuse.items[0].relative_multiple !== null);
+  assert.equal(d.benchmark_reuse.items[0].replicability.checks.length, 4);
+  assert.equal(d.monetization.attribution_status, 'not_connected');
+  assert.equal(d.reconciliation.previous_recommended, 1);
+  assert.equal(d.inventory.inventory_days, 1);
+  assert.deepEqual(d.style_deviations, ['开头钩子偏弱']);
+});
+check('决策简报：无发布数据诊断诚实缺项不假造', () => {
+  const d = buildDecisionBrief({ topics: [], cross: [], items: [] });
+  assert.equal(d.main_topic, null);
+  assert.ok(d.account_diagnosis.headline.includes('数据不够'));
+  assert.equal(d.account_diagnosis.own_median_likes, null);
 });
 check('演化时间线：按月聚合', () => {
   const tl = evolutionTimeline(items);
